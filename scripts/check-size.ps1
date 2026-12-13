@@ -4,7 +4,8 @@
   branch, so growth adds up across merges instead of resetting at each merge-base. The entries only go down (a ratchet):
   -Update lowers each entry to the file's current count when it shrank, drops the entry of a file that is gone and never
   raises one (it refuses while a file is over); with -Theirs <ref> (a merge: the other side) each entry first becomes the lower
-  of the two sides and an entry only they have is taken; -Base <ref> also fails when an entry is higher than in that ref's size-baseline.json (CI: origin/rel/1.0),
+  of the two sides and an entry only they have is taken, except where one side alone counts the file as a unit: that side's
+  entry and units row (two different rows for one file: exit 3); -Base <ref> also fails when an entry is higher than in that ref's size-baseline.json (CI: origin/rel/1.0),
   and when new entries (not in that ref's baseline) hold more lines than their files had in that ref and the entries dropped
   with their files since then can cover: a rename or a move keeps its old entry's room, nothing more.
   A UNIT (size-baseline.json "units": entry -> regex) counts its file plus every file it includes textually (#include "x", beside it
@@ -59,11 +60,17 @@ function Get-Unit([string]$k, [string]$ref = '') {   # an entry's lines (in the 
             if ($null -ne $c) { $seen[$f] = 1; $member[$f] = 1; $n += $c; break } } }
     $n
 }
-if ($Update -and $Theirs) {   # two baselines become one: per file the lower entry
+$taken = 0
+if ($Update -and $Theirs) {   # two baselines become one: per file the lower entry; a file one side alone counts as a unit: that side's entry and row
     $side = Get-At $Theirs 'scripts/size-baseline.json'
     if (-not $side) { Write-Host "check-size: no size-baseline.json in $Theirs"; exit 3 }
-    foreach ($e in ($side | ConvertFrom-Json).files.PSObject.Properties) {
-        if (-not $files.ContainsKey($e.Name) -or [int]$e.Value -lt $files[$e.Name]) { $files[$e.Name] = [int]$e.Value; $moved++; Write-Host "check-size: $($e.Name) taken from $Theirs ($($e.Value))" }
+    $sb = $side | ConvertFrom-Json
+    foreach ($e in $sb.files.PSObject.Properties) {
+        $k = $e.Name; $mine = $units[$k]; $their = $sb.units.$k
+        if ($mine -and $their -and $mine -ne $their) { Write-Host "check-size: $k is a unit of '$mine' here, of '$their' in $Theirs"; exit 3 }
+        if ($mine -and -not $their) { continue }   # a unit here, a plain file there: the counts differ in kind
+        $unit = $their -and -not $mine; if ($unit) { $units[$k] = $their; $taken++ }   # a unit there alone: its row comes along
+        if ($unit -or -not $files.ContainsKey($k) -or [int]$e.Value -lt $files[$k]) { $files[$k] = [int]$e.Value; $moved++; Write-Host "check-size: $k taken from $Theirs ($($e.Value))" }
     }
 }
 foreach ($k in @(if (-not $Head) { $files.Keys })) {   # the tree's files
@@ -117,6 +124,10 @@ if ($Update) {
     [string[]]$keys = @($files.Keys); [Array]::Sort($keys, [StringComparer]::Ordinal)   # only the files block is written again; LF, no BOM
     $rows = ($keys | ForEach-Object { "    `"$_`": $($files[$_])" }) -join ",`n"
     $text = [regex]::Replace($text.Replace("`r`n", "`n"), '(?s)("files"\s*:\s*\{\n).*?(\n\s*\})', { param($m) $m.Groups[1].Value + $rows + $m.Groups[2].Value })
+    if ($taken) {   # and the units row, when one came from -Theirs
+        [string[]]$uk = @($units.Keys); [Array]::Sort($uk, [StringComparer]::Ordinal)
+        $ur = '"units": {' + (($uk | ForEach-Object { "`"$_`": " + ($units[$_] | ConvertTo-Json) }) -join ', ') + '}'
+        $text = if ($text -match '"units"\s*:\s*\{[^}]*\}') { [regex]::Replace($text, '"units"\s*:\s*\{[^}]*\}', { $ur }) } else { [regex]::new('(?m)^([ \t]*)"files"').Replace($text, { param($m) $m.Groups[1].Value + $ur + ",`n" + $m.Value }, 1) } }
     [IO.File]::WriteAllText($Baseline, $text, [Text.UTF8Encoding]::new($false))
     Write-Host "check-size: baseline updated ($($lower.Count) lowered, $moved merged or dropped)"; exit 0
 }
