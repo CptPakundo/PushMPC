@@ -7,9 +7,10 @@
 //   Execute   the executor: runs the request on <root> and writes the outcome through the store's one writer (Save):
 //     Install   fetch each file whose hash differs; then installed/<by> (a by:user record stays by:user). A user's act wins over an older removal by the user (the way
 //               back from a Setup No); an Auto act never does (refused). Rows it requires that the user removed come back with it.
-//     Repair    hash every file, re-fetch ONLY the bad or missing ones; a row the user removed is refused (a Repair holds a No).
+//     Repair    hash every file, re-fetch ONLY the bad or missing ones; a row the user removed (a Repair holds a No) or with no installed /
+//               failed record (Repair never installs) is refused.
 //     Uninstall lists the installed rows that require it; a required row is refused (Repair only); listed dependants refuse it unless
-//               withDependants (then they go first); files removed, record removed/<by>.
+//               withDependants (then they go first); an Auto act on a by:user row is refused; files removed, record removed/<by>.
 //     Reinstall remove the files, then Install. Fresh = Reinstall: no row names a data folder of its own yet.
 //   A file still wrong after its fetch -> the row's record failed/<by> with the why. Nothing changes before every file is resolved.
 //   ProgressJson / ResultJson  one JSON line per file step ("fetch" | "keep" | "remove") and the outcome (the updater's --components
@@ -49,8 +50,10 @@ inline Result Execute(const fs::path& root, const Request& rq, const Files& file
             if (update::Requires(cat, k)[row] && is(k, Status::Installed, false)) { r.dependants.push_back(cat[k].id); rows.push_back(k); }
         if (cat[row].provision == Provision::Required) { r.why = "required: repair only"; return r; }
         if (!r.dependants.empty() && !rq.withDependants) { r.why = "required by installed components"; return r; }
+        if (rq.by == By::Auto && !is(row, Status::Removed, true) && s.count(cat[row].id) && s.at(cat[row].id).by == By::User) { r.why = "wanted by the user"; return r; }
     } else {
         if (is(row, Status::Removed, true) && (rq.op == Op::Repair || rq.by == By::Auto)) { r.why = "removed by the user"; return r; }
+        if (rq.op == Op::Repair && !is(row, Status::Installed, false) && !is(row, Status::Failed, false)) { r.why = "not installed: install it first"; return r; }
         if (rq.op != Op::Repair) { const auto q = update::Requires(cat, row); for (int j = 0; j < row; j++) if (q[j] && is(j, Status::Removed, true)) rows.push_back(j); }
     }
     rows.push_back(row);

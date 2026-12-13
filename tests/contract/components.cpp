@@ -110,6 +110,14 @@ LOGIC_MODULE(components)
     rels = { "runtime/xess" };
     const Result dir = run(Op::Uninstall, "xess");
     CHECK_EQ(!dir.ok && fs::exists(inst / "runtime/xess/a.dll") && rec("xess") == "installed/user" ? std::string() : "a folder pin is not removed: got " + rec("xess"), std::string());
+    // Repair never installs a row with no record; an Auto uninstall of a row the user wants is refused
+    rels = { "runtime/xess/a.dll", "runtime/xess/b.dll" };
+    CHECK(Save(inst, {}));
+    const Result norec = run(Op::Repair, "xess");
+    CHECK_EQ(!norec.ok && rec("xess") == "none" ? std::string() : "repair without a record: got " + rec("xess"), std::string());
+    CHECK(Save(inst, w));
+    const Result autoUn = run(Op::Uninstall, "xess", By::Auto);
+    CHECK_EQ(!autoUn.ok && rec("xess") == "wanted/user" && fs::exists(inst / "runtime/xess/a.dll") ? std::string() : "auto uninstall of a user's row: got " + rec("xess"), std::string());
     std::error_code ec; fs::remove_all(root, ec);
 
     // the plan Setup reads: a GTX 1660 (TU116) on the NVIDIA package wants the DLSS-G port under its chip's unlock; a malformed --gpu is refused
