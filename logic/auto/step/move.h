@@ -302,8 +302,9 @@ inline Done Commit(Evidence& e, Pace& p, Rungs& r, const Plan& m, int64_t q, dou
 // the counters and the lines are the host's. State by value: until a12 the host's own composition decides and this runs beside it
 enum class Exit : uint8_t { NotJudged, FactsMoved, Busy, Flush, NotRunning, Backstop, Overlap, HoldExcuse, Grace, SwapExcuse, SwapHold, Judged };
 struct TickState { Evidence e; Pace p; Rungs r; int busyRun = 0; };
-struct TickFacts { bool judged = false, lock = false, moved = false, flushed = false; WindowFacts w; MoveFacts m; };   // the try-lock's and the facts gate's results as read
-struct TickOut { Exit exit = Exit::NotJudged; Entry entry = Entry::NotJudged; Window win; Plan mv; const char* why = nullptr; int feed = -1; TickState s; };   // why: none for Held (no row)
+// S3c: statsOk / r2Avail = the rung-2 poll's facts (a locked window's stats read; the fast model loaded on this graph); statsOk false = no poll
+struct TickFacts { bool judged = false, lock = false, moved = false, flushed = false, statsOk = false, r2Avail = true; WindowFacts w; MoveFacts m; };   // the try-lock's and the facts gate's results as read
+struct TickOut { Exit exit = Exit::NotJudged; Entry entry = Entry::NotJudged; Window win; Plan mv, lost; const char* why = nullptr; int feed = -1; TickState s; };   // why: none for Held (no row); lost: the rung-2 poll's plan
 inline const char* MoveWhy(Move k)
 {
     switch (k) {
@@ -329,6 +330,7 @@ inline TickOut TickDecide(TickState s, const TickFacts& f, const Params& P = kPa
     if (o.entry == Entry::NotJudged) { NotJudged(s.e); return out(Exit::NotJudged, "not judged: admission off, single multiplier, reloading or not active (history reset)", -1); }
     if (o.entry == Entry::FactsMoved) return out(Exit::FactsMoved, "skipped: the graph's facts moved since this tick's top (this window is lost)", 1);
     if (o.entry == Entry::Busy) return out(Exit::Busy, "skipped: the core lock was busy (this window is lost)", 1);
+    if (f.statsOk && !f.r2Avail && s.r.ctl.pos.rung2On) { o.lost = PlanRung2Lost(s.r); s.r.ctl = o.lost.ctl; Commit(s.e, s.p, s.r, o.lost, f.m.q, f.m.freq, P); }   // P497: rung 2 off where the fast model is not loaded
     if (f.flushed) {
         o.mv = PlanFlush(s.e, s.r, f.m, P);
         return out(Exit::Flush, o.mv.kind == Move::RateRung2 || o.mv.kind == Move::RateDown ? MoveWhy(o.mv.kind) : "flush or rate change (history reset)", -1);

@@ -324,21 +324,21 @@ void CPushMpcFilter::AdmissionTick()
     bool trExcused = false, trSevere = false;
     std::string trBusyNote;   // P343: the busy-lock fallback's figures, appended to the trace's reason (trace only)
     // a10: the tick's one entry (pm::step::TickDecide) runs beside this composition at every exit, from the facts this tick read and the
-    // state before its entry (refreshed after the rung-2 poll); this composition decides, a differing reason or feed is logged with the
+    // state before its entry (refreshed before the rung-2 poll, which it decides too); this composition decides, a differing reason or feed is logged with the
     // entry's time (the 1st, 2nd, 4th, ... mismatch); a store lost to a new graph is not comparable
     pm::step::TickFacts tf; tf.flushed = flushed;
     pm::step::TickState sh; sh.busyRun = m_admBusyRun;
-    // S2b: the entry's state and the record's entry state in one place (after the tick top's Commits; again after the rung-2 poll, where
+    // S2b: the entry's state and the record's entry state in one place (after the tick top's Commits; again before the rung-2 poll, where
     // m_admGrace is the grace the window step reads): a replay of the record feeds the entry what the beside-call fed it
     const auto snap = [&] { sh.e = m_ev; sh.p = m_pace; sh.r = m_rungs; rec.graceIn = m_admGrace; rec.histIn = m_ev.histN; rec.goodIn = m_ev.good; };
     snap();
-    bool storeLost = false;
+    bool storeLost = false, r2Lost = false;   // S3c: r2Lost = the host's rung-2 poll committed its plan
     auto shadow = [&](const char* why, int feed) {
         if (storeLost) { ++m_tickShadow.lost; return; }
         const int64_t t0 = Qpc(); const pm::step::TickOut o = pm::step::TickDecide(sh, tf); const double us = QpcMs(Qpc() - t0) * 1000.0;
-        if (m_tickShadow.Count(o.feed == feed && std::string_view(o.why ? o.why : "") == (why ? why : ""), us))
-            Log(std::format("FG admission shadow (a10): the tick's one entry says '{}' (feed {}), the tick did '{}' (feed {}); entry {:.1f} us; mismatch {} of {} ticks",
-                o.why ? o.why : "no row (held)", o.feed, why ? why : "no row (held)", feed, us, m_tickShadow.mism, m_tickShadow.ticks));
+        if (m_tickShadow.Count(o.feed == feed && std::string_view(o.why ? o.why : "") == (why ? why : "") && (o.lost.kind == pm::step::Move::Rung2Lost) == r2Lost, us))
+            Log(std::format("FG admission shadow (a10): the tick's one entry says '{}' (feed {}, rung 2 lost {}), the tick did '{}' (feed {}, rung 2 lost {}); entry {:.1f} us; mismatch {} of {} ticks",
+                o.why ? o.why : "no row (held)", o.feed, o.lost.kind == pm::step::Move::Rung2Lost, why ? why : "no row (held)", feed, r2Lost, us, m_tickShadow.mism, m_tickShadow.ticks));
     };
     // feed: 2 = a judged window (both shadows), 1 = a window the real tick lost (as designed only), 0 = left out by the
     // normal rules too (hold excuse), -1 = the history reset (both)
@@ -436,13 +436,13 @@ void CPushMpcFilter::AdmissionTick()
             }
         }
     }
-    if (statsOk) {   // P497: rung 2 polled from every locked window's stats; a busy-lock window keeps the last value
-        const bool avail = pm::Rung2Available(st, true);
+    snap(); tf.m.q = q; tf.m.freq = QpcFreq();   // a10: the entry's state before the rung-2 poll (S3c: TickDecide decides the poll too)
+    if ((tf.statsOk = statsOk)) {   // P497: rung 2 polled from every locked window's stats; a busy-lock window keeps the last value
+        const bool avail = tf.r2Avail = pm::Rung2Available(st, true);
         if (avail != m_rung2Avail.load()) Log(std::format("FG ladder: rung 2 (VFG fast model, rate held) {} [P497]", avail ? "available" : "not available on this graph"));
         m_rung2Avail = avail;
-        if (!avail && m_rungs.ctl.pos.rung2On) if (const pm::step::Plan lost = pm::step::PlanRung2Lost(m_rungs); LadderStore(lost.ctl)) { pm::step::Commit(m_ev, m_pace, m_rungs, lost, q, QpcFreq()); Log("FG ladder: rung 2 -> normal model (the fast model is not loaded on this graph; level 0 was already sent) [P497]"); }
+        if (!avail && m_rungs.ctl.pos.rung2On) if (const pm::step::Plan lost = pm::step::PlanRung2Lost(m_rungs); LadderStore(lost.ctl)) { pm::step::Commit(m_ev, m_pace, m_rungs, lost, q, QpcFreq()); r2Lost = true; Log("FG ladder: rung 2 -> normal model (the fast model is not loaded on this graph; level 0 was already sent) [P497]"); } else storeLost = true;
     }
-    snap();   // a10: the entry's state after the rung-2 poll's commit
     {
         // P663: the half-step from its sources (k = the running graph k, one load; a busy-lock window uses the last locked
         // stats while the ladder epoch is the same). P667: the half is on (LadderAvailRoundA reads m_ladHalfPub with m_ladHalfFor)
