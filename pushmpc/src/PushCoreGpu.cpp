@@ -1611,21 +1611,21 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // PushFPS Crosshair Hold / Subtitle Hold: process-wide switches PushFPS's UI sets (PushOverlay.h), read by
         // describeStages. Crosshair Hold is never for video; Subtitle Hold follows PushMPC's setting, set right before each
         // graph is described (instances in one process describe their graphs one at a time, under the open / reload path).
-        veyra::pipeline::overlay::setWanted(false);
+        veyra::pipeline::pushoverlay::setWanted(false);
         // Anime round 5 (item 4): the sign hold is that Subtitle Hold pass over the whole picture with PushFPS's text gate
-        // (the anime signs hunks of the engine patch named in scripts/engine-pin.json: overlay::signZoneFor / signGate), for PUSHCORE_HOLD_SIGNS; it composes only
+        // (the anime signs hunks of the engine patch named in scripts/engine-pin.json: pushoverlay::signZoneFor / signGate), for PUSHCORE_HOLD_SIGNS; it composes only
         // while the picture is animation and the budget has room (signsPoll below).
         signsOn = haveSettings && (settings.holdFlags & PUSHCORE_HOLD_SIGNS) != 0 && heldRoute();
 #ifdef PUSHFPS_ANIME_SIGNS
-        veyra::pipeline::overlay::setSignsWanted(signsOn);
+        veyra::pipeline::pushoverlay::setSignsWanted(signsOn);
 #ifdef PUSHFPS_SIGN_GATE_CHOICE
         // which text gate (the engine patch named in scripts/engine-pin.json): the caller's per-class choice
-        veyra::pipeline::overlay::setSignsStrict((settings.holdFlags & PUSHCORE_HOLD_SIGNS_STRICT) != 0);
+        veyra::pipeline::pushoverlay::setSignsStrict((settings.holdFlags & PUSHCORE_HOLD_SIGNS_STRICT) != 0);
 #endif
 #else
         signsOn = false;   // a PushFPS without the anime signs hunks: no sign zone
 #endif
-        veyra::pipeline::overlay::setSubtitlesWanted(haveSettings && pushmpc::eabi::PushSubtitlesWanted(eabi, settings.subtitleHold != 0, signsOn));   // the one subtitle rule (eabi::PicksRun)
+        veyra::pipeline::pushoverlay::setSubtitlesWanted(haveSettings && pushmpc::eabi::PushSubtitlesWanted(eabi, settings.subtitleHold != 0, signsOn));   // the one subtitle rule (eabi::PicksRun)
         // item 6: NVOF FG line-art protection (the NVOF line hunks of the engine patch named in scripts/engine-pin.json: PushMpcLinePass after FidelityFX's blend);
         // the graph makes it only for NVOF FG, it composes on animation while the budget has room (signsPoll below)
         lineNvofOn = haveSettings && (settings.holdFlags & PUSHCORE_HOLD_LINE_ART) != 0 && heldRoute();
@@ -2688,8 +2688,8 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // the sign part of the pass's zone list masks on animation only, and it is the first thing the budget drops (holdShed,
         // with line art); the band part keeps Subtitle Hold's own rule (On, or the Auto gate below)
         const bool signPartOn = signsOn && holdAnimNow.load(std::memory_order_relaxed) && !hold.holdShed.load(std::memory_order_relaxed);
-        if (graph && signsOn) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kSigns, signPartOn);
-        if (graph && haveSettings) graph->setSubtitlePartOn(veyra::pipeline::overlay::Rule::kBand, pushmpc::eabi::PushBandOn(settings.subtitleHold, subCompose));   // Auto: the gate below
+        if (graph && signsOn) graph->setSubtitlePartOn(veyra::pipeline::pushoverlay::Rule::kSigns, signPartOn);
+        if (graph && haveSettings) graph->setSubtitlePartOn(veyra::pipeline::pushoverlay::Rule::kBand, pushmpc::eabi::PushBandOn(settings.subtitleHold, subCompose));   // Auto: the gate below
 #ifdef PUSHMPC_NVOF_LINE_PASS
         if (graph && lineNvofOn && graph->lineActive()) {
             const bool want = holdAnimNow.load(std::memory_order_relaxed) && !hold.holdShed.load(std::memory_order_relaxed);
@@ -2697,13 +2697,13 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         }
 #endif
         if (graph && (++subtitlePoll % 12) == 0) {
-            const uint32_t state = uint32_t(graph->subtitleHoldState()), px = graph->subtitleHoldPixels(), found = graph->subtitleFoundPixels(veyra::pipeline::overlay::Rule::kBand);
+            const uint32_t state = uint32_t(graph->subtitleHoldState()), px = graph->subtitleHoldPixels(), found = graph->subtitleFoundPixels(veyra::pipeline::pushoverlay::Rule::kBand);
             // Auto gate: burned-in subtitles (two lines over a 1080p picture upscaled to 4K) hold 78-91 k pixels of the
             // band; natural video without text held at most 6.4 k (study on four shows, eight segments, RTX 5090,
             // 2026-11-25). On at >= 0.4 % of the frame for 3 polls (~1.5 s at 24 fps), off below 0.05 % for 10 polls (~5 s).
             if (state == 1 && haveSettings && settings.subtitleHold == 2) {
                 const double area = double(graph->workWidth()) * graph->workHeight();
-                subOnRun = found >= area * 0.004 ? subOnRun + 1 : 0;   // the band part's count, on or off (overlay::kFoundOff)
+                subOnRun = found >= area * 0.004 ? subOnRun + 1 : 0;   // the band part's count, on or off (pushoverlay::kFoundOff)
                 subOffRun = found < area * 0.0005 ? subOffRun + 1 : 0;
                 if (!subCompose && subOnRun >= 3) { subCompose = true; veyra::log::info("pushcore", std::format("subtitle hold Auto: burned-in text found ({} pixels): holding", found)); }
                 else if (subCompose && subOffRun >= 10) { subCompose = false; veyra::log::info("pushcore", "subtitle hold Auto: no burned-in text for ~5 s: not holding"); }
