@@ -35,6 +35,8 @@ struct FamilyFacts {
     bool turing = false, weak = false, xess = false;   // Costs.nvofTuring; IsWeakGpu; Auto tries XeSS SR (no better upscaler here)
     int hlxFsr4 = 0;   // the HLX FSR 4 network its self-test tries here (2 Full, 1 Lite, 0 never: a better upscaler); the self-test decides the offer
 };
+inline constexpr FamilyFacts kRx5000 = { .name = L"RX 5000", .card = 5.0, .hlxSr = 4, .weak = true, .xess = true, .hlxFsr4 = 2 };
+inline constexpr FamilyFacts Named(FamilyFacts f, const wchar_t* name) { f.name = name; return f; }   // a family with another's facts
 inline constexpr FamilyFacts kFamilies[] = {   // index = GpuFamily
     { .name = L"unknown GPU", .card = 5.0 },
     { .name = L"RTX 50", .card = 2.0, .nr = 1, .nrMeasured = true },
@@ -45,8 +47,8 @@ inline constexpr FamilyFacts kFamilies[] = {   // index = GpuFamily
     { .name = L"RX 9000", .card = 5.0, .nrMs = 6.0 * 1.2 },
     { .name = L"RX 7000", .card = 5.0, .fsrSr = 2, .nrMs = 30.0 },
     { .name = L"RX 6000", .card = 5.0, .fsrSr = 2 },
-    { .name = L"RX 5000", .card = 5.0, .hlxSr = 4, .weak = true, .xess = true, .hlxFsr4 = 2 },
-    { .name = L"Radeon", .card = 5.0, .hlxSr = 4, .weak = true, .xess = true, .hlxFsr4 = 2 },   // RX 500 / 640, Vega...: tried as RX 5000, with its prior
+    kRx5000,
+    Named(kRx5000, L"Radeon"),   // RX 500 / 640, Vega...: tried as RX 5000, with its prior
     { .name = L"Intel", .card = 5.0, .weak = true, .xess = true },   // weak: integrated only (IsWeakGpu)
     { .name = L"other GPU", .card = 5.0, .weak = true, .xess = true },
 };
