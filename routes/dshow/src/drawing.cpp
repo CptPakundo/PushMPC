@@ -2,7 +2,7 @@
 // limiter statistics, and the GPU time of the conversion.
 #include "routes/dshow/src/filter.h"
 #include "routes/dshow/src/page_status.h"
-#include "d3d11_built.h"   // the filter's shaders, compiled with it (pushmpc/shaders/d3d11.cmake, filter_output.hlsl)
+#include "d3d11_built.h"   // the filter's shaders, compiled with it (engine/shaders/d3d11.cmake, filter_output.hlsl)
 #include <algorithm>
 #include <chrono>
 #include <cmath>

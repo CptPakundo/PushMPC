@@ -1,9 +1,9 @@
-// Module "pacing": the cadence and part-B multiplier rules of filter/src/PushMpcPacing.h and the source interval tracker
-// (StepTracker + the input-time check In in logic/measure/step.h, LiveMax in filter/src/PushMpcAuto.h). Pure helpers only: no Decide, no filter, no GPU (moved from
-// filter/tools/auto_test.cpp's CAD-3a / 3b2 row, CAD-4e). Each CHECK carries its intent as the comment above it.
+// Module "pacing": the cadence and part-B multiplier rules of routes/dshow/src/PushMpcPacing.h and the source interval tracker
+// (StepTracker + the input-time check In in logic/measure/step.h, LiveMax in routes/dshow/src/PushMpcAuto.h). Pure helpers only: no Decide, no filter, no GPU (moved from
+// routes/dshow/tools/auto_test.cpp's CAD-3a / 3b2 row, CAD-4e). Each CHECK carries its intent as the comment above it.
 #include "logic_test.h"
-#include "../../filter/src/PushMpcAuto.h"
-#include "../../filter/src/PushMpcPacing.h"
+#include "../../routes/dshow/src/PushMpcAuto.h"
+#include "../../routes/dshow/src/PushMpcPacing.h"
 #include "../../logic/measure/pacing.h"
 #include <algorithm>
 #include <cmath>

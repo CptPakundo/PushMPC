@@ -5,11 +5,11 @@
 #include "pmml/autobench.h"
 #include "pmml/pmml.h"
 #include "pmml/runtime.h"
-#include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::MlRuntimeFolder
+#include "../../engine/include/pushmpc/pm_data_root.h"   // pm::MlRuntimeFolder
 #include "pmml/upscale.h"
 #include "VfgEma32OnnxBuilder.h"
 #include "pmml/vfg_ema.h"
-#include "../../vsplugin/src/backend.h"   // pmvs::ApplyVfgMethod / BestGatePassed: VFG-EMA's Auto policy on the real cache path
+#include "../../routes/vapoursynth/src/backend.h"   // pmvs::ApplyVfgMethod / BestGatePassed: VFG-EMA's Auto policy on the real cache path
 
 #include <algorithm>
 #include <cmath>

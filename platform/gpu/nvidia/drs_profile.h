@@ -1,6 +1,6 @@
 // NVIDIA driver-profile (DRS) adapter: NVAPI behind pm::vrr::NvDrsIo (NvApiIo), the HKCU backup behind
 // pm::vrr::NvBackupStore (NvRegStore). No decision lives here: the
-// policy is logic/vrr/policy.h. Moved from filter/src/PushMpcExtras.h (notes-arc1 architecture.md, platform/gpu/nvidia).
+// policy is logic/vrr/policy.h. Moved from routes/dshow/src/PushMpcExtras.h (notes-arc1 architecture.md, platform/gpu/nvidia).
 #pragma once
 #include <windows.h>
 #include <shellapi.h>
@@ -11,7 +11,7 @@
 #include <vector>
 #include "nvapi.h"
 #include "../../../logic/vrr/policy.h"
-#include "../../../pushmpc/include/pushmpc/pm_root.h"
+#include "../../../engine/include/pushmpc/pm_root.h"
 namespace pm {
 inline std::wstring NvBackupKey() { return RegKey(names::kRegSubNvBackup); }
 namespace nvp {

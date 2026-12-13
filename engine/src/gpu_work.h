@@ -2,7 +2,7 @@
 // noticed there), is a command list's allocator free again, a texture of the graph on the host's device. A stage is given this, never the core.
 #pragma once
 #include "engine/src/core_device.h"
-#include "pushmpc/src/FenceWait.h"   // P71: CPU fence waits decide by the completed value, not by the shared event
+#include "engine/src/FenceWait.h"   // P71: CPU fence waits decide by the completed value, not by the shared event
 #include "veyra/Log.h"
 #include <format>
 #include <string>

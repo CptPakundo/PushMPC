@@ -3,7 +3,7 @@
 // in `mask` below; mask 0 leaves every engine value as before the block). The wire layout (ClampMask) is pushcore_abi.h's.
 #pragma once
 #include "eabi_gates.h"
-#include "../../pushmpc/include/pushmpc/pushcore_abi.h"
+#include "../../engine/include/pushmpc/pushcore_abi.h"
 #include <cstddef>
 #include <cstdint>
 

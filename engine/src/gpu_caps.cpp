@@ -2,12 +2,12 @@
 // community-unlock decisions, the file probes) and the vendor self-tests registered here (ZludaVsr, the anime upscaler).
 // Moved whole from PushCoreGpu.cpp (e14); it reads no instance of the core.
 #include "engine/src/gpu_caps.h"
-#include "pushmpc/src/PushCoreAnimeSr.h"
-#include "pushmpc/src/PushCoreDlssgPort.h"
-#include "pushmpc/src/PushCoreHelix.h"
-#include "pushmpc/src/PushCoreSelfTest.h"
-#include "pushmpc/src/PushCoreXess.h"
-#include "pushmpc/src/PushCoreZludaVsr.h"
+#include "engine/src/PushCoreAnimeSr.h"
+#include "engine/src/PushCoreDlssgPort.h"
+#include "engine/src/PushCoreHelix.h"
+#include "engine/src/PushCoreSelfTest.h"
+#include "engine/src/PushCoreXess.h"
+#include "engine/src/PushCoreZludaVsr.h"
 #include "veyra/gfx/AmfFrcBackend.h"
 #include "veyra/ngx/DlssgLite.h"
 #include "veyra/ngx/NvOfSession.h"

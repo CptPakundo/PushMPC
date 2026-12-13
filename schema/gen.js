@@ -16,15 +16,15 @@ const path = require('path');
 
 const root = path.resolve(__dirname, '..');
 const OUT = {
-    h: 'pushmpc/include/pushmpc/pm_names.h',
+    h: 'engine/include/pushmpc/pm_names.h',
     ps1: 'scripts/pm_names.ps1',
     sh: 'scripts/pm_names.sh',
-    ch: 'pushmpc/include/pushmpc/pm_names_c.h',
+    ch: 'engine/include/pushmpc/pm_names_c.h',
     cmake: 'cmake/pm_names.cmake',
-    ph: 'pushmpc/include/pushmpc/pm_players.h',   // players table (schema/players.json)
+    ph: 'engine/include/pushmpc/pm_players.h',   // players table (schema/players.json)
     pps1: 'scripts/pm_players.ps1',
     psh: 'scripts/pm_players.sh',
-    comp: 'pushmpc/include/pushmpc/pm_components.h',   // the component list (schema/components.json, round UPD-2)
+    comp: 'engine/include/pushmpc/pm_components.h',   // the component list (schema/components.json, round UPD-2)
     js: 'app/ui/pm_names.js',   // the companion app's pages (classic script: PmNames in the page, module.exports in node)
     jsSet: 'app/ui/pm_settings.js',   // the same for the settings table: the player routes, the page's texts per row and its tabs (PmSettings)
 };

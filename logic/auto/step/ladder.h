@@ -1,5 +1,5 @@
 // pm, the ladder: the rungs below full groups (rung 2, the half, the per-frame-cost ask, the frame-rate levels), the controller that
-// walks them (LadderCtl, LadderCtlDown / Up / Tick) and their timers. Moved whole and unchanged from filter/src/PushMpcAdmission.h;
+// walks them (LadderCtl, LadderCtlDown / Up / Tick) and their timers. Moved whole and unchanged from routes/dshow/src/PushMpcAdmission.h;
 // no clock, lock, log or thread.
 #pragma once
 #include <algorithm>
