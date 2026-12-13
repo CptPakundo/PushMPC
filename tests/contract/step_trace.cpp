@@ -10,6 +10,7 @@
 #include "logic/auto/step/gates.h"
 #include "logic/auto/step/keeps.h"
 #include "filter/src/PushMpcAdmission.h"
+#include "filter/src/PushMpcPacing.h"   // kFpsMoved, kSeenMoved (CapOnlyInput's rows)
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -936,6 +937,7 @@ LOGIC_MODULE(step_gates)
     using pm::step::CapChange; using pm::FgMethod;
     const auto in = [](int cap, bool enable, double hz, bool fps, CapChange c) { pm::Settings a, s; s.autoCap = cap; s.enable = enable; pm::Display d, ad; d.refreshHz = hz; ad.refreshHz = 60.0; return pm::step::InputMoved(s, a, d, ad, fps, c); };
     const auto alone = [](int cap, bool enable) { pm::Settings a, s; s.autoCap = cap; s.enable = enable; pm::Display d; return pm::step::CapAlone(s, a, d, d); };
+    const auto only = [](bool capAlone, bool ask, int moved) { return pm::step::CapOnlyInput(capAlone, ask, moved); };
     const auto meter = [](bool enable, int nr, int deband, pm::VsrStyle v, pm::HdrBoost b) { pm::Settings s; s.enable = enable; s.cleanUp = nr; s.deband = deband; s.vsrStyle = v; s.hdrBoost = b; return pm::step::MeterInPlay(s); };
     const auto weak = [](uint32_t family, const wchar_t* name, bool pushFlow) { pm::Gpu g; g.family = family; g.name = name; g.available = pushFlow ? ~0u : ~(1u << pm::kCapPushFlow); return pm::step::WeakWithPushFlow(g); };
     const pm::VsrStyle vStd = pm::VsrStyle::Standard; const pm::HdrBoost bOff = pm::HdrBoost::Off;
@@ -949,8 +951,11 @@ LOGIC_MODULE(step_gates)
         { "input: a setting moved beside the cap", in(3, false, 60.0, false, CapChange::Apart), true },
         { "input: the display moved", in(0, true, 120.0, false, CapChange::Apart), true },
         { "input: the source's rate moved", in(0, true, 60.0, true, CapChange::Apart), true },
-        { "cap alone: only the cap moved", alone(3, true), true },
-        { "cap alone: a setting moved beside the cap", alone(3, false), false },
+        { "cap only input: the cap alone moved, no ask, no source move", only(alone(3, true), false, 0), true },
+        { "cap only input: a ladder ask beside it", only(alone(3, true), true, 0), false },
+        { "cap only input: the source's rate moved beside it", only(alone(3, true), false, pm::kFpsMoved), false },
+        { "cap only input: the seen cadence alone moved beside it", only(alone(3, true), false, pm::kSeenMoved), false },
+        { "cap only input: a setting moved beside the cap (not the cap alone)", only(alone(3, false), false, 0), false },
         { "route read: the running full graph counts", pm::step::RouteReadValid(true, true, { true, false, false, false }), true },
         { "route read: the stats did not answer", pm::step::RouteReadValid(false, true, { true, false, false, false }), false },
         { "route read: an older core without the route's cost", pm::step::RouteReadValid(true, false, { true, false, false, false }), false },

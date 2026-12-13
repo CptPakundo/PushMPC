@@ -1224,7 +1224,7 @@ void CPushMpcFilter::AutoLoop()
         const bool askInput = pm::LadderAskInput(ladTickWord.costAsk, m_ladAskActed, ladTickWord.costPending);
         if (!askInput) m_ladAskActed = ladTickWord.costAsk;
         const bool inputs = inputsBase || askInput || (moved & pm::kSeenMoved);
-        const bool capAlone = pm::step::CapAlone(s, appliedS, d, appliedD), capOnlyInput = !askInput && capAlone && !moved;   // P756: the cap's change is the only input (a ladder cap lift)
+        const bool capAlone = pm::step::CapAlone(s, appliedS, d, appliedD), capOnlyInput = pm::step::CapOnlyInput(capAlone, askInput, moved);   // P756
         const uint32_t rateSerial = m_rateSerial.load();
         // P820: the ladder's why names its step (pm::LadderStepName; a lowering is one code, so a lowered ask k undoes step k + 1); held here, as routeWhy
         std::string ladWhy, nrWhy;   // W4e: nrWhy holds the Neural Rendering switch-off why (the menu word)

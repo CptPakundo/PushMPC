@@ -116,8 +116,11 @@ inline bool InputMoved(const Settings& s, const Settings& applied, const Display
     return (cap == CapChange::Counts ? !(s == applied) : !SameExceptCap(s, applied)) || !(d == appliedD) || fpsMoved;
 }
 // The cap alone moved: an input where the cap counts, none where it is apart (the source's rate is the callers' term). Two readers in the
-// apply half: no new try of the hold flags' swap (P464); with no ask and no source move, held like no input while the ladder is off full (P756)
+// apply half: no new try of the hold flags' swap (P464), and CapOnlyInput
 inline bool CapAlone(const Settings& s, const Settings& applied, const Display& d, const Display& appliedD) { return InputMoved(s, applied, d, appliedD, false, CapChange::Counts) && !InputMoved(s, applied, d, appliedD, false, CapChange::Apart); }
+// P756: the cap's change is the only input (a ladder cap lift): no ladder ask and no source move of any kind (the whole SourceMoved mask:
+// rate or seen cadence). Held like no input while the ladder is off full, and no fresh start of the swap tries
+inline bool CapOnlyInput(bool capAlone, bool askInput, int sourceMoved) { return capAlone && !askInput && sourceMoved == 0; }
 
 // The running graph is steady: playback active, and no reload, pending settings or fault stands. The apply half applies only then (legacy
 // and an output-health incident are its own terms beside it); the route watch counts only then a read of the running full graph: the stats
