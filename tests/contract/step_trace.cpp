@@ -1033,11 +1033,12 @@ LOGIC_MODULE(step_gates)
         { "holds swap fresh: an input other than the cap alone", pm::step::HoldsSwapFresh(true, false), true },
         { "holds swap fresh: not without an input", pm::step::HoldsSwapFresh(false, false), false },
         { "holds swap fresh: not for the cap alone", pm::step::HoldsSwapFresh(true, true), false },
+        { "route: a disarm with nothing else due keeps the choice; a switch or a due NR switch-off does not", pm::step::RouteVerdictsOf(false, false, true, false, false, true, false).stays && !pm::step::RouteVerdictsOf(true, false, true, false, false, false, false).stays && !pm::step::RouteVerdictsOf(false, false, true, false, false, true, true).stays, true },
         { "holds alone: through the swap, unchanged", hk(false, true, 3).first.swap && hk(false, true, 3).second == 9, true },
         { "holds alone, no swap: kept as they run", hk(false, false, 3).first.kept && hk(false, false, 3).second == 1, true },
         { "holds alone beside an input change: nothing", hk(true, false, 3).first.kept || hk(true, false, 3).first.swap, false },
         { "holds and a higher multiplier: nothing", hk(false, false, 4).first.kept || hk(false, false, 4).first.swap, false },
-        { "route: a growth beside an input change is neither decided nor taken", pm::step::RouteVerdictsOf(false, true, true, false, true).grew || pm::step::RouteVerdictsOf(false, true, true, false, true).take, false },
+        { "route: a growth or a disarm beside an input change is neither decided, taken nor kept", pm::step::RouteVerdictsOf(false, true, true, false, true).grew || pm::step::RouteVerdictsOf(false, true, true, false, true).take || pm::step::RouteVerdictsOf(false, false, true, false, true, true, false).stays, false },
     };
     for (const YesNoRow& w : yn) { if (!YesNoOk(w)) std::printf("  step gates: %s\n", w.id); CHECK(YesNoOk(w)); }
     CHECK(!YesNoOk({ "planted", in(3, true, 60.0, false, CapChange::Apart), true }) && !YesNoOk({ "planted", pm::step::RouteReadValid(true, true, { true, false, false, true }), true }));

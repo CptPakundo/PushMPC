@@ -88,10 +88,11 @@ inline FgMethod MethodStruck(const MethodFacts& f)
 
 // the route's verdicts on a tick, both hosts (lifted from the filter's tick and the mpv engine): due = an arm / disarm switch (decide
 // again); grew = the counted term grew and Auto may step down (Smoother Auto, no forced multiplier, no input change); take = a growth
-// nothing decides (a fixed Smoother or a forced multiplier) is counted at once. An input change decides its own way.
-struct RouteVerdicts { bool due, grew, take; };
-inline RouteVerdicts RouteVerdictsOf(bool switched, bool grown, bool smootherAuto, bool forced, bool inputs)
-{ const bool grew = grown && smootherAuto && !forced && !inputs; return { switched, grew, grown && !grew && !inputs }; }
+// nothing decides (a fixed Smoother or a forced multiplier) is counted at once; stays = a disarm (gone) with no input change and no
+// other due step (the filter's NR switch-off, the mpv engine's content handover) keeps the choice. An input change decides its own way.
+struct RouteVerdicts { bool due, grew, take, stays; };
+inline RouteVerdicts RouteVerdictsOf(bool switched, bool grown, bool smootherAuto, bool forced, bool inputs, bool gone = false, bool otherDue = false)
+{ const bool grew = grown && smootherAuto && !forced && !inputs; return { switched, grew, grown && !grew && !inputs, gone && !inputs && !otherDue }; }
 // lifted from the tick: lateral = the P583 trade (same multiplier and method, both upscaled, FG quality and VSR level opposite ways);
 // up = an upgrade that is neither a growth step-down nor lateral
 struct PlanMove { bool lateral, up; };
