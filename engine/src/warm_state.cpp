@@ -11,8 +11,8 @@
 #include "veyra/pipeline/VfxSrBackend.h"
 #include "veyra/Log.h"
 #include "veyra/RuntimePaths.h"   // pushcore_prewarm2: the runtime folder as pushcore_open resolves it
-#include "pushmpc/src/PushCoreEabi.h"   // pushcore_prewarm2: the core's settings intake (eabi::Intake)
 #include "../../logic/auto/caps.h"
+#include "../../logic/settings/core_intake.h"   // pushcore_prewarm2: the core's settings intake (eabi::Intake)
 #include "../../logic/settings/stored.h"
 #include <condition_variable>
 #include <format>

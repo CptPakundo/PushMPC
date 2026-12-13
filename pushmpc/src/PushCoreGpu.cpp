@@ -47,6 +47,7 @@
 #include "VfgFastModel.h"          // P477/P583: the per-pair VFG fast model rules (on by default; PUSHMPC_TEST_VFG_FAST=0 = off)
 #include "../../base/utf8.h"   // the one UTF-8 conversion (D20)
 #include "../../logic/auto/caps.h"   // the GPU family table: the one place vendor ids are read (FamilyOf)
+#include "../../logic/settings/core_intake.h"   // the core's settings intake (eabi::Intake, copySettings)
 #include "CaughtOnce.h"             // an exception a caller survives: logged once per site and text, safe value kept
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "PushCoreEgress.h"             // HDRC-2d3: the copy + curve rings, their list and flushCopies
