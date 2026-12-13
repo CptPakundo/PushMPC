@@ -1,4 +1,4 @@
-# setup_family_test.ps1: Setup's GPU family per adapter name and HelixSR parts per family agree with the core's family rule
+# setup_family_test.ps1: Setup's GPU family per adapter name, HelixSR parts per family and XeSS fetch agree with the core's family rule
 # (logic/auto/caps.h FamilyOf, the one table schema/gpu.json; expected values = the core's answer, auto_test's HLX row). The one
 # home of "Setup's family per name" (test-autoplan checks the routes per family). Exit 0 all rows pass, 1 a row fails.
 # Run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\setup_family_test.ps1 (prints this PC's adapter too; reads only)
@@ -11,7 +11,11 @@ $names = @(   # adapter name (as Win32_VideoController reports it), PCI vendor i
     @('AMD Radeon RX 7900 XTX', 0x1002, 'RX 7000'), @('AMD Radeon RX 6800 XT', 0x1002, 'RX 6000'), @('AMD Radeon RX 5700 XT', 0x1002, 'RX 5000'),
     @('AMD Radeon RX 580', 0x1002, 'Radeon'), @('AMD Radeon RX 640', 0x1002, 'Radeon'), @('Radeon RX Vega 64', 0x1002, 'Radeon'),
     @('Radeon RX 480', 0x1002, 'Radeon'), @('AMD Radeon 780M Graphics', 0x1002, 'Radeon'), @('Intel(R) Arc(TM) A770 Graphics', 0x8086, 'Intel'),
+    @('Intel(R) Arc(TM) B580 Graphics', 0x8086, 'Intel'), @('Intel(R) UHD Graphics 770', 0x8086, 'Intel'), @('Intel(R) Iris(R) Xe Graphics', 0x8086, 'Intel'),
     @('Qualcomm(R) Adreno(TM) X1-85 GPU', 0x5143, 'other GPU'), @('Microsoft Basic Display Adapter', 0x1414, 'none'))
+$xessRows = @(   # adapter -> Setup's Auto fetches XeSS (the core's answer: Auto tries XeSS SR there, methods.h kUpRanks), as on that PC
+    @('Intel(R) Arc(TM) A770 Graphics', 0x8086, $true), @('Intel(R) Arc(TM) B580 Graphics', 0x8086, $true), @('Intel(R) UHD Graphics 770', 0x8086, $true),
+    @('Intel(R) Iris(R) Xe Graphics', 0x8086, $true), @('NVIDIA GeForce GTX 1080', 0x10DE, $true), @('AMD Radeon RX 6800 XT', 0x1002, $false))
 $parts = [ordered]@{   # family -> the HelixSR parts Setup fetches there (Fg off RTX; the HLX FSR 4 network by gpu.json's hlxFsr4)
     'RTX 50' = ''; 'RTX 40' = ''; 'RTX 30' = ''; 'RTX 20' = ''; 'GTX' = 'Fg Fsr4Lite'; 'RX 9000' = 'Fg'; 'RX 7000' = 'Fg'; 'RX 6000' = 'Fg'
     'RX 5000' = 'Fg Fsr4Full'; 'Radeon' = 'Fg Fsr4Full'; 'Intel' = 'Fg'; 'other GPU' = 'Fg'; 'none' = '' }
@@ -25,8 +29,15 @@ foreach ($f in $parts.Keys) {
     $got = (@(Get-HelixSrParts $f) -join ' '); $ok = $got -eq $parts[$f]; if (-not $ok) { $bad++ }
     '{0} {1,-10} HelixSR parts {2,-14} (want {3})' -f $(if ($ok) { '[PASS]' } else { '[FAIL]' }), $f, "'$got'", "'$($parts[$f])'"
 }
+$Xess = 'Auto'; $PmKey = 'HKCU:\Software\PushMPC-setup-family-test'; Remove-Item Env:PUSHMPC_DISABLE_XESS* -ErrorAction SilentlyContinue   # never created
+foreach ($r in $xessRows) {
+    $env:PUSHMPC_TEST_GPU = '{0:X4}:0000:{1}' -f $r[1], $r[0]; $GpuVendor = $(if ($r[1] -eq 0x10DE) { 'NVIDIA' } else { 'AMD' })   # Resolve-GpuVendor
+    $got = [bool](Test-XessWanted); $ok = $got -eq $r[2]; if (-not $ok) { $bad++ }
+    '{0} {1,-34} XeSS fetched {2,-5} (core: {3})' -f $(if ($ok) { '[PASS]' } else { '[FAIL]' }), $r[0], $got, $r[2]
+}
+Remove-Item Env:PUSHMPC_TEST_GPU
 $g = Get-GpuInfo; $f = Get-GpuFamily $g
-"this PC: $($g.Name) (vendor $('{0:X4}' -f [int]$g.Vendor)): family $f, HelixSR parts '$(@(Get-HelixSrParts $f) -join ' ')'"
-$n = $names.Count + $parts.Count
+"this PC: $($g.Name) (vendor $('{0:X4}' -f [int]$g.Vendor)): family $f, HelixSR parts '$(@(Get-HelixSrParts $f) -join ' ')', XeSS fetched $([bool](Test-XessWanted))"
+$n = $names.Count + $parts.Count + $xessRows.Count
 "setup_family_test: $($n - $bad) of $n rows pass"
 exit [int]($bad -ne 0)
