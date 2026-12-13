@@ -359,7 +359,8 @@ int wmain(int argc, wchar_t** argv) {
     unsigned maxFrames = 120, warmup = 10, idleMs = 0;
     bool swapOpen = false;
     unsigned twoGraphMode = 0;   // P301 --two-graph-mode: 1 donor released before the main graph opens; 2 donor kept open, main closes first;
-                                 // 3 donor kept open, both close together (two threads); 4 = 3 without the upgrade (parked session never taken)
+                                 // 3 donor kept open, both close together (two threads); 4 = 3 without the upgrade (parked session never taken);
+                                 // 5 a parked quick graph (P312); 6 / 7 its route gate handed over / adopted across a reopen (C5c)
     unsigned twoGraphAt = 0;   // --two-graph N: a donor graph opens first; the main graph opens as the swap's; handover after N frames
     double start = 1752;
     bool paced = false, copy = false;
@@ -859,17 +860,31 @@ int wmain(int argc, wchar_t** argv) {
     // it) plays a few frames and is parked; the donor plays with RTX VSR (--srq 19 equivalent); the main graph opens with the
     // anime upscaler (--anime); at the handover the donor is released (kept open) and the parked quick graph closes on
     // another thread while the main graph keeps being fed
+    // C5c modes 6 / 7 (the route's handover; --held 1): the same quick graph hands its route gate over, 6 to the main graph
+    // (pushcore_routeHandover), 7 as a blob across a reopen (it stays first: routeHandover(quick, nullptr); closed before the
+    // main graph opens; pushcore_routeAdopt); each gate compared as its pushcore_routeState blob, a new file (routeReset) at the end
+    using RouteStateFn = int (*)(PushCore*, void*, uint32_t, uint32_t*);
+    auto routeHandover = reinterpret_cast<int (*)(PushCore*, PushCore*)>(GetProcAddress(dll, "pushcore_routeHandover"));
+    auto routeState = reinterpret_cast<RouteStateFn>(GetProcAddress(dll, "pushcore_routeState"));
+    auto routeAdopt = reinterpret_cast<int (*)(PushCore*, const void*, uint32_t)>(GetProcAddress(dll, "pushcore_routeAdopt"));
+    auto routeReset = reinterpret_cast<int (*)(PushCore*)>(GetProcAddress(dll, "pushcore_routeReset"));
+    auto gateOf = [&](PushCore* c) { std::vector<uint8_t> b(PUSHCORE_ROUTE_STATE_MAX); uint32_t n = 0;
+        if (routeState(c, b.data(), uint32_t(b.size()), &n) != PUSHCORE_OK) n = 0; b.resize(n); return b; };
+    std::vector<uint8_t> quickGate, emptyGate; bool routeOk = true;
     PushCoreSettings psQuick = ps, psDonor = ps;
-    if (twoGraphMode == 5) {
-        if (!useSettings) { std::cout << "two-graph mode 5 needs the settings route (--anime N)\n"; return 1; }
-        wdStart(outDir, dll);
-        psQuick.sr = 1; psQuick.srMethod = PUSHCORE_SR_METHOD_NIS; psQuick.animeSrModel = 0;
-        psDonor.sr = 1; psDonor.srMethod = PUSHCORE_SR_METHOD_RTX; psDonor.srQuality = 19; psDonor.animeSrModel = 0;
+    if (twoGraphMode >= 5) {
+        if (!useSettings) { std::cout << "two-graph mode 5-7 needs the settings route (--anime N, --held 1)\n"; return 1; }
+        if (twoGraphMode > 5 && !(routeHandover && routeState && routeAdopt && routeReset)) { std::cout << "two-graph mode 6/7: route exports missing\n"; return 1; }
+        if (twoGraphMode == 5) {
+            wdStart(outDir, dll);
+            psQuick.sr = 1; psQuick.srMethod = PUSHCORE_SR_METHOD_NIS; psQuick.animeSrModel = 0;
+            psDonor.sr = 1; psDonor.srMethod = PUSHCORE_SR_METHOD_RTX; psDonor.srQuality = 19; psDonor.animeSrModel = 0;
+        }
         PushCoreConfig qc = cfg; qc.settings = &psQuick; qc.flags |= PUSHCORE_FLAG_QUICK_GRAPH | PUSHCORE_FLAG_NO_WARM_CACHE;
         quick = api->open(&qc, &si, device.Get(), err, sizeof(err));
-        if (!quick) { std::cout << "two-graph mode 5: QUICK OPEN FAILED: " << err << "\n"; return 1; }
+        if (!quick) { std::cout << "two-graph mode " << twoGraphMode << ": QUICK OPEN FAILED: " << err << "\n"; return 1; }
         PushCoreOutputInfo qo{}; api->outputInfo(quick, &qo);
-        std::cout << "two-graph mode 5: quick graph open: " << qo.description << std::endl;
+        std::cout << "two-graph mode " << twoGraphMode << ": quick graph open: " << qo.description << std::endl;
         uint32_t fed = 0, outs = 0; PushCoreFrame qf[32];
         for (int spin = 0; spin < 2000 && (fed < 8 || outs < 8u * qo.multiplier - (qo.multiplier - 1)); ++spin) {
             if (fed < 8 && api->canSubmit(quick) && api->submit(quick, synTex.Get(), 0, int64_t(fed) * 333333 + 10000000, fed == 0 ? PUSHCORE_SUBMIT_DISCONTINUITY : 0) == PUSHCORE_OK) ++fed;
@@ -878,8 +893,9 @@ int wmain(int argc, wchar_t** argv) {
             for (uint32_t i = 0; i < n; ++i) { imm4->Wait(qf[i].readyFence, qf[i].readyValue); api->presented(quick, qf[i].lease, imm.Get()); ++outs; }
             imm->Flush();
         }
-        std::cout << "two-graph mode 5: quick graph played " << fed << " sources, " << outs << " outputs; parked" << std::endl;
-        cfg.settings = &psDonor;
+        std::cout << "two-graph mode " << twoGraphMode << ": quick graph played " << fed << " sources, " << outs << " outputs; parked" << std::endl;
+        if (twoGraphMode == 5) cfg.settings = &psDonor;
+        if (twoGraphMode == 7) { routeHandover(quick, nullptr); quickGate = gateOf(quick); api->close(quick); quick = nullptr; }   // the reopen: one instance at a time
     }
     if (twoGraphAt) {
         if (!shareNext || !releaseSr || !upgradeSr) { std::cout << "two-graph: share/release/upgrade exports missing\n"; return 1; }
@@ -896,6 +912,13 @@ int wmain(int argc, wchar_t** argv) {
     if (twoGraphAt) shareNext(0);
     const double openMs = msBetween(openStart, Clock::now());
     if (!core) { std::cout << "OPEN FAILED: " << err << "\n"; return 1; }
+    if (twoGraphMode > 5) {
+        emptyGate = gateOf(core);
+        if (twoGraphMode == 6) { quickGate = gateOf(quick); routeOk = routeHandover(quick, core) == PUSHCORE_OK; api->close(quick); quick = nullptr; }
+        else routeOk = routeAdopt(core, quickGate.data(), uint32_t(quickGate.size())) == PUSHCORE_OK;
+        routeOk = routeOk && gateOf(core) == quickGate && quickGate.size() > emptyGate.size();   // a quick gate no larger than an empty one: blind
+        std::cout << std::format("ROUTE {}: quick gate {} bytes, empty {} bytes, {}\n", twoGraphMode == 6 ? "handover" : "adopt", quickGate.size(), emptyGate.size(), routeOk ? "carried" : "NOT CARRIED");
+    }
     PushCoreOutputInfo oi{};
     api->outputInfo(core, &oi);
     std::cout << "pushcore: " << oi.description << std::format("\nopen {:.0f} ms, egress {}, output format {}\n", openMs,
@@ -1348,8 +1371,13 @@ int wmain(int argc, wchar_t** argv) {
     if (animeWanted)
         std::cout << std::format("ANIME requested model {}: running model {} (upscaler {}){}\n", ps.animeSrModel, int(s.animeSrModel), s.srMethod,
                                  srOk ? "" : ": NOT the anime upscaler");
+    if (twoGraphMode > 5) {
+        const bool fresh = routeReset(core) == PUSHCORE_OK && gateOf(core) == emptyGate;
+        std::cout << std::format("ROUTE new file: the gate {}\n", fresh ? "starts from zero" : "NOT RESET");
+        routeOk = routeOk && fresh;
+    }
     const bool pass = !failed && submitted > 1 && countMismatch == 0 && orderErrors == 0 && ptsErrors == 0 && sizeErrors == 0 &&
-                      presentedCount == expected && (m == 1 || generated > 0) && checkPass && srOk && fgOk && !spansBad;
+                      presentedCount == expected && (m == 1 || generated > 0) && checkPass && srOk && fgOk && !spansBad && routeOk;
     std::cout << (pass ? "PASS" : "FAIL") << "\n";
 
     if (idleMs) { std::cout << "IDLE " << idleMs << " ms (core open, no frames)" << std::endl; Sleep(idleMs); std::cout << "IDLE done" << std::endl; }
