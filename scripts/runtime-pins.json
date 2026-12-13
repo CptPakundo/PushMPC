@@ -840,9 +840,22 @@
     "runtime/experimental/nvngx_dlss.dll": {"component": "DLSS Super Resolution", "url": "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll", "pin": "D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E 58956912"}
   },
   "upstream": [
-    {"name": "Veyra runtime packages (NVIDIA, AMD)", "pinned": "engine-pin.json#/engine/tag", "git": "https://github.com/Likely7/Veyra-NRVideo", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+)", "note": "the packages follow the engine tag (installer $Packages)", "releasesOnly": true},
-    {"name": "DLSS Super Resolution (nvngx_dlss.dll, overlay)", "pinned": "/overlay/runtime~1experimental~1nvngx_dlss.dll/url", "pinnedPattern": "/v(?P<v>\\d+(?:\\.\\d+)+)/", "git": "https://github.com/NVIDIA/DLSS", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)", "note": "laid over the Veyra NVIDIA package's copy (overlay table)"},
-    {"name": "AMD FSR SDK 2.x signed DLLs (FidelityFX)", "pinned": "/FidelityFX/version", "git": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "pattern": "v(?P<v>2(?:\\.\\d+)+)", "note": "the 2.x line (signedbin); urls carry the tag"},
-    {"name": "HelixSR (community)", "pinned": "/HelixSR/version", "git": "https://github.com/lonewolf0622/HelixSR", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)", "note": "release zip; url carries the tag"}
+    {"name": "Veyra runtime packages (NVIDIA, AMD)", "pinned": "engine-pin.json#/engine/tag", "git": "https://github.com/Likely7/Veyra-NRVideo", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+)", "note": "the packages follow the engine tag (installer $Packages)", "releasesOnly": true, "repoId": 1362562155},
+    {"name": "DLSS Super Resolution (nvngx_dlss.dll, overlay)", "pinned": "/overlay/runtime~1experimental~1nvngx_dlss.dll/url", "pinnedPattern": "/v(?P<v>\\d+(?:\\.\\d+)+)/", "git": "https://github.com/NVIDIA/DLSS", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)", "note": "laid over the Veyra NVIDIA package's copy (overlay table)", "repoId": 390024694, "tag": "v{v}", "templates": {
+      "/overlay/runtime~1experimental~1nvngx_dlss.dll/url": "https://raw.githubusercontent.com/NVIDIA/DLSS/{tag}/lib/Windows_x86_64/rel/nvngx_dlss.dll"}},
+    {"name": "AMD FSR SDK 2.x signed DLLs (FidelityFX)", "pinned": "/FidelityFX/version", "git": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "pattern": "v(?P<v>2(?:\\.\\d+)+)", "note": "the 2.x line (signedbin); urls carry the tag", "repoId": 664657488, "trust": "vendor", "signer": "Advanced Micro Devices", "rows": ["fsr-sdk"], "tag": "v{v}", "templates": {
+      "/FidelityFX/files/amd_fidelityfx_upscaler_dx12.dll/0": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{tag}/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll",
+      "/FidelityFX/files/amd_fidelityfx_framegeneration_dx12.dll/0": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{tag}/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll",
+      "/FidelityFX/files/amd_fidelityfx_loader_dx12.dll/0": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{tag}/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll"}},
+    {"name": "HelixSR (community)", "pinned": "/HelixSR/version", "git": "https://github.com/lonewolf0622/HelixSR", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)", "note": "release zip; url carries the tag", "repoId": 1405556861, "trust": "community", "rows": ["helixsr-fg", "helixsr-fsr4lite", "helixsr-fsr4full"], "tag": "v{v}", "templates": {
+      "/HelixSR/url": "https://github.com/lonewolf0622/HelixSR/releases/download/{tag}/HelixSR-{v}.zip",
+      "/HelixSR/parts/Common/LICENSE/0": "HelixSR-{v}/LICENSE",
+      "/HelixSR/parts/Common/THIRD_PARTY_NOTICES.md/0": "HelixSR-{v}/THIRD_PARTY_NOTICES.md",
+      "/HelixSR/parts/Common/SOURCE.md/0": "HelixSR-{v}/SOURCE.md",
+      "/HelixSR/parts/Fg/anr~1nvngx_dlssg.dll/0": "HelixSR-{v}/helixsr-scaler/OptiScaler/custom/HelixSR-FG/dlssg/nvngx_dlssg.dll",
+      "/HelixSR/parts/Fg/anr~1helixsr.ini/0": "HelixSR-{v}/helixsr-scaler/OptiScaler/custom/HelixSR-FG/dlssg/helixsr.ini",
+      "/HelixSR/parts/Fsr4Full/fsr4-full~1amd_fidelityfx_upscaler_dx12.dll/0": "HelixSR-{v}/helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/amd_fidelityfx_upscaler_dx12.dll",
+      "/HelixSR/parts/Fsr4Full/fsr4-full~1hlx_fsr4.ini/0": "HelixSR-{v}/helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/hlx_fsr4.ini",
+      "/HelixSR/parts/Fsr4Lite/fsr4~1amd_fidelityfx_upscaler_dx12.dll/0": "HelixSR-{v}/HLX-FSR4/amd_fidelityfx_upscaler_dx12.dll"}}
   ]
 }

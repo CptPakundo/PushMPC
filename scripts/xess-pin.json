@@ -11,5 +11,13 @@
   "notices": {
     "LICENSE.txt": ["https://raw.githubusercontent.com/intel/xess/v3.0.2/LICENSE.txt", "784BE42C39A4A4D03CF85D88E15E59D75828FCA773CE45B8DBFFFBD7EAF208DF 4194"],
     "third-party-programs.txt": ["https://raw.githubusercontent.com/intel/xess/v3.0.2/third-party-programs.txt", "E8D8899DBFC4DE0E8CA25560BE9358E03C1405D7C956D20A1838C3C709B9B51C 35788"]
-  }
+  },
+  "upstream": [
+    {"name": "Intel XeSS SDK", "pinned": "/tag", "pinnedPattern": "v(?P<v>\\d+(?:\\.\\d+)+)", "git": "https://github.com/intel/xess", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)", "repoId": 504681766, "trust": "vendor", "signer": "Intel Corporation", "rows": ["xess"], "tag": "v{v}", "templates": {
+      "/files/libxess.dll/0": "https://raw.githubusercontent.com/intel/xess/{tag}/bin/libxess.dll",
+      "/files/libxess_fg.dll/0": "https://raw.githubusercontent.com/intel/xess/{tag}/bin/libxess_fg.dll",
+      "/files/libxell.dll/0": "https://raw.githubusercontent.com/intel/xess/{tag}/bin/libxell.dll",
+      "/notices/LICENSE.txt/0": "https://raw.githubusercontent.com/intel/xess/{tag}/LICENSE.txt",
+      "/notices/third-party-programs.txt/0": "https://raw.githubusercontent.com/intel/xess/{tag}/third-party-programs.txt"}}
+  ]
 }

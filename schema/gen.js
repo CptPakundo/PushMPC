@@ -367,6 +367,28 @@ function loadComponents(file) {
         if (!isRelease(r) && rel.filter((o) => below(p, parts(o))).length !== 1) fail(r, `folder '${r.folder}' is not below one release row's folder`);
     }
     if (!isRelease(c.components.find((r) => r.id === c.pins) || {})) fail(null, `pins '${c.pins}' is not a release row`);
+    for (const r of c.components.filter((x) => x.table))   // a release row's pin table: one top-level key per package vendor
+        for (const v of K.package) if (pinPart(r.table.pin, r.table.key.replace('{vendor}', v)) === undefined) fail(r, `table ${r.table.pin} has no '${v}'`);
+    // sources (read.md D9-D11): each non-release row is named by one upstream entry of its pin file; the entry's trust and templates
+    const named = new Map(), ptr = (o, p) => p.split('/').slice(1).reduce((n, k) => (n && typeof n === 'object' ? n[k.replace(/~1/g, '/').replace(/~0/g, '~')] : undefined), o);
+    for (const pin of new Set(c.components.filter((x) => !isRelease(x)).map((x) => x.source.pin))) {
+        const doc = JSON.parse(fs.readFileSync(path.join(root, 'scripts', pin), 'utf8'));
+        for (const u of doc.upstream || []) {
+            const at = (s) => (s.includes('#') ? ptr(JSON.parse(fs.readFileSync(path.join(root, 'scripts', s.split('#')[0]), 'utf8')), s.split('#')[1]) : ptr(doc, s));
+            const raw = String(at(u.pinned || '')), v = u.pinnedPattern ? (raw.match(new RegExp(u.pinnedPattern.replace(/\(\?P</g, '(?<'))) || { groups: {} }).groups.v : raw;   // Python's (?P<v>) as in upstream-check.py
+            const tag = (u.tag || '').replace('{v}', v), who = { id: `${pin} '${u.name}'` };
+            for (const [p, t] of Object.entries(u.templates || {}))
+                if (!/\{(v|tag)\}/.test(t) || t.replace(/\{v\}/g, v).replace(/\{tag\}/g, tag) !== at(p)) fail(who, `template ${p} does not reproduce the pinned value`);
+            for (const id of u.rows || []) {
+                const r = c.components.find((x) => x.id === id && !isRelease(x) && x.source.pin === pin) || fail(who, `rows '${id}' is not a row of this pin`);
+                named.set(id, (named.get(id) || 0) + 1);
+                if (!['vendor', 'community'].includes(u.trust) || (u.trust === 'community') !== (r.community === true)) fail(r, `trust '${u.trust}' does not match community`);
+                if (u.trust === 'vendor' && (typeof u.signer !== 'string' || !u.signer.trim())) fail(r, 'trust vendor needs a signer');
+            }
+        }
+    }
+    for (const r of c.components.filter((x) => !isRelease(x)))
+        if (named.get(r.id) !== 1) fail(r, 'is not named by exactly one upstream entry of its pin');
     return c;
 }
 
