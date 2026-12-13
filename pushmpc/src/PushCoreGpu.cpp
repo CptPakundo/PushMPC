@@ -732,7 +732,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                   GrainHoldState, GrainState, QuickVsrState, HeldRoute, HeldPumpState, TransientState, DeadlineClock, RepairState,
                   PlannerState, HoldState, StageTiming, SourceInterval,
                   FrameInput, EgressState, LeaseState, XefgState, StreamCounters, CommunityState, BuiltGraph,
-                  DrainState, HeldReadsState, PumpLedger, RouteFeedState, LoadedState {
+                  DrainState, HeldReadsState, PumpLedger, RouteFeedState, LoadedState, HeldPump::Calls {
     void setPhase(const char* p) {
         phase.store(p);
         phaseAt.store(Clock::now().time_since_epoch().count());
@@ -807,7 +807,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     // P494: the one "fast model live" state for admission AND the stats (vfgFastLoaded): loaded (fastAsked after vfgFastReady)
     // on a graph whose running route is VFG, so the admitted level 3 and the reported rung-2 state can never disagree
     bool fastLive() const { return fastAsked && runFg == PUSHCORE_FG_VFG; }
-    bool repeatOf(bool compared, const pushmpc::held::DiffStats& d) {
+    bool repeatOf(bool compared, const pushmpc::held::DiffStats& d) override {
         static const bool noRepeat = testOff("repeat");   // TEST ONLY (round 17): no repeat is taken
         const bool r = repeatCad.Push(compared, d, compared && pushmpc::held::IsHeld(d)) && !noRepeat;
         if (r && repeatCad.Repeats() == 1 && !flashOnly()) veyra::log::info("pushcore", std::format("held-frame test: a phase-locked repeat found (mean change {:.2f} codes, under half of the frames before it): repeated frames are re-timed as held from here", d.meanCodes()));
@@ -926,6 +926,11 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     // DirectML VFG, no NvVFX span stream there
     bool vfgSpanStream() const { return tryFg == PUSHCORE_FG_VFG && pm::NativeVfg(family); }
     double sourceIntervalMs() const { return SourceIntervalMs(*this, *this); }
+    // the held pump's asks (HeldPump::Calls, held_pump.h); repeatOf and planReady below are two of them
+    int toGraph(const Pending& p, const ReadyGraph& r) override { return processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, r.k, p.seq, Clock::now()); }
+    bool deadlineDue(bool ahead) override { return pastDeadline(ahead ? sourceIntervalMs() : 0.0); }
+    bool graphSlotFree() const override { return graph && graph->nextFrameSlotAvailable(); } bool drainOn() const override { return drainGate.On(); }
+    size_t grainHeld() const override { return gmQHeldN(); }
     template <class Pass> void describeOff(const char* name, const Pass& p) { if (!p.ready() && !p.why().empty()) description += std::format("; {} off: {}", name, p.why()); }
 
 
@@ -2732,7 +2737,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         startPlanner(false);
     }
 
-    bool planReady(uint64_t seq, bool final, bool deadline = false) {
+    bool planReady(uint64_t seq, bool final, bool deadline = false) override {
         return planner.planReady(seq, { final, deadline, repairMode() && repair.cascadeOn(), repair.isAhead(seq), drainGate.On() });
     }
     void startPlanner(bool repairs) {
@@ -3323,10 +3328,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         }
         core = new PushCore();
         core->gateFeed.reads({ core, core, core, &core->pump, core, core, &core->repair, &core->planner, &core->hold });   // the route's gate feed (route_feed.h)
-        core->pump.reads({ core, &core->testReads, core, core, core, &core->repair, &core->planner, core, &core->gateFeed, core, core, core, core, core, core,   // the held pump (held_pump.h)
-            [core](const Pending& p, const ReadyGraph& r) { return core->processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, r.k, p.seq, Clock::now()); },
-            [core](double a) { return core->pastDeadline(a); }, [core](uint64_t s, bool f, bool d) { return core->planReady(s, f, d); },
-            [core](bool c, const pushmpc::held::DiffStats& d) { return core->repeatOf(c, d); } });
+        core->pump.reads({ core, core, &core->testReads, core, core, core, &core->repair, &core->planner, core, &core->gateFeed, core, core });   // the held pump (held_pump.h)
         core->stream = *stream; core->intervalMeter.Reset(); core->measuredIntervalMs = 0.0;
         core->dataDir = config->dataDir ? std::wstring(config->dataDir) : (veyra::runtime::userDataDirectory() / L"user-data-2.0.0").wstring();
         core->runtimeDir = config->runtimeDir && *config->runtimeDir ? std::wstring(config->runtimeDir) : veyra::runtime::localRuntimeDirectory().wstring();

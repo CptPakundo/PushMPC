@@ -1,27 +1,32 @@
 // held_pump.h: the held pump, a unit of the core: the held queue (held_queue.h, private here) and its pump into the graph: the test
 // results read in order, the re-timer, the frames handed to the graph while it has a slot. It is given what it reads and the calls
-// it makes (Reads), never the core; its pass stands in held_pump.cpp.
+// it makes (Reads: the states it works on, and one interface for what it asks of the core), never the core; its pass stands in held_pump.cpp.
 #pragma once
 #include "engine/src/stages/held_state.h"
 #include "pushmpc/src/RepairSequence.h"   // IngressSlotQueued
-#include <functional>
 
 namespace pushmpc::core {
 
-struct OpenConfig; struct PlaybackShape; struct GraphState; struct DrainState; struct GrainHoldState; struct StreamCounters;
-struct SourceInterval; struct Device11; class HeldReads; class RouteFeed; class SourceRepairStage; class FramePlanner; struct HoldState;
+struct OpenConfig; struct PlaybackShape; struct StreamCounters;
+struct Device11; class HeldReads; class RouteFeed; class SourceRepairStage; class FramePlanner; struct HoldState;
 
 class HeldPump : private HeldQueue {
 public:
+    // what the pump asks of the core: the frame to the graph, and one answer each where it only reads a value
+    struct Calls {
+        virtual int toGraph(const Pending& p, const ReadyGraph& r) = 0;   // the frame to the graph (processFrame)
+        virtual bool deadlineDue(bool ahead) = 0;   // the presentation deadline is reached (ahead: one source interval early)
+        virtual bool planReady(uint64_t seq, bool final, bool deadline) = 0;
+        virtual bool repeatOf(bool compared, const pushmpc::held::DiffStats& d) = 0;
+        virtual bool graphSlotFree() const = 0; virtual bool drainOn() const = 0; virtual size_t grainHeld() const = 0;
+    protected:
+        ~Calls() = default;
+    };
     // what the pump reads and calls; all of it lives as long as the core
     struct Reads {
-        Device11* device = nullptr; HeldReads* reads = nullptr; HeldRoute* route = nullptr; TransientState* marks = nullptr;
+        Calls* calls = nullptr; Device11* device = nullptr; HeldReads* reads = nullptr; HeldRoute* route = nullptr; TransientState* marks = nullptr;
         StreamCounters* counters = nullptr; SourceRepairStage* repair = nullptr; FramePlanner* planner = nullptr;
         HoldState* hold = nullptr; RouteFeed* feed = nullptr; const OpenConfig* config = nullptr; const PlaybackShape* shape = nullptr;
-        const GraphState* graph = nullptr; const DrainState* drain = nullptr; const GrainHoldState* grain = nullptr; const SourceInterval* interval = nullptr;
-        std::function<int(const Pending&, const ReadyGraph&)> toGraph;   // the frame to the graph (processFrame)
-        std::function<bool(double)> pastDeadline; std::function<bool(uint64_t, bool, bool)> planReady;
-        std::function<bool(bool, const pushmpc::held::DiffStats&)> repeatOf;
     };
     void reads(Reads on) { on_ = std::move(on); }
     int pump(bool final, bool noRead = false, bool deadlineOnly = false);
