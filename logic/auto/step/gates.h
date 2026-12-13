@@ -114,6 +114,8 @@ inline bool CostPathWaits(const CostWaitFacts& f)
 // P583 (E): until an arm / disarm held kRouteDwellMs, Decide sees the route term Auto last settled on. counted: the route counts now;
 // seenCounted: what the last settled choice counted. True: Decide sees the settled term, not the live one. Steps the dwell every tick
 struct RouteTermFacts { bool counted, seenCounted; double nowMs; };
+// the same dwell's verdict on the tick: an arm / disarm (switchOrGone) not yet held that long is not taken; an input change decides at once
+inline bool RouteDwellHolds(bool dwellOk, bool inputs, bool switchOrGone) { return !dwellOk && !inputs && switchOrGone; }
 inline bool RouteTermHeld(RouteDwell& dwell, const RouteTermFacts& f)
 {
     const bool settled = dwell.Settled(f.counted, f.nowMs);

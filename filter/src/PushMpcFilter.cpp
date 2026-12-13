@@ -1274,7 +1274,7 @@ void CPushMpcFilter::AutoLoop()
         // P583 (E): an arm / disarm counts only once the gate's state held pm::kRouteDwellMs (it flapped every 2-7 s on 12-06);
         // until then nothing is taken and the measured-cost path's pacing applies. An input change still decides at once.
         if (const bool dwellOk = m_routeDwell.Settled(rw.Counted(), QpcMs(q));
-            !dwellOk && !inputs && (routeKind == pm::RouteSeen::Due::Switch || routeKind == pm::RouteSeen::Due::Gone)) {
+            pm::step::RouteDwellHolds(dwellOk, inputs, routeKind == pm::RouteSeen::Due::Switch || routeKind == pm::RouteSeen::Due::Gone)) {
             recTag(pm::kActRouteDwell); if (!m_routeDwellLogged) { m_routeDwellLogged = true; Log(std::format("Auto: held-frame route {} {:.1f} s ago: counted for Auto after {:.0f} s in that state [P583]", rw.Counted() ? "armed" : "disarmed", (QpcMs(q) - m_routeDwell.sinceMs) / 1000.0, pm::kRouteDwellMs / 1000.0)); }
             routeKind = pm::RouteSeen::Due::None;
         } else if (dwellOk) m_routeDwellLogged = false;

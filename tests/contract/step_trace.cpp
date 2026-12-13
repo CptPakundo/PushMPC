@@ -1035,6 +1035,7 @@ LOGIC_MODULE(step_gates)
         { "holds swap fresh: not for the cap alone", pm::step::HoldsSwapFresh(true, true), false },
         { "route: a disarm with nothing else due keeps the choice; a switch or a due NR switch-off does not", pm::step::RouteVerdictsOf(false, false, true, false, false, true, false).stays && !pm::step::RouteVerdictsOf(true, false, true, false, false, false, false).stays && !pm::step::RouteVerdictsOf(false, false, true, false, false, true, true).stays, true },
         { "ladder ask lowered: pending and below the acted ask; not unpending, equal or raised", pm::LadderAskLowered(1, 2, true) && !pm::LadderAskLowered(1, 2, false) && !pm::LadderAskLowered(2, 2, true) && !pm::LadderAskLowered(3, 2, true), true },
+        { "route dwell: an unsettled switch or disarm is held; not once settled, beside an input, or for a growth", pm::step::RouteDwellHolds(false, false, true) && !pm::step::RouteDwellHolds(true, false, true) && !pm::step::RouteDwellHolds(false, true, true) && !pm::step::RouteDwellHolds(false, false, false), true },
         { "holds alone: through the swap, unchanged", hk(false, true, 3).first.swap && hk(false, true, 3).second == 9, true },
         { "holds alone, no swap: kept as they run", hk(false, false, 3).first.kept && hk(false, false, 3).second == 1, true },
         { "holds alone beside an input change: nothing", hk(true, false, 3).first.kept || hk(true, false, 3).first.swap, false },
