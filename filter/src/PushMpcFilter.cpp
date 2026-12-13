@@ -335,7 +335,7 @@ void CPushMpcFilter::AdmissionTick()
     bool storeLost = false, r2Lost = false;   // S3c: r2Lost = the host's rung-2 poll committed its plan
     auto shadow = [&](const char* why, int feed) {
         if (storeLost) { ++m_tickShadow.lost; return; }
-        const int64_t t0 = Qpc(); const pm::step::TickOut o = pm::step::TickDecide(sh, tf); const double us = QpcMs(Qpc() - t0) * 1000.0;
+        const int64_t t0 = Qpc(); const pm::step::TickOut o = pm::step::TickDecide(sh, tf, [](pm::step::TickStage, const pm::step::TickOut&) {}, [](const pm::step::Plan&) { return true; }); const double us = QpcMs(Qpc() - t0) * 1000.0;
         if (m_tickShadow.Count(o.feed == feed && std::string_view(o.why ? o.why : "") == (why ? why : "") && (o.lost.kind == pm::step::Move::Rung2Lost) == r2Lost, us))
             Log(std::format("FG admission shadow (a10): the tick's one entry says '{}' (feed {}, rung 2 lost {}), the tick did '{}' (feed {}, rung 2 lost {}); entry {:.1f} us; mismatch {} of {} ticks",
                 o.why ? o.why : "no row (held)", o.feed, o.lost.kind == pm::step::Move::Rung2Lost, why ? why : "no row (held)", feed, r2Lost, us, m_tickShadow.mism, m_tickShadow.ticks));
