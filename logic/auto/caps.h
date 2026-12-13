@@ -64,8 +64,8 @@ inline constexpr CardRow kCards[] = { { L"5090", 1.0 }, { L"4090", 1.0 }, { L"50
     { L"4070", 2.8 }, { L"5060", 3.5 }, { L"4060", 4.5 }, { L"3090", 2.7 }, { L"3080", 3.0 }, { L"3070", 4.0 }, { L"3060", 5.5 }, { L"2080", 4.0 },
     { L"2070", 5.5 }, { L"2060", 8.0 }, { L"9070 XT", 2.2 }, { L"9070", 2.6 }, { L"9060", 4.0 }, { L"7900", 2.4 }, { L"7800", 3.5 }, { L"7700", 4.0 },
     { L"7600", 6.0 }, { L"6900", 3.5 }, { L"6800", 4.0 }, { L"6700", 5.5 }, { L"6600", 7.5 }, { L"5700", 8.0 } };
-// The table's fill: the adapter's PCI vendor id and name -> its family, the one place vendor ids are read. Every other "which GPU"
-// question reads the family: NVIDIA families iff 0x10DE, AMD iff 0x1002, kIntel iff 0x8086.
+// The table's fill: vendor id + name -> family (NVIDIA families iff 0x10DE, AMD iff 0x1002, kIntel iff 0x8086), the one such rule. Not yet
+// the only vendor-id reader: core_library, osd, corehost, setup, vrr policy, dmlVfgDecide and mpv's own copy of this rule move to it next.
 inline uint32_t FamilyOf(uint32_t vendorId, const std::wstring& name)
 {
     auto has = [&](std::initializer_list<const wchar_t*> keys) { for (auto k : keys) if (NameHas(name, k)) return true; return false; };
@@ -76,13 +76,13 @@ inline uint32_t FamilyOf(uint32_t vendorId, const std::wstring& name)
         if (has({ L"RTX 20", L"TITAN RTX", L"QUADRO RTX" })) return kRtx20;
         return has({ L"RTX" }) ? kRtx40 : kGtx;   // an unknown RTX name: a newer card
     }
-    if (vendorId == 0x1002) {   // "RX 9070", "RX 7900", "RX 6800", "RX 5700": the first digit of the model number
-        for (size_t i = 0; i + 3 < name.size(); ++i) {
+    if (vendorId == 0x1002) {   // "RX 9070", "RX 7900", "RX 6800", "RX 5700": the first digit of a FOUR-digit model number (RDNA 1-4);
+        for (size_t i = 0; i + 3 < name.size(); ++i) {   // three digits ("RX 580", "RX 570", "RX 640": Polaris, GCN 4) are kAmdOther
             if (towlower(name[i]) != L'r' || towlower(name[i + 1]) != L'x') continue;
             size_t n = i + 2;
             while (n < name.size() && (name[n] == L' ' || name[n] == L'\t')) ++n;
             constexpr uint32_t kByDigit[] = { kRdna1, kRdna2, kRdna3, kFamUnknown, kRdna4 };   // RX 5xxx .. 9xxx (no RX 8000)
-            if (n < name.size() && name[n] >= L'5' && name[n] <= L'9' && kByDigit[name[n] - L'5']) return kByDigit[name[n] - L'5'];
+            if (wcsspn(name.c_str() + n, L"0123456789") == 4 && name[n] >= L'5' && name[n] <= L'9' && kByDigit[name[n] - L'5']) return kByDigit[name[n] - L'5'];
         }
         return kAmdOther;
     }
