@@ -495,7 +495,6 @@ LOGIC_MODULE(step_move)
         { "P676 several steps: a tighter code asks again", "costTaken=2", "D 0 4 3", "costPending=1 costAsk=3 halfOn=0" },
         { "P676 several steps: the same code, the half", "costTaken=2", "D 0 4 2", "costPending=0 halfOn=1" },
         { "DR-L2 NR Performance: past deband with code 6 published, the walk asks nr.size", "costTaken=5", "D 0 4 6", "costPending=1 costAsk=6 halfOn=0 kind=CostAsk" },
-        { "DR-L2 NR Visuals: nothing published past 5, the half", "costTaken=5", "D 0 4 0", "costPending=0 halfOn=1" },
         { "P676 ask after the pending: landed keeps the cap", "", "D 0 4 3;T 8 250 l", "costTaken=3 costAsk=3 costPending=0" },
         { "P676 ask after the pending: a give-up withdraws it", "", "D 0 4 3;T 8 250 s", "costDead=1 costAsk=0" },
         { "P676 ask after the pending: a later give-up keeps the landed code", "costTaken=2 costAsk=2", "D 0 4 3;T 8 250 s", "costDead=1 costAsk=2 costTaken=2" },

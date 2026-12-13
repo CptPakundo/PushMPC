@@ -330,6 +330,24 @@ LOGIC_MODULE(plan) {
         Source src = kSrcs[si].s; src.contentClass = 3; src.contentConf = 0.9f;
         grid.Row(std::string(kGpus[gi].id) + "/" + kSrcs[si].id + "/" + kDisps[di].id + (p ? "/smo/3/c16/" : "/vis/3/c16/") + nv.id, s, src, kDisps[di].d, MakeGpu(kGpus[gi]), {});
     }
+    // S10 (DR-L2): the NR size rung on the real Decide: Auto's tick at full, the cost grown x1.6 over the plan, taken code 5 (past deband):
+    // NR Auto + Performance publishes an nr.size code (> 5) on some rows of this sub-grid, NR Auto + Visuals on none
+    {
+        int perf = 0, vis = 0;
+        for (int pri = 0; pri < 2; ++pri) for (int gi : { 0, 1, 2, 3, 5, 6 }) for (int si : { 0, 2, 4 }) for (int di : { 0, 5, 3, 6 }) for (int p = 0; p < 2; ++p) {
+            Settings s; s.preset = AutoPreset(p); s.cleanUp = kNrAuto; s.nrPriority = pri ? NrPriority::Performance : NrPriority::Visuals;
+            Source src = kSrcs[si].s; src.contentClass = 3; src.contentConf = 0.9f;
+            const Display& d = kDisps[di].d; Gpu g = MakeGpu(kGpus[gi]); g.core = {};
+            Costs c0; c0.card = CardFactor(g.name, g.family); Costs c = c0; c.card *= 1.6;
+            const Choice run = Decide(s, src, d, c0, g);
+            if (run.multiplier < 2 || !run.nr) continue;
+            CoreIn in; in.display = &d; in.visW = src.w; in.visH = src.h; const PushCoreSettings cur = ToCore<PushCoreSettings>(s, run, in);
+            step::PlanState st; const step::PlanFacts f{ 1000, 1000.0, LadderPos{ 0, false, false }, 0, 5, false, 0, false, false, false, 0, true, cur.fgBackend, false, cur };
+            (pri ? perf : vis) += step::PlanTick(st, f, { s, src, d, c, g }).costNext > 5;
+        }
+        if (perf == 0 || vis != 0) std::printf("  plan S10 nr.size rung on the real Decide: Performance rows publishing > 5: %d (want > 0), Visuals: %d (want 0)\n", perf, vis);
+        CHECK(perf > 0 && vis == 0);
+    }
     // CAD-4e: part B's outcome gate (LiveMax at the final method) through Decide: 24p + 30p seen, source as the filter feeds it (CAD-4f:
     // fps = StepTracker::Plan, cad = SeenFps), 4K 165 Hz fixed, VFG asked. Only native NVIDIA VFG keeps part B (the playing cadence: pacing.cpp's plan rows); every
     // other arm differs by one input, reaches its route and gets part A: built 0, and the multiplier of the same
