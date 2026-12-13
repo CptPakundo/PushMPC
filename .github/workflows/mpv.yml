@@ -173,7 +173,6 @@ jobs:
           cp "$RUNNER_TEMP/clip.mp4" "$RUNNER_TEMP/t/public.mp4"
       - id: clips
         if: ${{ format('{0}', inputs.tests) != 'false' }}
-        continue-on-error: true   # run-tests.sh skips a missing clip
         timeout-minutes: 20
         uses: ./.github/actions/test-clips
       - name: Headless checks
@@ -340,7 +339,6 @@ jobs:
           ls "$d" | head -100; du -sh "$d"
       - id: clips
         if: ${{ format('{0}', inputs.tests) != 'false' }}
-        continue-on-error: true   # run-tests.sh skips a missing clip
         timeout-minutes: 20
         uses: ./.github/actions/test-clips
       - name: Headless checks
@@ -496,7 +494,6 @@ jobs:
         timeout-minutes: 60
         run: bash mpvnative/ci/build-unix.sh "$PREFIX" "$SRC" macos
       - id: clips
-        continue-on-error: true   # run-tests.sh skips a missing clip
         timeout-minutes: 20
         uses: ./.github/actions/test-clips
       - name: Engine and checks
@@ -1702,7 +1699,6 @@ jobs:
           if ($bad) { throw "not ARM64: $($bad -join ', ')" }
           Write-Host "all binaries of the portable folder are ARM64"
       - id: clips
-        continue-on-error: true   # run-tests.sh skips a missing clip
         timeout-minutes: 20
         uses: ./.github/actions/test-clips
       - name: Headless checks (CPU engine; Vulkan frames on lavapipe)

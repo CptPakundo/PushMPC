@@ -171,12 +171,13 @@ if "$FF" -v error -y -i "$T/woven.mkv" -vf "pushmpc=smoother=2" -f null - > "$T/
 fi
 # 5d. no false telecine: progressive pictures with noise (the VLC tests' panning gradient with sensor noise, which combs
 #     9 of 24 moving frames) and real camera footage (Xiph's 50p test sequences from the CI's test clip folder
-#     PM_TEST_CLIPS, .github/actions/test-clips; skipped without it) must never be taken for 2:3 pulldown; the filter must
-#     still reach its verdict
+#     PM_TEST_CLIPS, .github/actions/test-clips; a missing one FAILs in CI and is skipped only in a local run) must never
+#     be taken for 2:3 pulldown; the filter must still reach its verdict
 "$FF" -v error -y -f lavfi -i "nullsrc=s=320x180:r=24:d=6,format=gray,geq=lum='60+(X+3*N)*120/(W+600)+25*sin((X+3*N)*0.14)*cos(Y*0.1)+random(1)*9-4',format=yuv420p" -c:v ffv1 "$T/noisy.mkv"
 FT_CLIPS="$T/noisy.mkv"
 for n in park_joy ducks_take_off; do
-    f="${PM_TEST_CLIPS:-}/$n.y4m"; [ -s "$f" ] && FT_CLIPS="$FT_CLIPS $f" || echo "false-telecine check: $n not in the test clips (skipped)"
+    f="${PM_TEST_CLIPS:-}/$n.y4m"; [ -s "$f" ] && FT_CLIPS="$FT_CLIPS $f" && continue
+    [ "${GITHUB_ACTIONS:-}" = true ] && result "no-false-telecine-$n" FAIL || echo "false-telecine check: $n not in the test clips (skipped)"
 done
 for c in $FT_CLIPS; do
     b=$(basename "$c"); "$FF" -v info -y -i "$c" -vf "pushmpc=smoother=2" -f null - > "$T/ft-$b.log" 2>&1
