@@ -1,5 +1,5 @@
 // core_egress.inl: the core's side of the egress (its rings: pushmpc/src/PushCoreEgress.h): the one handout, the poll's one pass,
-// the host's release of a handed-out frame and a seek's drop. Included INSIDE struct PushCore (moved verbatim from PushCoreGpu.cpp).
+// the poll, the host's release of a handed-out frame and a seek's drop. Included INSIDE struct PushCore (moved verbatim from PushCoreGpu.cpp).
     // The ONE handout (HDRC-2d): every output producer (the graph's DIRECT and COPY egress, Intel VPL, XeFG) hands a
     // finished frame to the host here. o = the frame as its producer made it (ready fence + value, kind, pts, source,
     // subframe; texture = its D3D11 texture); graphLease = a graph pool frame, which goes out zero-copy (DIRECT: the opened
@@ -189,5 +189,74 @@
 #endif
         if (!leases.empty()) return PUSHCORE_BUSY;
         dropQueued();
+        return PUSHCORE_OK;
+    }
+
+    int poll(PushCoreFrame* frames, uint32_t capacity, uint32_t* countOut, uint32_t timeoutMs) {
+        if (!graph) return fail("not open");
+        uint32_t count = 0;
+        const auto p0 = Clock::now(); double tPump = 0, tOnce = 0, tTim = 0; p419Compose = p419Resolve = p419Open = 0;   // P419
+        // the queue: every poll moves it on as far as the test results and plans allow (a caller that polls until the
+        // outputs of what it submitted are out, the VapourSynth route, needs no further submit for that); final = the
+        // frames waiting for look-ahead go as they are: the queue switched off, the presentation deadline reached
+        // (HeldFrames.h PastDeadline, with the caller's clock), or no source frame for 250 ms (end of stream, pause)
+        if (gmHeld.on && msSince(lastIngest) > kIngestIdleMs && graph && (gmHeld.q || graph->nextFrameSlotAvailable())) {   // P686g: the q held frame goes into the queue (no slot needed)   // P418 (TEST ONLY): end of stream / pause: the held frame goes out as it is (P423: slot free only)
+            veyra::log::info("pushcore", std::format("grain merge: no submit for 250 ms, the held frame (pts {}) goes out unmerged (end/pause flush); merged {} unmerged {} so far", gmHeld.pts, gmHeldMerged, gmHeldPlain + 1));
+            if (gmHeldOut(false, gmHeld.copyValue, Clock::now()) != PUSHCORE_OK) return PUSHCORE_ERROR;
+        }
+        bool fin = false;
+        if (queuedFrames()) {
+            // P351: the deadline alone (not off, draining or idle) is told apart: its armed reads never wait
+            const bool off = !queueOn(routeReads()) || drainGate.On();   // draining: nothing new will come
+            const bool dl = !off && pumpFinal();
+            static const bool noIdle = testOff("idle");   // TEST ONLY
+            const bool idle = !noIdle && msSince(lastIngest) > kIngestIdleMs;
+            fin = off || dl || idle;
+            PumpSiteScope site(pumpSite, kSitePoll);
+            const auto tp = Clock::now(); const int rp = pumpHeld(fin, false, dl && !idle); tPump = p419Ms(tp);
+            if (rp != PUSHCORE_OK) return PUSHCORE_ERROR;
+        }
+        const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
+        if (xefg) {
+            // XeFG's outputs arrive from its own threads (the shim's captures): poll until one is there or the time is up
+            for (;;) {
+                if (pollXefg(frames, capacity, count) != PUSHCORE_OK) return PUSHCORE_ERROR;
+                collectTimings();
+                if (count || !timeoutMs || Clock::now() >= deadline) break;
+                Sleep(1);
+            }
+            *countOut = count;
+            return PUSHCORE_OK;
+        }
+        for (;;) {
+            const auto t1 = Clock::now(); const int ro = pollOnce(frames, capacity, count); tOnce += p419Ms(t1);
+            if (ro != PUSHCORE_OK) return PUSHCORE_ERROR;
+            const auto t2 = Clock::now(); collectTimings(); tTim += p419Ms(t2);
+            if (count || !timeoutMs || Clock::now() >= deadline) break;
+            if (batches.empty()) break;
+            // Wait for the GPU (fence event), or yield while the async VFG verdict lands.
+            auto& b = batches.front();
+            const auto& f = b.out.batch.frames[b.next];
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+            // the poll's own waits (CPU) end at the deadline (a timeout is normal here); a lost device fails the poll
+            if (b.hold.pending && fence12->GetCompletedValue() < b.readyValue) {
+                // the batch's deferred hold compose comes next
+                if (waitFence(fence12.Get(), b.readyValue, DWORD(std::max<long long>(1, left))) == pushmpc::fence::Wait::Lost) return fail("poll: the device was removed");
+            } else if (vplOn && vpl.busy()) {
+                vpl.waitDone(uint32_t(std::max<long long>(1, left)));
+            } else if (f.lease && !f.lease->ready() && f.lease->readyFenceObject) {
+                if (waitFence(f.lease->readyFenceObject.Get(), f.lease->readyFence, DWORD(std::max<long long>(1, left))) == pushmpc::fence::Wait::Lost) return fail("poll: the device was removed");
+            } else if (ringFull(curveMode(&b.curve), egressMode == PUSHCORE_EGRESS_COPY)) {
+                break;   // nothing will change until the caller returns frames
+            } else {
+                Sleep(0);
+            }
+        }
+        if (const double ms = p419Ms(p0), thr = p419Threshold(); ms > (thr <= 0.0 ? thr : thr + timeoutMs) && (thr <= 0.0 || p419Ms(p419Last) >= kP419LogGapMs)) {
+            p419Last = Clock::now();
+            veyra::log::info("pushcore", std::format("P419 slow poll {:.1f} ms (timeout {} ms): pumpHeld {:.1f} (final {}), pollOnce {:.1f} (compose {:.1f}, resolveFrame {:.1f}, openDirect {:.1f}), collectTimings {:.1f}; handed out {}",
+                ms, timeoutMs, tPump, fin, tOnce, p419Compose, p419Resolve, p419Open, tTim, count));
+        }
+        *countOut = count;
         return PUSHCORE_OK;
     }
