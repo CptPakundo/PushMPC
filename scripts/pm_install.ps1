@@ -771,15 +771,19 @@ function Add-RifeRuntime([string]$dest) {
     if ($ok -eq $RifeModels.Count) { Info "RIFE: runtime\rife ready (ONNX Runtime + DirectML from $($src.Dir); RIFE 4.26 for 2X, 4.22 lite for 3X)" }
     else { Warn "RIFE: $ok of $($RifeModels.Count) models in place; RIFE stays unavailable for the missing multiplier until the runtime is built again (its next update)" }
 }
+function Get-HelixSrParts([string]$fam) {   # the HelixSR parts a GPU family uses, before the unlock switches
+    $parts = @()
+    if ($fam -in 'GTX', 'RX 9000', 'RX 7000', 'RX 6000', 'RX 5000', 'Radeon', 'Intel', 'other') { $parts += 'Fg' }
+    if ($fam -eq 'RX 5000') { $parts += 'Fsr4Full' } elseif ($fam -eq 'GTX') { $parts += 'Fsr4Lite' }
+    return $parts
+}
 function Add-HelixSr([string]$dest) {
     if ($ExperimentalExtras -eq 'No') { return }
     $gi = Get-GpuInfo
     $fam = Get-GpuFamily $gi
     $isOff = { param($u) ([Environment]::GetEnvironmentVariable("PUSHMPC_DISABLE_$($u.ToUpperInvariant())") -match '^(1|true|yes|on)$') -or
                          ($(try { (Get-ItemProperty "$PmKey\Unlocks" -Name $u -ErrorAction Stop).$u -eq 0 } catch { $false })) }
-    $parts = @()
-    if ($fam -in 'GTX', 'RX 9000', 'RX 7000', 'RX 6000', 'RX 5000', 'Radeon', 'Intel', 'other' -and -not (& $isOff 'HelixFg')) { $parts += 'Fg' }
-    if (-not (& $isOff 'HlxFsr4')) { if ($fam -eq 'RX 5000') { $parts += 'Fsr4Full' } elseif ($fam -eq 'GTX') { $parts += 'Fsr4Lite' } }
+    $parts = @(Get-HelixSrParts $fam | Where-Object { -not (& $isOff $(if ($_ -eq 'Fg') { 'HelixFg' } else { 'HlxFsr4' })) })
     if (-not $parts.Count) { return }
     $h = $pinsJson.HelixSR
     $target = Join-Path $dest 'runtime_local\community\helixsr'
