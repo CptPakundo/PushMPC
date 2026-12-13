@@ -939,7 +939,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     // this graph will run the source repair (decided before the build: the graph is then built at k)
     bool repairPlanned() const {
         if (!heldRoute() || !heldEligible || repair.repairEnvOff()) return false;
-        return vfgSpanStream() || veyra::pushflow::runtimeInstalled(runtimeDir) || repair.midStreamPossible(*this);
+        return vfgSpanStream() || veyra::pushflow::runtimeInstalled(runtimeDir) || repair.midStreamPossible(family);
     }
     // the span stream is NVIDIA VFG's when this graph runs native VFG (tryFg = the running method of the fallback chain; the
     // repair needs FG on: at FG off tryFg is none and neither the repair nor its stream runs); P832: RTX 20 / GTX run
@@ -1936,7 +1936,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // P44: initHold before the source repair: its start reads the hold's sides().on, which only initHold sets for this graph (before,
         // it read the graph before's value: a cold open ran the source repair in Camera only, a warm reload did not)
         if (er == PUSHCORE_OK) { resolveHdrHint(); planner.reads(*this, *this); hold.reads(*this, *this, planner.cells()); hold.modes(flashOnly(), testOff("budget")); initHold();
-            repair.reads(*this, { this, this, this, this, this, &hold, &holdAnimNow, &planner, this, &costFull, [this](uint64_t seq, PlanResult& out) { return hold.takePlan(planner, *this, *this, settings.heldFrames, seq, out); } });
+            repair.reads(*this, { this, this, this, this, this, &hold, &holdAnimNow, &planner, this, &costFull, [this](uint64_t seq, PlanResult& out) { return hold.takePlan(planner, *this, *this, settings.heldFrames, seq, out); }, this });
             if (repair.start({ heldRoute() && fg && multiplier >= 2 && heldEligible, vfgSpanStream(), gd.vfgQuality, graphMultiplier, testOff("budget"), lineNvofOn })) startPlanner(true);
             describeOff("hold compose", hold); describeOff("source repair", repair); }
         return er;
