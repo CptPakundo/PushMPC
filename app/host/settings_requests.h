@@ -53,8 +53,8 @@ inline std::vector<Listed> ListOf(const Desc& d)
     std::vector<Listed> l;
     switch (d.list) {
     case settings::List::AnimeModel: for (int i = 0; i < kAnimeSrModels; ++i) l.push_back({ ascii(AnimeSrModel(i).id), ascii(AnimeSrModel(i).label) }); break;
-    case settings::List::Policy:   // S12: the loaded Auto policy set (policy_set.h); the app's own list and files are P6
-        for (const policy::Entry& e : policy::Current().entries) if (!wire::FindWord(d.words, d.nWords, std::string_view(e.id))) l.push_back({ e.id, e.name });
+    case settings::List::Policy:   // S12: the loaded Auto policy set's listed entries (policy_set.h); the app's own list and files are P6
+        for (const policy::Entry* e : policy::Listed()) if (!wire::FindWord(d.words, d.nWords, std::string_view(e->id))) l.push_back({ e->id, e->name });
         break;
     case settings::List::HdrCurve:   // not on the page (its page column)
     case settings::List::None: break;

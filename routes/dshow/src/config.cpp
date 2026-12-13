@@ -5,8 +5,7 @@
 #include <cstdlib>
 #include "pushmpc/include/pushmpc/pm_root.h"
 #include "logic/settings/stored.h"   // the rows (keys) and Wide
-#include "platform/store/policy_files.h"
-#include "pushmpc/include/pushmpc/pm_data_root.h"   // DataPath   // S12: Bind, the Auto policy set's loader
+#include "filter/src/PushMpcSettings.h"   // LoadUserSettings: the one loader (binds the Auto policy set)
 
 // ------------------------------------------------------------------------------------------------ config
 // User settings: HKCU\Software\PushMPC (PushMpcSettings.h). Debug and test values: HKCU\Software\PushMPC\Filter
@@ -31,7 +30,7 @@ static void ReadDw(HKEY k, const wchar_t* name, int& v)
 }
 static void ReadB(HKEY k, const wchar_t* name, bool& v) { int i = v ? 1 : 0; ReadDw(k, name, i); v = i != 0; }
 static void ReadRowB(HKEY k, int row, bool& v) { ReadB(k, pm::stored::Wide(pm::settings::kTable[row].key).c_str(), v); }   // a row's own key (settings_table.h)
-pm::Settings UserSettings() { pm::policy_files::Bind(pm::DataPath(L"policy")); pm::Settings s = pm::LoadSettings(); ReadRowB(nullptr, pm::settings::kRow_enable, s.enable); return s; }
+pm::Settings UserSettings() { pm::Settings s = pm::LoadUserSettings(); ReadRowB(nullptr, pm::settings::kRow_enable, s.enable); return s; }
 static void ReadS(HKEY k, const wchar_t* name, std::wstring& v)
 {
     wchar_t buf[1024] = {};

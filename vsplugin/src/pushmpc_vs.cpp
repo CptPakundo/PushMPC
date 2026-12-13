@@ -484,7 +484,7 @@ void NvidiaCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSN
     const VSVideoFormat& f = vi->format;
 
     // settings: HKCU\Software\PushMPC, then the plugin arguments
-    pm::Settings s = pm::LoadSettings();
+    pm::Settings s = pm::LoadUserSettings();
     const std::string overrides = Narrow(ApplyOptions(s, [&](const std::wstring& k) { return ArgStr(in, a, Narrow(k).c_str()); }));   // the hosts' one option list
     if (!s.enable) {
         Log("PushMPC is off (Enable = 0): the clip passes through");

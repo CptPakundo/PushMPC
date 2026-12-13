@@ -45,6 +45,7 @@ inline constexpr File kFiles[] = {
         "  \"basedOn\": \"auto-all\",\n"
         "  \"readOnly\": true,\n"
         "  \"avoidVisible\": true,\n"
+        "  \"listed\": false,\n"
         "  \"knownTypes\": [\"fg.on\", \"fg.multiplier\", \"fg.quality\", \"fg.method\", \"lineart.hold\", \"guard.flow\", \"upscale.method\", \"upscale.level\", \"upscale.anime\", \"nr.size\", \"deband\", \"motion.source\"],\n"
         "  \"start\": [\n"
         "    {\"auto\": [\"fg.on\", \"lineart.hold\", \"fg.quality\", \"upscale.anime\", \"nr.size\", \"upscale.level\", \"fg.multiplier\", \"deband\", \"guard.flow\"]}\n"

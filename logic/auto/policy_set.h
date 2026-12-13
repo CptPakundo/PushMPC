@@ -14,7 +14,7 @@
 namespace pm::policy {
 
 struct File { std::string name, bytes; };   // a user policy file: its name (stem = the policy's id) and its bytes
-struct Entry { std::string id, name, basedOn; bool user = false; LadderOrder order; };
+struct Entry { std::string id, name, basedOn; bool user = false, listed = true; LadderOrder order; std::string err; };   // err: why it is not read ("" = readable)
 struct Set { std::vector<Entry> entries; std::string report; };   // report: "ok", or each rejected file / failed built-in with its reason
 struct Ref { uint32_t h = 0; };                                   // an entry of the installed sets (index; built-ins first, stable)
 
@@ -25,19 +25,22 @@ inline bool SameId(std::string_view a, std::string_view b)
 inline const Entry* Find(const Set& s, std::string_view id) { for (const Entry& e : s.entries) if (SameId(e.id, id)) return &e; return nullptr; }
 
 // every embedded policy, then each user file: a file whose stem is not its id, that is read-only, that names a built-in's id, or that
-// fails the parser is rejected whole (listed in the report, never an entry)
+// fails the parser is rejected whole: it stays an entry under its file name with its reason (err, also in the report), so a reader
+// standing on it falls back to its basedOn (Resolve)
 inline Set Build(const std::vector<File>& user)
 {
     Set s;
     std::string types;
     for (auto& f : builtin::kFiles) if (std::string_view(f.id) == "types") types = f.bytes;
     const auto add = [&](std::string_view what, const std::string& bytes, bool isUser) {
-        Entry e{ {}, {}, {}, isUser, LadderOrderParse(types, bytes, builtin::kBinaryVersion) };
-        const Policy& p = e.order.policy;
-        std::string why = !e.order.ok ? e.order.err : !isUser ? "" : !SameId(p.id, what) ? "its id \"" + p.id + "\" is not its file name"
+        Entry e{ std::string(what), {}, {}, isUser, true, LadderOrderParse(types, bytes, builtin::kBinaryVersion) };
+        Policy head;   // a rejected file's header as far as the parser read it (its basedOn: the fallback); the order stays empty
+        if (std::string why; !e.order.ok) parsePolicyRaw(bytes, e.order.types, head, why);
+        const Policy& p = e.order.ok ? e.order.policy : head;
+        e.err = !e.order.ok ? e.order.err : !isUser ? "" : !SameId(p.id, what) ? "its id \"" + p.id + "\" is not its file name"
             : p.readOnly ? "a user policy is not read-only" : Find(s, p.id) ? "the id of a policy already loaded" : "";
-        if (!why.empty()) { s.report += (s.report.empty() ? "" : "; ") + std::string(what) + ": " + why; if (isUser) return; }
-        e.id = isUser ? p.id : std::string(what); e.name = p.name; e.basedOn = p.basedOn;
+        if (!e.err.empty()) s.report += (s.report.empty() ? "" : "; ") + std::string(what) + ": " + e.err;
+        e.name = p.name.empty() ? e.id : p.name; e.basedOn = p.basedOn; e.listed = p.listed;
         s.entries.push_back(std::move(e));
     };
     for (auto& f : builtin::kFiles) if (std::string_view(f.id) != "types") add(f.id, f.bytes, false);
@@ -56,19 +59,29 @@ inline const Set& Install(Set s)
     r.now = r.all.back().get();
     return *r.all.back();
 }
+// the built-ins alone, installed only while no set is (under the lock: a reader never replaces a set a loader installed)
+inline void InstallDefault()
+{
+    Registry& r = Reg();
+    std::lock_guard l(r.m);
+    if (r.now.load()) return;
+    r.all.push_back(std::make_unique<const Set>(Build({})));
+    r.now = r.all.back().get();
+}
 // the set in effect: the built-ins alone until a loader installs one (logic never reads a file)
 inline const Set& Current()
 {
     if (const Set* s = Reg().now.load()) return *s;
-    static const bool once = (Install(Build({})), true);
-    (void)once;
+    InstallDefault();
     return *Reg().now.load();
 }
+// the entries offered in the preset menus (the policy's own "listed"), in the set's order
+inline std::vector<const Entry*> Listed() { std::vector<const Entry*> out; for (const Entry& e : Current().entries) if (e.listed) out.push_back(&e); return out; }
 // a stored id -> its entry: a readable one as it is; else its basedOn when that is readable; else Prefer visuals (the default row word)
 inline Ref Resolve(std::string_view id)
 {
     const Set& s = Current();
-    const auto at = [&](std::string_view x) -> int { const Entry* e = Find(s, x); return e && e->order.ok ? int(e - s.entries.data()) : -1; };
+    const auto at = [&](std::string_view x) -> int { const Entry* e = Find(s, x); return e && e->err.empty() ? int(e - s.entries.data()) : -1; };
     int i = at(id);
     if (const Entry* e = Find(s, id); i < 0 && e) i = at(e->basedOn);
     if (i < 0) i = at("visuals");

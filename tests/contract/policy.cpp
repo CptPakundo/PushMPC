@@ -6,6 +6,7 @@
 #include "logic_test.h"
 #include "logic/auto/policy.h"
 #include "logic/auto/policy_builtin.h"
+#include "logic/auto/policy_set.h"   // S13: Listed, InstallDefault
 #include "pushmpc/include/pushmpc/eabi_settings.h"
 #include <fstream>
 #include <sstream>
@@ -61,6 +62,21 @@ LOGIC_MODULE(policy) {
     CHECK(parsePolicy(userUp, T, p, err) && !p.upMirror && p.up.size() == 2);   // an explicit coming-back list
     Policy q;
     CHECK(parsePolicy(format(p), T, q, err) && format(q) == format(p));
+
+    // ---- S13 (policy_set.h): the menus offer the policies meant for users (the data's "listed"); a reader's default install never
+    // replaces a set a loader installed
+    {
+        Install(Build({}));
+        std::string ids; for (const Entry* e : Listed()) ids += (ids.empty() ? "" : " ") + e->id;
+        const Set& user = Install(Build({ { "mine", Rep(Rep(vis, "\"id\": \"visuals\"", "\"id\": \"mine\""), "\"readOnly\": true", "\"readOnly\": false") } }));
+        InstallDefault();
+        const bool kept = &Current() == &user && Find(Current(), "mine") && Find(Current(), "mine")->err.empty();
+        Install(Build({}));
+        if (ids != "smoothness visuals") std::printf("  policy: S13 listed: %s\n", ids.c_str());
+        if (!kept) std::printf("  policy: S13 default install replaced the user set\n");
+        CHECK(ids == "smoothness visuals");
+        CHECK(kept);
+    }
 
     // ---- every failure class: whole reject, the result left empty
     const std::string down = "\"down\": [\n    {\"block\": \"upscale.anime\"},\n    {\"block\": \"upscale.level\"}";

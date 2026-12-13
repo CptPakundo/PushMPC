@@ -784,7 +784,7 @@ LOGIC_MODULE(step_plan)
     // edited (deband back in place) with no rebuild: the loader reads it again. Every code cheaper, the next code from taken 0..7
     namespace fs = std::filesystem;
     const std::wstring dataWas = pm::EnvW(L"PUSHMPC_DATA_DIR");
-    const fs::path root = fs::temp_directory_path() / "pm-s12-policy";
+    const fs::path root = fs::temp_directory_path() / ("pm-policy-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));   // per run
     std::error_code ec; fs::create_directories(root / "policy" / "user", ec);
     _wputenv_s(L"PUSHMPC_DATA_DIR", root.wstring().c_str());
     const auto own = [](std::string b) { for (const auto& [a, z] : { std::pair<std::string, std::string>{ "\"id\": \"visuals\"", "\"id\": \"s12\"" }, { "\"readOnly\": true", "\"readOnly\": false" } }) b.replace(b.find(a), a.size(), z); return b; };
@@ -800,6 +800,14 @@ LOGIC_MODULE(step_plan)
             got += std::to_string(pm::LadderCostNext(pm::policy::OrderOf(s.preset), b, taken, [&](int) { pm::Choice t = b; t.predictedMs = 9.0; return t; }));
         }
     }
+    // S13 (P1's rest): a rejected user file stays an entry and falls back to ITS basedOn: a Prefer smoothness copy with a limit on a
+    // choice type (it fails after its header was read) resolves to smoothness, not to the default visuals; the report names it
+    std::string bad = bytes("smoothness");
+    for (const auto& [a, z] : { std::pair<std::string, std::string>{ "\"id\": \"smoothness\"", "\"id\": \"s13s\"" }, { "\"readOnly\": true", "\"readOnly\": false" }, { "\"limits\": []", "\"limits\": [{\"type\": \"fg.method\", \"ceiling\": 0, \"floor\": 1}]" } }) bad.replace(bad.rfind(a), a.size(), z);
+    std::ofstream(root / "policy" / "user" / "s13s.json", std::ios::binary) << bad;
+    const std::string badRep = pm::policy_files::Load(pm::DataPath(L"policy")), badTo = pm::policy::IdOf(pm::policy::Resolve("s13s"));
+    if (badTo != "smoothness" || badRep.find("s13s") == std::string::npos) std::printf("  step plan: S13 broken file s13s resolves to %s (want smoothness; report %s)\n", badTo.c_str(), badRep.c_str());
+    CHECK(badTo == "smoothness" && badRep.find("s13s") != std::string::npos);
     _wputenv_s(L"PUSHMPC_DATA_DIR", dataWas.c_str()); pm::policy_files::Load(pm::DataPath(L"policy")); fs::remove_all(root, ec);
     if (got != "1234560012345670") std::printf("  step plan: S12 file policy: selected by id, then edited: got %s (want 1234560012345670; loads %s)\n", got.c_str(), report.c_str());
     CHECK(got == "1234560012345670");

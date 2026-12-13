@@ -7,8 +7,7 @@
 #include "pushmpc/unlocks.h"
 #include "filter/src/resource.h"
 #include "filter/src/PushMpcPageRows.h"
-#include "platform/store/policy_files.h"
-#include "pushmpc/include/pushmpc/pm_data_root.h"   // DataPath   // S12: the preset combo lists the loaded policy set
+#include "filter/src/PushMpcSettings.h"   // LoadUserSettings: the one loader (binds the policy set the preset combo lists)
 #include "filter/src/PushMpcShows.h"
 #include "filter/src/PushMpcExtras.h"
 #include "filter/src/PushMpcTips.h"
@@ -49,8 +48,8 @@ public:
         FillCombo(m_Dlg, IDC_PM_BATTERY, { L"Light", L"Same as plugged in" });
         FillCombo(m_Dlg, IDC_PM_OSDCORNER, { L"Top left", L"Top right" });   // P873: pm::OsdCorner order
         // what Auto spends the GPU on first: the loaded policy set, by name, in its order (PushMpcPageRows.h PolicyRow)
-        FillCombo(m_Dlg, IDC_PM_PRESET, {}); pm::policy_files::Bind(pm::DataPath(L"policy"));
-        for (const pm::policy::Entry& e : pm::policy::Current().entries) SendDlgItemMessageW(m_Dlg, IDC_PM_PRESET, CB_ADDSTRING, 0, (LPARAM)pm::stored::Wide(e.name).c_str());
+        FillCombo(m_Dlg, IDC_PM_PRESET, {}); m_shown = pm::LoadUserSettings();
+        for (const pm::policy::Entry* e : pm::policy::Listed()) SendDlgItemMessageW(m_Dlg, IDC_PM_PRESET, CB_ADDSTRING, 0, (LPARAM)pm::stored::Wide(e->name).c_str());
         FillCombo(m_Dlg, IDC_PM_FGQ, { L"Auto", L"Low", L"Medium", L"High" });
         FillCombo(m_Dlg, IDC_PM_TARGET, { L"Screen", L"1440p", L"4K", L"5K" });
         FillCombo(m_Dlg, IDC_PM_STRENGTH, { pm::StrengthLabel(pm::CleanStrength::Subtle), pm::StrengthLabel(pm::CleanStrength::Balanced), pm::StrengthLabel(pm::CleanStrength::Strong) });   // Light / Medium / Strong (W4a)
@@ -80,7 +79,7 @@ public:
         for (int id : { IDC_PM_FGMETHOD, IDC_PM_UPSCALER, IDC_PM_HDRMETHOD }) SendDlgItemMessageW(m_Dlg, id, CB_SETDROPPEDWIDTH, Dlu(kDropWide), 0);
         m_scrollY = 0;
         m_nrImported = {};
-        Show(m_shown = pm::LoadSettings());
+        Show(m_shown);
         m_pushFpsData = PushFpsDataDir();
         ShowWindow(GetDlgItem(m_Dlg, IDC_PM_IMPORT), m_pushFpsData.empty() ? SW_HIDE : SW_SHOW);
         // the G-SYNC offer: NVIDIA, a VRR-capable display, and MPC-HC's driver profile without G-SYNC for windowed and full screen

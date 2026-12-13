@@ -435,7 +435,7 @@ static void Prepare(pm_pc* pc, const pm_pc_cfg* cfg)
     pc->realOut = cfg->real_out != 0;
     // Auto with the user's PushMPC settings; the route's limits are applied in Build
     pm::Settings& s = pc->s;
-    s = pm::LoadSettings();
+    s = pm::LoadUserSettings();
     // P416 test hook (tests only: honoured on WARP, cfg.warp 1, which no player sets outside its tests): the Auto preset
     // from PUSHMPC_TEST_PC_PRESET (Visuals / Smoothness) in place of the registry's, so the stub-core tests run both
     // presets without writing the user's settings. Read on every open (GetEnvironmentVariableW: the test sets it at run time)

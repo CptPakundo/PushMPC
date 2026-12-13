@@ -58,7 +58,7 @@ struct Limit { std::string type; int ceiling = 0, floor = 0; };
 struct Policy {
     int format = 0;
     std::string id, name, basedOn;
-    bool readOnly = false, avoidVisible = true;
+    bool readOnly = false, avoidVisible = true, listed = true;   // listed: offered in the preset menus (optional; false = internal)
     std::vector<std::string> knownTypes;
     std::vector<Segment> start, down, up;
     bool upMirror = true;
@@ -361,12 +361,12 @@ inline bool parsePolicyRaw(const std::string& bytes, const Types& T, Policy& out
     using namespace detail;
     JValue r;
     if (!readJson(bytes, r, err)
-        || !onlyKeys(r, {"format", "id", "name", "basedOn", "readOnly", "avoidVisible", "knownTypes", "start", "down", "up", "limits", "holds"}, "policy", err)
+        || !onlyKeys(r, {"format", "id", "name", "basedOn", "readOnly", "avoidVisible", "listed", "knownTypes", "start", "down", "up", "limits", "holds"}, "policy", err)
         || !getInt(r, "format", out.format, "policy", err)) return false;
     if (out.format != kFormat) return fail(err, "policy: format " + std::to_string(out.format) + " not supported");
     if (!getStr(r, "id", out.id, "policy", err) || !getStr(r, "name", out.name, "policy", err) || !getStr(r, "basedOn", out.basedOn, "policy", err)
         || !getBool(r, "readOnly", out.readOnly, "policy", err) || !getBool(r, "avoidVisible", out.avoidVisible, "policy", err)
-        || !getStrList(r, "knownTypes", out.knownTypes, "policy", err) || !getSequence(r, "start", out.start, err)
+        || (r.get("listed") && !getBool(r, "listed", out.listed, "policy", err)) || !getStrList(r, "knownTypes", out.knownTypes, "policy", err) || !getSequence(r, "start", out.start, err)
         || !getSequence(r, "down", out.down, err)) return false;
     if (std::set<std::string>(out.knownTypes.begin(), out.knownTypes.end()).size() != out.knownTypes.size()) return fail(err, "policy: knownTypes lists a type twice");
     const JValue* up = r.get("up");
@@ -505,7 +505,7 @@ inline std::string format(const Policy& p) {
     using namespace detail;
     JValue r = O(), lim = A(), hs = A();
     add(r, "format", N(p.format)); add(r, "id", S(p.id)); add(r, "name", S(p.name)); add(r, "basedOn", S(p.basedOn));
-    add(r, "readOnly", B(p.readOnly)); add(r, "avoidVisible", B(p.avoidVisible)); add(r, "knownTypes", strs(p.knownTypes));
+    add(r, "readOnly", B(p.readOnly)); add(r, "avoidVisible", B(p.avoidVisible)); if (!p.listed) add(r, "listed", B(false)); add(r, "knownTypes", strs(p.knownTypes));
     add(r, "start", sequence(p.start)); add(r, "down", sequence(p.down)); add(r, "up", p.upMirror ? S("mirror") : sequence(p.up));
     for (auto& L : p.limits) { JValue o = O(); add(o, "type", S(L.type)); add(o, "ceiling", N(L.ceiling)); add(o, "floor", N(L.floor)); lim.a.push_back(o); }
     for (auto& h : p.holds) hs.a.push_back(hold(h));

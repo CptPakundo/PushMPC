@@ -24,9 +24,9 @@ template <class E> struct Plain { static int idx(E v) { return int(v); } static 
 template <class E> struct AutoFirst { static int idx(E v) { return v == E::Auto ? 0 : int(v) + 1; } static E val(int i) { return i == 0 ? E::Auto : E(i - 1); } };   // Auto is the enum's last value
 struct NrHdrPin { static int idx(int v) { return PinIdx(v, kNrHdrProtectDefault); } static int val(int i) { return PinVal(i, kNrHdrProtectDefault); } };
 struct DrawnMotion { static int idx(int v) { return v < 0 ? 0 : v + 1; } static int val(int i) { return i == 0 ? kAuto : i - 1; } };
-struct PolicyRow {   // S12: the Auto preset combo lists the loaded policy set; a stored id it does not list selects nothing (kept on Apply)
-    static int idx(const std::string& v) { const auto& e = policy::Current().entries; for (size_t i = 0; i < e.size(); ++i) if (policy::SameId(e[i].id, v)) return int(i); return -1; }
-    static std::string val(int i) { return policy::Current().entries[size_t(i)].id; }
+struct PolicyRow {   // S12: the Auto preset combo lists the loaded policy set (S13: its listed entries); a stored id it does not list selects nothing (kept on Apply)
+    static int idx(const std::string& v) { const auto e = policy::Listed(); for (size_t i = 0; i < e.size(); ++i) if (policy::SameId(e[i]->id, v)) return int(i); return -1; }
+    static std::string val(int i) { return policy::Listed()[size_t(i)]->id; }
 };
 struct UpscalerRow {
     static int idx(Upscaler v) { return int(std::find_if(std::begin(kUpRows), std::end(kUpRows), [&](const UpRow& r) { return r.v == v; }) - kUpRows); }

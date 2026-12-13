@@ -304,6 +304,23 @@ LOGIC_MODULE(plan) {
             grid.Row(std::string(gr.id) + "/" + sr.id + "/" + dr.id + (p ? "/smo/" : "/vis/") + std::to_string(cls) + "/" + cr.id, s, src, dr.d, g, cr.core);
         }
     }
+    // S13 (P1's rest, AUDIT-21 F2): a Visuals user on a broken policy file gets exactly built-in Visuals' picks: a Prefer visuals copy with a
+    // limit on a choice type (rejected), installed as a user file, plans every main-grid Visuals row as "visuals" does (Line text)
+    {
+        std::string bad; for (auto& f : policy::builtin::kFiles) if (std::string_view(f.id) == "visuals") bad = f.bytes;
+        for (const auto& [a, z] : { std::pair<std::string, std::string>{ "\"id\": \"visuals\"", "\"id\": \"s13v\"" }, { "\"readOnly\": true", "\"readOnly\": false" }, { "\"limits\": []", "\"limits\": [{\"type\": \"fg.method\", \"ceiling\": 0, \"floor\": 1}]" } }) bad.replace(bad.rfind(a), a.size(), z);
+        policy::Install(policy::Build({ { "s13v", bad } }));
+        int rows = 0, differ = 0;
+        for (const auto& gr : kGpus) for (int si : gr.in.srcs) for (int di : gr.in.disps) for (int cls : gr.in.classes) for (int ci : gr.in.ceils) {
+            Settings s; Source src = kSrcs[si].s; src.contentClass = cls; src.contentConf = cls ? 0.9f : 0.0f;
+            Gpu g = MakeGpu(gr); g.core = kCeils[ci].core; Costs c; c.card = CardFactor(g.name, g.family);
+            s.preset = "visuals"; const std::string want = Line("", Decide(s, src, kDisps[di].d, c, g));
+            s.preset = "s13v"; ++rows; differ += Line("", Decide(s, src, kDisps[di].d, c, g)) != want;
+        }
+        policy::Install(policy::Build({}));
+        if (differ || !rows) std::printf("  plan S13 broken Visuals file: %d of %d rows differ\n", differ, rows);
+        CHECK(rows > 0 && differ == 0);
+    }
     // the settings sub-grid: each user setting a rule names, on a few GPUs, sources and displays (drawn content, today's core)
     const int subGpus[] = { 0, 2, 3, 4, 5, 9 };
     const int subSrcs[] = { 1, 4, 6 };
