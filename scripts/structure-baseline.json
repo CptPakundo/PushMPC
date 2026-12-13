@@ -1,15 +1,15 @@
 {
   "note": "check-structure.py: today's counts (edges outside the map, second owners, copied tokens per part). Only down: check-size.ps1 -Update lowers them.",
   "counts": {
-    "copies: engine": 30233,
+    "copies: engine": 29973,
     "copies: engines": 2696,
     "copies: platform": 236,
     "copies: pmml": 810,
     "copies: routes/dshow": 1751,
-    "copies: routes/kodi": 1503,
+    "copies: routes/kodi": 1258,
     "copies: routes/mpv": 5942,
     "copies: routes/vapoursynth": 8832,
-    "copies: routes/vlc": 2445,
+    "copies: routes/vlc": 2200,
     "copies: schema": 133,
     "copies: tests": 436,
     "map: ambiguous": 17,
@@ -17,7 +17,7 @@
     "map: engine > routes/dshow": 2,
     "map: engine > routes/vlc": 1,
     "map: engines > routes/vapoursynth": 6,
-    "map: logic > engine": 3,
+    "map: logic > engine": 1,
     "map: pmml > routes/vapoursynth": 1,
     "map: routes/capture > routes/vapoursynth": 2,
     "map: routes/dshow > tests": 1,
@@ -44,6 +44,6 @@
     "owner: reading a stored setting by name": 53,
     "owner: reading the PCI vendor id": 40,
     "owner: registry access": 82,
-    "owner: second Auto": 34
+    "owner: second Auto": 33
   }
 }
