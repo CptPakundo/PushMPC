@@ -12,7 +12,7 @@
     "platform": ["platform/"],
     "pmml": ["pmml/"],
     "engine": ["engine/", "pushmpc/"],
-    "engines": ["vsplugin/engines/"],
+    "engines": ["vsplugin/engines/", "engines/"],
     "routes/dshow": ["routes/dshow/", "filter/"],
     "routes/vlc": ["routes/vlc/", "vlcplugin/"],
     "routes/kodi": ["routes/kodi/", "kodiaddon/"],
