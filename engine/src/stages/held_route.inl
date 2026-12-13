@@ -14,7 +14,7 @@
                 const bool isHeld = pushmpc::held::IsHeld(s, heldTolerant());
                 const bool repeat = repeatOf(s.valid, s);
                 heldRatio.Push(isHeld);
-                if (isHeld || repeat) ++heldCount;
+                if (isHeld || repeat) ++heldCounts.frames;
                 gateFeed.feed(RouteFeed::kSiteDirect, s.valid, pushmpc::held::IsHeld(s) || repeat, d.seq, d.pts);
             } else { repeatCad.Reset(); gateFeed.feed(RouteFeed::kSiteDirect, false, false, d.seq, d.pts); }
             detPending.pop_front();

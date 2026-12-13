@@ -40,7 +40,7 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
                 isHeld = IsHeld(d, route.heldTolerant());
                 route.heldRatio.Push(isHeld);
                 isHeld = isHeld || repeat;
-                if (isHeld) ++route.heldCount;
+                if (isHeld) ++route.heldCounts.frames;
             }
         } else if (p.compared) {
             const bool oldestQueued = waiting.empty() && !repair.busy();
@@ -67,7 +67,7 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
             if (wantGrid) { planner.queueClassify(p.seq, std::move(grid), IsHeld(d) || repeat, p.pts, repeat); }
             route.heldRatio.Push(isHeld);   // a repeat is no drawing hold (round 16: no anime-only processing from it)
             isHeld = isHeld || repeat;
-            if (isHeld) ++route.heldCount;
+            if (isHeld) ++route.heldCounts.frames;
         } else route.repeatCad.Reset();   // no result: the repeat's phase lock starts over
         if (hold.transientsWanted()) {
             // the whole-frame numbers of the live transient test (kept in both modes: a switch keeps its history)
@@ -86,14 +86,14 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
         // path dropped 264 frames and changed 9 real slots (frames whose small real change the strict test calls held).
         const bool dropOk = RepairGate(haveSettings && route.animationGate(settings.heldFrames), true, repeat, route.cadenceLockedSeq.count(seq) != 0) != RepairGateWhy::Closed;
         for (const auto& [gone, pts] : tested(isHeld && route.retimingOn(routeReads()) && !repairMode() && holdRetimeWanted() && dropOk, multiplier)) {
-            ++dropped_;
+            ++route.heldCounts.dropped;
             if (!pts) continue;
             route.routeProof(gone, *pts, "a wholly held frame, its span re-timed whole");
             if (planner.trace()) veyra::log::info("pushcore", std::format("repair trace: re-timer drop of source frame {} (pts {:.3f} s)", gone, double(*pts) / 1e7));
         }
     }
     if (final) releaseHeld(multiplier);
-    spans_ = retimer.Spans();
+    route.heldCounts.spans = retimer.Spans();
     int heldBy = kHeadFree;   // round 14 (log only): what kept the queue's head from the graph at the end of this pump
     for (;;) {
         if (!core.graphSlotFree()) { heldBy = kHeadSlot; break; }

@@ -30,8 +30,6 @@ public:
     };
     void reads(Reads on) { on_ = std::move(on); }
     int pump(bool final, bool noRead = false, bool deadlineOnly = false);
-    // its counts for the stats block (held frames re-timed away; the re-timer's spans at the last pump's end), zeroed with the block
-    uint64_t dropped() const { return dropped_; } uint64_t spans() const { return spans_; } void countsReset() { dropped_ = spans_ = 0; }
     // what the route's gates read (HeldRoute::Reads), taken at each ask: the gate and warming change while a pump runs
     HeldRoute::Reads routeReads() const;
     // repair mode (VFG, the span stream running): held frames are repaired in place, every source frame goes to the graph with k outputs
@@ -54,7 +52,6 @@ private:
     bool holdRetimeWanted() const;
     bool cameraOnlyEvidence() const;
     Reads on_;
-    uint64_t dropped_ = 0, spans_ = 0;
     // P437 (log only): the drained head waiting for its plan (p437*) and for any reason (p437Head*)
     uint64_t p437Seq = UINT64_MAX; Clock::time_point p437Since{};
     uint64_t p437HeadSeq = UINT64_MAX; int p437HeadWhy = 0; bool p437HeadLogged = false; Clock::time_point p437HeadSince{};
