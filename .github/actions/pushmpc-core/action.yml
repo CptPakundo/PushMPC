@@ -443,11 +443,11 @@ runs:
         CXXFLAGS: /Brepro
         LDFLAGS: /Brepro
       run: |
-        cmake -S repo/vsplugin -B "$env:RUNNER_TEMP\vsplugin-build" -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_C_COMPILER_LAUNCHER=$env:SCCACHE_EXE" "-DCMAKE_CXX_COMPILER_LAUNCHER=$env:SCCACHE_EXE"
+        cmake -S repo/routes/vapoursynth -B "$env:RUNNER_TEMP\vsplugin-build" -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_C_COMPILER_LAUNCHER=$env:SCCACHE_EXE" "-DCMAKE_CXX_COMPILER_LAUNCHER=$env:SCCACHE_EXE"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         cmake --build "$env:RUNNER_TEMP\vsplugin-build" --target pushmpc_vs --parallel
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        Get-Item repo/vsplugin/bin/pushmpc_vs.dll | Format-List Name, Length
+        Get-Item repo/routes/vapoursynth/bin/pushmpc_vs.dll | Format-List Name, Length
 
     # the image model's helper for plain mpv (pushmpc.lua without PushMPC's engine), shipped next to pushmpc.lua, with
     # its model-free unit test and the no-model check
@@ -496,7 +496,7 @@ runs:
         New-Item -ItemType Directory -Force "$o\filter-bin", "$o\updater-bin", "$o\vsplugin-bin", "$o\build\pushmpc" | Out-Null
         Copy-Item "$env:RUNNER_TEMP\filter-build\bin\*" "$o\filter-bin" -Recurse
         Copy-Item "$env:RUNNER_TEMP\updater-build\bin\PushMpcUpdater.exe" "$o\updater-bin"
-        Copy-Item repo/vsplugin/bin/pushmpc_vs.dll "$o\vsplugin-bin"
+        Copy-Item repo/routes/vapoursynth/bin/pushmpc_vs.dll "$o\vsplugin-bin"
         Copy-Item "$env:RUNNER_TEMP\content-helper-build\pushmpc-content.exe" "$o\vsplugin-bin"   # staged next to pushmpc.lua (Stage-VsPlugin)
         Copy-Item "$env:BUILD\pushmpc\pushcore.dll" "$o\build\pushmpc"
         if (Test-Path "$env:BUILD\pushmpc\pushcore_hip_preflight.exe") { Copy-Item "$env:BUILD\pushmpc\pushcore_hip_preflight.exe" "$o\build\pushmpc" }
