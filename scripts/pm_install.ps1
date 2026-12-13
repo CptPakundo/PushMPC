@@ -624,7 +624,7 @@ function Complete-RuntimeVc([string]$dir) {
 # AMD FSR SDK 2.4.0's signed DLLs (runtime-pins.json "FidelityFX") over the package's 2.3.0 set (unlock Fsr4Int8; the self-test is
 # the pin and AMD-signature check, recorded in SelfTest\Fsr4Int8). A failure keeps the package's set.
 function Add-FidelityFxSdk([string]$dest) {
-    if (-not (Test-ComponentWanted 'fsr-sdk')) {
+    if (-not (Test-ComponentPicked 'fsr-sdk')) {
         if ($FidelityFx -eq 'Auto' -and @((Get-ComponentPlan).skipped | Where-Object { $_.id -eq 'fsr-sdk' -and $_.why -like 'switched off*' }).Count) { Info 'FSR SDK 2.4.0: switched off (unlock Fsr4Int8): the package''s FidelityFX 2.3.0 stays' }
         return
     }
@@ -679,11 +679,11 @@ function Get-WantedComponents {
     if ($ExperimentalExtras -eq 'No') { foreach ($id in 'dlssg-port', 'helixsr-fg', 'helixsr-fsr4lite', 'helixsr-fsr4full') { $choice[$id] = 'No' } }
     @(@($plan.want) + @($plan.skipped) | Where-Object { $choice[$_.id] -eq 'Yes' -or ($choice[$_.id] -ne 'No' -and $in -contains $_.id) })
 }
-function Test-ComponentWanted([string]$id) { [bool]@(Get-WantedComponents | Where-Object id -eq $id).Count }
+function Test-ComponentPicked([string]$id) { [bool]@(Get-WantedComponents | Where-Object id -eq $id).Count }
 # the wanted rows' parts, by their pin key's last name (helixsr-* -> Fg, Fsr4Lite, Fsr4Full), in catalogue order
 function Get-WantedParts([string]$like) { @(Get-WantedComponents | Where-Object id -like $like | ForEach-Object { ($_.source -split '\.')[-1] }) }
 function Add-XessSdk([string]$dest) {
-    if (-not (Test-ComponentWanted 'xess')) { return }
+    if (-not (Test-ComponentPicked 'xess')) { return }
     $fetch = Join-Path $PSScriptRoot 'xess-fetch.ps1'
     if (-not (Test-Path $fetch)) { Warn 'xess-fetch.ps1 is not next to the installer: Intel XeSS is left out'; return }
     if ($DryRun) { Dry "would add Intel's XeSS SDK 3.0.2 DLLs to runtime_local\intel\experimental (xess-fetch.ps1, about 100 MB)"; return }
@@ -698,7 +698,7 @@ function Add-XessSdk([string]$dest) {
 # (runtime\amd-nr-rdna3\zluda). pushcore self-tests the route before it uses it (FSR until then). Off switch: Unlocks
 # ZludaVsr = 0 / PUSHMPC_DISABLE_ZLUDAVSR=1 (then nothing is fetched).
 function Add-ZludaVsrFile([string]$dest) {
-    if (-not (Test-ComponentWanted 'zluda-vsr')) { return }
+    if (-not (Test-ComponentPicked 'zluda-vsr')) { return }
     $fam = Get-GpuFamily (Get-GpuInfo)
     $fetch = Join-Path $PSScriptRoot 'nvidia-vfx-fetch.ps1'
     if (-not (Test-Path $fetch)) { Warn 'nvidia-vfx-fetch.ps1 is not next to the installer: RTX VSR on AMD is not installed (FSR upscaling)'; return }
