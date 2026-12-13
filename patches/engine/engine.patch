@@ -859,7 +859,7 @@ index 0f501aa8..ad0d5747 100644
  
  } // namespace veyra::pipeline
 diff --git a/include/veyra/pipeline/EnhanceGraph.h b/include/veyra/pipeline/EnhanceGraph.h
-index bcfd919c..6a3c9e8a 100644
+index bcfd919c..d1ce424b 100644
 --- a/include/veyra/pipeline/EnhanceGraph.h
 +++ b/include/veyra/pipeline/EnhanceGraph.h
 @@ -1,11 +1,16 @@
@@ -1143,7 +1143,7 @@ index bcfd919c..6a3c9e8a 100644
 +    void pushMpcFrameSwapPoll();
 +    void pushMpcGuardFlowEarly(ID3D12GraphicsCommandList* list,bool haveFlow,bool guardFlowLate);
 +    void pushMpcNrCutReset(bool reset,uint64_t sourceFrameId);
-+    void pushMpcPairTest(ID3D12GraphicsCommandList* list,uint32_t parity,bool fgBackendAvailable,bool resetFg,bool reset);
++    void pushMpcPairTest(ID3D12GraphicsCommandList* list,uint32_t parity,bool fgBackendAvailable,bool resetFg,bool reset,bool runFg);
 +    bool pushMpcGuardFlowLate(ID3D12GraphicsCommandList*& list,uint32_t& slot,Status& st,bool haveFlow);
 +    void pushMpcVsrAfterChecks();
 +    void pushMpcLeaveShareLists(bool& featuresReleased);
@@ -9775,7 +9775,7 @@ index b4591a4e..724abd08 100644
 +}
  }
 diff --git a/src/pipeline/EnhanceGraph.cpp b/src/pipeline/EnhanceGraph.cpp
-index 2bd03793..d18138c0 100644
+index 2bd03793..5d9d0c27 100644
 --- a/src/pipeline/EnhanceGraph.cpp
 +++ b/src/pipeline/EnhanceGraph.cpp
 @@ -68,6 +68,7 @@
@@ -11202,7 +11202,7 @@ index 2bd03793..d18138c0 100644
          tracker_.transition(list,fgFrame,D3D12_RESOURCE_STATE_COMMON);
          if(runFg&&!rife_->hasPair()){gpuTimer_.mark(list,GpuStage::Fg1,true);gpuTimer_.mark(list,GpuStage::FgBatch,true);fgClosesTiming=false;}
      }
-+    pushMpcPairTest(list,parity,fgBackendAvailable,resetFg,reset);   // PushMPC: the cut guard's pair test (PushMpcGraphPasses.cpp)
++    pushMpcPairTest(list,parity,fgBackendAvailable,resetFg,reset,runFg);   // PushMPC: the cut guard's pair test, PushFlow's FgBatch opens before it (PushMpcGraphPasses.cpp)
 +    // PushMPC (local addition): the cut guard's trace (PUSHMPC_CUT_TRACE) reads its record once this frame's list is done
 +    // (both submit paths below: the VFG overlap one and the plain one)
 +    auto pushMpcCutSubmitted=[&]{
@@ -12649,7 +12649,7 @@ index 00000000..08057f16
 +}   // namespace veyra::pipeline
 diff --git a/src/pipeline/PushMpcGraphPasses.cpp b/src/pipeline/PushMpcGraphPasses.cpp
 new file mode 100644
-index 00000000..ce6789e1
+index 00000000..2cf131d3
 --- /dev/null
 +++ b/src/pipeline/PushMpcGraphPasses.cpp
 @@ -0,0 +1,409 @@
@@ -12903,9 +12903,11 @@ index 00000000..ce6789e1
 +        }
 +    }
 +}
-+void EnhanceGraph::pushMpcPairTest(ID3D12GraphicsCommandList* list,uint32_t parity,bool fgBackendAvailable,bool resetFg,bool reset){
++void EnhanceGraph::pushMpcPairTest(ID3D12GraphicsCommandList* list,uint32_t parity,bool fgBackendAvailable,bool resetFg,bool reset,bool runFg){
 +    // PushMPC (local addition): the pair test of the non-VFG backends, on every real frame (so A is always the frame
 +    // before, also after a skipped pair); the generated frames of a cut pair are replaced below (holdOnCut).
++    // PushFlow's FG span opens here, before the test, so the cut guard sits inside FgBatch for every backend (T12)
++    if(runFg&&pushFlow_&&fgCreated()&&!resetFg){gpuTimer_.mark(list,diagnostics::GpuStage::FgBatch);gpuTimer_.mark(list,diagnostics::GpuStage::Fg1);}
 +    const bool nrCutTest=nrEnabled_&&nrCreated();
 +    if(cutGuard_&&(fgBackendAvailable||nrCutTest)){
 +        tracker_.transition(list,videoFrame_[parity].Get(),D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -12956,7 +12958,6 @@ index 00000000..ce6789e1
 +        // forecast is then made from its grids, for a time AFTER this real frame.
 +        if(sub==1){
 +            auto* plist=ring_->acquireNext(slot,st);if(!plist)return false;
-+            gpuTimer_.mark(plist,GpuStage::FgBatch);gpuTimer_.mark(plist,GpuStage::Fg1);
 +            tracker_.transition(plist,videoFrame_[1-parity].Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 +            tracker_.transition(plist,videoFrame_[parity].Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 +            if(!pushFlow_->pack(plist,videoFrame_[1-parity].Get(),videoFrame_[parity].Get(),0.5f,false,realFrameIndex_,realFrameIndex_+1)){failedBackend_=engine::FailedBackend::Fg;return false;}
@@ -13021,7 +13022,6 @@ index 00000000..ce6789e1
 +    }
 +    if(!flowOnce||sub==1){
 +    auto* plist=ring_->acquireNext(slot,st);if(!plist)return false;
-+    if(sub==1){gpuTimer_.mark(plist,GpuStage::FgBatch);gpuTimer_.mark(plist,GpuStage::Fg1);}
 +    // With Crosshair Hold the pair PushFlow sees is the filled pair (fgInput is the real frame otherwise).
 +    tracker_.transition(plist,fgInput(1-parity),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 +    tracker_.transition(plist,fgInput(parity),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
