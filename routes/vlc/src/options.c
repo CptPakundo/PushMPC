@@ -20,7 +20,7 @@ double OptFloat(vlc_object_t *o, const char *name, double def)
     const char *v = pm_snap_conf(name + sizeof(CFG) - 1);
     return v ? strtod(v, NULL) : def;
 }
-/* HUD Lock (pushmpc-hud-lock): the HudLock row's words through the wire (pm_hud_lock_word: auto / on / off, 0 / 1, any case);
+/* HUD Lock (pushmpc-hud-lock): the HudLock row's words through the wire (pm_hud_lock_word: auto / on / off, 0 / 1, yes / true / no / false, any case);
  * an unknown word runs Auto and is named once as a warning (ruling D-R1; the once is the wire's TellOnce, in pm_hud_lock_word) */
 int HudLockMode(vlc_object_t *o)
 {
