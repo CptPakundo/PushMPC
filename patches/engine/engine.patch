@@ -2816,7 +2816,7 @@ index 57e74401..aaa28a9a 100644
  
      // Caller transitions `texture` to COPY_SOURCE before and back to COMMON after.
 diff --git a/include/veyra/pipeline/VfgBackend.h b/include/veyra/pipeline/VfgBackend.h
-index 1fedfe2e..e253ff4f 100644
+index 1fedfe2e..4d78c947 100644
 --- a/include/veyra/pipeline/VfgBackend.h
 +++ b/include/veyra/pipeline/VfgBackend.h
 @@ -5,6 +5,7 @@
@@ -2840,19 +2840,7 @@ index 1fedfe2e..e253ff4f 100644
      // Signals an OWNED producer fence and queues a GPU wait before copyOutput.
      // Preview offloads the serial CUDA wait/run/signal to a bounded worker;
      // synchronous/export callers retain the immediate SDK rejection verdict.
-@@ -46,6 +51,11 @@ public:
-     // waitCompletion(token) queues the direct-queue completion wait.
-     bool enqueueGenerate(unsigned parity,unsigned subframe,unsigned multiplier,bool reset,bool fast,uint64_t& token,bool mixedFallback=false);
-     bool waitCompletion(uint64_t token);
-+    // PushMPC (local addition): one frame of the pair at an explicit timestep t in (0, 1) (SDK timestep mode) into the
-+    // output slot of `subframe` (parity + 2 * (subframe - 1)); read it back with copyOutput(slot) as generate's. Above 8X
-+    // generate() itself runs in the timestep mode (the SDK's FrameMultiplier takes 2..8 only).
-+    bool generateAt(unsigned parity,float t,unsigned subframe);
-+    unsigned maxMultiplier() const;   // PushMPC (local addition): the multiplier initialize() was given
-     // Host time (steady_clock, 100 ns) at which the CUDA run segment now on the GPU could
-     // start, or 0 while VFG's CUDA work is idle. Preview worker only. The presenter uses
-     // it to keep graphics packets out of the NVIDIA scheduler's slice-end window.
-@@ -61,8 +71,11 @@ public:
+@@ -61,8 +66,16 @@ public:
      // After copyOutput() it is in D3D12_RESOURCE_STATE_PREDICATION; uint32 layout:
      // cut flag per parity at 0/2 (8-byte offset `(slot % 2) * 8`), last SAD/histogram/
      // compare per parity at 4/8, cut count at 12.
@@ -2861,6 +2849,11 @@ index 1fedfe2e..e253ff4f 100644
      ID3D12Resource* shotChangeResultsForTest() const { return shotChangeResults(); }
 +    // PushMPC (local addition): the pair test's guard (active area, trace); null without the GPU test.
 +    CutGuard* cutGuard();
++    // PushMPC (local addition): one frame of the pair at an explicit timestep t in (0, 1) (SDK timestep mode) into the
++    // output slot of `subframe` (parity + 2 * (subframe - 1)); read it back with copyOutput(slot) as generate's. Above 8X
++    // generate() itself runs in the timestep mode (the SDK's FrameMultiplier takes 2..8 only).
++    bool generateAt(unsigned parity,float t,unsigned subframe);
++    unsigned maxMultiplier() const;   // PushMPC (local addition): the multiplier initialize() was given
      void shutdown();
  private:
      struct Impl;
@@ -13545,6 +13538,32 @@ index 00000000..e7312519
 +    return true;
 +}
 +}
+diff --git a/src/pipeline/PushMpcVfgBackend.inl b/src/pipeline/PushMpcVfgBackend.inl
+new file mode 100644
+index 00000000..a54a37cd
+--- /dev/null
++++ b/src/pipeline/PushMpcVfgBackend.inl
+@@ -0,0 +1,20 @@
++// PushMPC (local addition, included at the end of VfgBackend.cpp: Impl is private to that file): VFG at an explicit timestep.
++namespace veyra::pipeline {
++// PushMPC (local addition): the pair (other parity -> parity) at an explicit timestep t in (0, 1) into output slot
++// parity + 2 * (sub - 1) (SDK timestep mode); held-frame re-timing's span stream (pushcore) uses it
++bool VfgBackend::generateAt(unsigned parity,float t,unsigned sub){
++#ifdef VEYRA_HAVE_CUDA_DRIVER_HEADERS
++    auto& p=*impl_;if(!p.ready||p.failed.load()||parity>1||sub<1||sub>=p.maxMultiplier||!(t>0.f&&t<1.f))return false;
++    return p.handoff(parity,sub,p.maxMultiplier,false,false,false,t);
++#else
++    (void)parity;(void)t;(void)sub;return false;
++#endif
++}
++unsigned VfgBackend::maxMultiplier()const{
++#ifdef VEYRA_HAVE_CUDA_DRIVER_HEADERS
++    return impl_->maxMultiplier;
++#else
++    return 0;
++#endif
++}
++}
 diff --git a/src/pipeline/PushOverlayPass.cpp b/src/pipeline/PushOverlayPass.cpp
 new file mode 100644
 index 00000000..e05258e5
@@ -14373,7 +14392,7 @@ index 430a4489..3a5e4570 100644
  bool VfgAmdDmlBackend::capture(ID3D12GraphicsCommandList*, ID3D12Resource*, unsigned, CaptureMode) { return false; }
  bool VfgAmdDmlBackend::generate(unsigned, unsigned, unsigned, bool, const std::function<void()>&) { return false; }
 diff --git a/src/pipeline/VfgBackend.cpp b/src/pipeline/VfgBackend.cpp
-index 35c6578e..5f578f26 100644
+index 35c6578e..516e4054 100644
 --- a/src/pipeline/VfgBackend.cpp
 +++ b/src/pipeline/VfgBackend.cpp
 @@ -1,6 +1,7 @@
@@ -14854,31 +14873,7 @@ index 35c6578e..5f578f26 100644
  #endif
  }
  bool VfgBackend::fastReady()const{
-@@ -1011,6 +1120,23 @@ bool VfgBackend::enqueueGenerate(unsigned parity,unsigned sub,unsigned multiplie
-     (void)parity;(void)sub;(void)multiplier;(void)reset;(void)fast;(void)mixedFallback;token=0;return false;
- #endif
- }
-+// PushMPC (local addition): the pair (other parity -> parity) at an explicit timestep t in (0, 1) into output slot
-+// parity + 2 * (sub - 1) (SDK timestep mode); held-frame re-timing's span stream (pushcore) uses it
-+bool VfgBackend::generateAt(unsigned parity,float t,unsigned sub){
-+#ifdef VEYRA_HAVE_CUDA_DRIVER_HEADERS
-+    auto& p=*impl_;if(!p.ready||p.failed.load()||parity>1||sub<1||sub>=p.maxMultiplier||!(t>0.f&&t<1.f))return false;
-+    return p.handoff(parity,sub,p.maxMultiplier,false,false,false,t);
-+#else
-+    (void)parity;(void)t;(void)sub;return false;
-+#endif
-+}
-+unsigned VfgBackend::maxMultiplier()const{
-+#ifdef VEYRA_HAVE_CUDA_DRIVER_HEADERS
-+    return impl_->maxMultiplier;
-+#else
-+    return 0;
-+#endif
-+}
- int64_t VfgBackend::cudaRunStartHost100ns()const{
- #ifdef VEYRA_HAVE_CUDA_DRIVER_HEADERS
-     return impl_->ready&&!impl_->failed.load()?impl_->runStartHost.load(std::memory_order_acquire):0;
-@@ -1040,40 +1166,25 @@ bool VfgBackend::copyOutput(ID3D12GraphicsCommandList* list,ID3D12Resource* text
+@@ -1040,40 +1149,25 @@ bool VfgBackend::copyOutput(ID3D12GraphicsCommandList* list,ID3D12Resource* text
      auto* buffer=p.outputs[slot].resource.Get();
      D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=buffer;src.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;src.PlacedFootprint=p.footprint;
      D3D12_TEXTURE_COPY_LOCATION dst{};dst.pResource=texture;dst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -14931,7 +14926,7 @@ index 35c6578e..5f578f26 100644
  #else
      return nullptr;
  #endif
-@@ -1098,7 +1209,10 @@ void VfgBackend::shutdown(){
+@@ -1098,7 +1192,10 @@ void VfgBackend::shutdown(){
              }
              for(auto& e:p.effects)if(e.handle){p.destroy(e.handle);e.handle=nullptr;log::info("vfg","NvVFX_DestroyEffect completed (void API)");}
              for(auto& b:p.outputs)p.releaseBuffer(b);for(auto& b:p.inputs)p.releaseBuffer(b);
@@ -14942,6 +14937,11 @@ index 35c6578e..5f578f26 100644
              if(p.outputSemaphore)p.cu(p.cuDestroyExternalSemaphoreFn(p.outputSemaphore),"destroy output semaphore");
              if(p.inputSemaphore)p.cu(p.cuDestroyExternalSemaphoreFn(p.inputSemaphore),"destroy input semaphore");
              if(p.stream)p.cu(p.cuStreamDestroyFn(p.stream),"cuStreamDestroy");
+@@ -1141,3 +1238,4 @@ void VfgBackend::shutdown(){
+ #endif
+ }
+ }
++#include "PushMpcVfgBackend.inl"   // PushMPC: generateAt, maxMultiplier
 diff --git a/src/pipeline/VfxSrBackend.cpp b/src/pipeline/VfxSrBackend.cpp
 index 2c8e2134..02a53e8f 100644
 --- a/src/pipeline/VfxSrBackend.cpp
