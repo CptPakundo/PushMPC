@@ -15,6 +15,7 @@ $suites = @{
     logic_test     = @{ ok = '^logic_test: \d+ checks, 0 failed' }
     content_test   = @{ ok = '^\d+ passed, 0 failed'; limit = 900 }
     names_test     = @{ ok = '^names_test: all passed' }
+    capture_test   = @{ ok = '^capture_test: all passed' }
     zluda_vsr_test = @{ ok = '^zluda_vsr_test: \d+ passed, 0 failed'; args = { param($d) '--stub', "$d\zluda_vsr_stub_worker.exe", '--real', "$d\pushcore_zluda_vsr_worker.exe" } }
     pm_pc_zc_test  = @{ ok = '^OK$'; args = $bridge }
     pm_pc_abi_test = @{ ok = '^pm_pc_abi_test: \d+ checks passed'; args = $bridge; limit = 960 }

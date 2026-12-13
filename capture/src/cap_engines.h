@@ -13,6 +13,8 @@
 #include <vector>
 #include "cap_core.h"
 
+namespace pmvs::portable { struct Calibration; }
+
 namespace pmc {
 
 struct EngineRequest {
@@ -24,6 +26,7 @@ struct EngineRequest {
     bool pq = false;
     bool hdrOut = false;         // the overlay shows HDR (HDR10): an engine may make HDR (nvl: RTX Video HDR)
     int hudLock = -1;            // HUD Lock: pushmpc::hud::Mode (0 off, 1 on, 2 auto); -1 = the setting (HudLock, default Auto)
+    const pmvs::portable::Calibration* calibration = nullptr;   // cpu: the measured costs as a fact (a test's fixed one); null: it calibrates itself
 };
 
 class HostEngine {
