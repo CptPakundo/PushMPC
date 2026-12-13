@@ -1414,28 +1414,28 @@ void CPushMpcFilter::AutoLoop()
         // CAD-11: a plan whose swap was refused or failed waits for its back-off (pm::step::SwapRetry), and after its last try
         // stays off (the running graph plays on); a display change is never held (it rebuilds in place)
         af.displayMoved = displayMoved; af.retryKey = std::hash<std::wstring>{}(GraphKey(next)); af.retryNowMs = QpcMs(Qpc());   // S2e: AutoGate rules the retry (CAD-12: an input change starts the tries afresh)
-        const bool retryHold = ends(AX::RetryHold); const int tries = o.retry.tries;   // the tries after the gate's At
-        if (o.retryGate == pm::step::SwapRetry::Gate::Due) Log(std::format("Auto: the plan {} is asked again: its seamless swap was refused or failed {}x and the back-off ran out (try {} of {})", Narrow(GraphKey(next)), tries, tries + 1, pm::step::SwapRetry::kTries));
-        if (retryHold) {
-            recTag(pm::kActKept);
-            if (const uint64_t lk2 = af.retryKey + uint64_t(tries); m_swapHeldLogged != lk2) m_swapHeldLogged = lk2, Log(std::format("Auto: the plan {} waits: its seamless swap was refused or failed {}x ({}); the running graph plays on", Narrow(GraphKey(next)), tries, tries >= pm::step::SwapRetry::kTries ?"no further try until Auto plans something else" : "tried again after the back-off"));
-            continue;
-        }
         af.partSame = pm::SameGraph(pm::GraphPart(next), pm::GraphPart(cur));
         const pm::step::ApplyPath path = pm::step::ApplyPathOf(inputs, routeDue, growStep, nrDue, heldEnd);   // a09 (d): the record below reads it too
         // the route's own switch (an upgrade back after the disarm still meets the "did not hold" check below) and the measured-cost path read it
         const auto it = up ? m_failedUpgrades.find(GraphKey(next)) : m_failedUpgrades.end();
         af.failed = it != m_failedUpgrades.end(); af.sinceFailedMs = af.failed ? QpcMs(q - it->second) : 0.0;
-        if (ends(AX::RouteBarred)) {
-            recTag(pm::kActUpgradeFailed), Log(std::format("Auto ({}): the upgrade to {} did not hold within the last 5 minutes: the choice stays ({})", routeWhy, Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
-            continue;
-        }
         // measured costs only (HDRC-2d7: a live-only difference, e.g. the display peak's 0 -> reading, costs nothing: never paced;
         // CAD-13: a due swap retry is not paced either); a12: the apply's plan terms (the cap Decide got, the user's own change, the hold flags' swap)
         int64_t graphQpc; { std::lock_guard<std::mutex> lk(m_autoLock); graphQpc = m_graphQpc; }
         af.cost = { QpcMs(q - graphQpc), m_lastCostChangeQpc != 0, QpcMs(q - m_lastCostChangeQpc), up, c.predictedMs, c.budgetMs, af.failed, af.sinceFailedMs };
         af.planUser = !pm::SameExceptCap(s, appliedS); af.capRaw = plan.capRead.raw; af.capResolved = plan.capRead.resolved; af.capAlone = capAlone; af.holdsViaSwap = holdsViaSwap;
-        ends(AX::Apply); if (o.exit == AX::CostWaits) continue;
+        ends(AX::Apply); const int tries = o.retry.tries;   // a12: ONE ask rules the retry, the route bar, the cost wait and the apply (the retry read once)
+        if (o.retryGate == pm::step::SwapRetry::Gate::Due) Log(std::format("Auto: the plan {} is asked again: its seamless swap was refused or failed {}x and the back-off ran out (try {} of {})", Narrow(GraphKey(next)), tries, tries + 1, pm::step::SwapRetry::kTries));
+        if (o.exit == AX::RetryHold) {
+            recTag(pm::kActKept);
+            if (const uint64_t lk2 = af.retryKey + uint64_t(tries); m_swapHeldLogged != lk2) m_swapHeldLogged = lk2, Log(std::format("Auto: the plan {} waits: its seamless swap was refused or failed {}x ({}); the running graph plays on", Narrow(GraphKey(next)), tries, tries >= pm::step::SwapRetry::kTries ?"no further try until Auto plans something else" : "tried again after the back-off"));
+            continue;
+        }
+        if (o.exit == AX::RouteBarred) {
+            recTag(pm::kActUpgradeFailed), Log(std::format("Auto ({}): the upgrade to {} did not hold within the last 5 minutes: the choice stays ({})", routeWhy, Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
+            continue;
+        }
+        if (o.exit != AX::Apply) continue;   // the measured-cost path waits
         if (path == pm::step::ApplyPath::Grow) {
             recTag(pm::kActReCost), Log(std::format("Auto: the held-frame route's measured work grew to {:.1f} ms (counted before: {:.1f} ms): frame generation steps down to {}x {} (was {}x {})",
                             pm::RouteMeanMs(src.route), m_routeSeen.ms, next.multiplier, Narrow(pm::QualityName(FgOf(next).fgMethod, FgOf(next).fgQuality)), cur.multiplier, Narrow(pm::QualityName(FgOf(cur).fgMethod, FgOf(cur).fgQuality))));
