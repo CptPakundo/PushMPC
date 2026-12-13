@@ -161,22 +161,30 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: t4-windows-bits, path: '${{ runner.temp }}/bits' }
 
-  # the run with the release artifact (Setup and the release zips): the given one, else this run when its job release ran
-  # (as win-setup), else the one on this commit; none fails here. Its users name their condition: a skipped release would skip them
+  # the one resolver of the release run every job that takes a release artifact reads: given = release_run, else this run when its
+  # job release ran; run = given, else the one on this commit (players and setup; none fails here). apps-linux reads given only
+  # (its hook may come from a mpv.yml run). Its users name their condition: a skipped release would skip them
   release-artifact:
     needs: [pick, release]
-    if: ${{ !cancelled() && needs.pick.outputs.players == 'true' }}
+    if: ${{ !cancelled() && (needs.pick.outputs.players == 'true' || (github.event_name == 'workflow_dispatch' && (needs.pick.outputs.setup == 'true' || needs.pick.outputs.apps-linux == 'true'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      given: ${{ steps.r.outputs.given }}
       run: ${{ steps.r.outputs.run }}
     steps:
       - uses: actions/checkout@v4
       - id: r
         env:
           GH_TOKEN: ${{ github.token }}
-          GIVEN: ${{ inputs.release_run || (needs.release.result != 'skipped' && github.run_id) || '' }}
-        run: bash scripts/ci-find-artifact.sh pushmpc-release "$GIVEN"
+          RELEASE_RUN: ${{ inputs.release_run }}
+          RELEASE: ${{ needs.release.result }}
+          THIS_RUN: ${{ github.run_id }}
+          LOOKUP: ${{ needs.pick.outputs.players == 'true' || needs.pick.outputs.setup == 'true' }}
+        run: |
+          given=$RELEASE_RUN; [ -n "$given" ] || [ "$RELEASE" = skipped ] || given=$THIS_RUN
+          echo "given=$given" >> "$GITHUB_OUTPUT"
+          [ "$LOOKUP" != true ] || bash scripts/ci-find-artifact.sh pushmpc-release "$given"
 
   win-writers:
     needs: pick
@@ -1260,8 +1268,8 @@ jobs:
 
   # ---------------------------------------------------------------------------------------------------- packaging, ARM64
   win-packaging:
-    needs: release-artifact
-    if: ${{ !cancelled() && needs.release-artifact.result == 'success' }}
+    needs: [pick, release-artifact]
+    if: ${{ !cancelled() && needs.pick.outputs.players == 'true' && needs.release-artifact.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 30
     defaults: { run: { shell: pwsh } }
@@ -1455,8 +1463,8 @@ jobs:
   # settings diff is kept (artifact dshow-players-logs): the format for Setup's entry. Gating: the filter plays with EVR and MPC VR,
   # and MPC-BE creates it.
   dshow-players:
-    needs: release-artifact
-    if: ${{ !cancelled() && needs.release-artifact.result == 'success' }}
+    needs: [pick, release-artifact]
+    if: ${{ !cancelled() && needs.pick.outputs.players == 'true' && needs.release-artifact.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 45
     defaults: { run: { shell: pwsh } }
@@ -1618,8 +1626,8 @@ jobs:
       contents: write
 
   win-setup:
-    needs: [autoplan, release]
-    if: always() && github.event_name == 'workflow_dispatch' && needs.autoplan.result == 'success' && (needs.release.result == 'success' || needs.release.result == 'failure' || inputs.release_run != '')
+    needs: [autoplan, release-artifact]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.autoplan.result == 'success' && needs.release-artifact.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 70
     defaults: { run: { shell: pwsh } }
@@ -1631,7 +1639,7 @@ jobs:
         with:
           name: pushmpc-release
           path: '${{ runner.temp }}/release'
-          run-id: '${{ inputs.release_run || github.run_id }}'
+          run-id: '${{ needs.release-artifact.outputs.run }}'
           github-token: '${{ github.token }}'
       - name: Players from their packages (MPC-HC's installer, VLC and KMPlayer from Chocolatey)
         timeout-minutes: 15
@@ -1796,10 +1804,10 @@ jobs:
       # on WARP, which must say "pushcore" in its log line; the real core goes back right after
       - uses: actions/download-artifact@v4
         continue-on-error: true
-        with: { name: bridge-win64, path: '${{ runner.temp }}/bridge', run-id: '${{ inputs.release_run || github.run_id }}', github-token: '${{ github.token }}' }
+        with: { name: bridge-win64, path: '${{ runner.temp }}/bridge', run-id: '${{ needs.release-artifact.outputs.run }}', github-token: '${{ github.token }}' }
       - uses: actions/download-artifact@v4
         continue-on-error: true
-        with: { name: clips, path: '${{ runner.temp }}/vlcclips', run-id: '${{ inputs.release_run || github.run_id }}', github-token: '${{ github.token }}' }
+        with: { name: clips, path: '${{ runner.temp }}/vlcclips', run-id: '${{ needs.release-artifact.outputs.run }}', github-token: '${{ github.token }}' }
       - name: VLC on pushcore (stub core, WARP) and PushMPC's Direct3D 11 output, from Setup's install
         timeout-minutes: 10
         run: |
@@ -2022,8 +2030,8 @@ jobs:
   # vendor, the "graphics card changed" log line, gpu-vendor's plan row, the FSR self-test value. The runner has no GPU: PUSHMPC_TEST_GPU
   # stands in for the adapter as in win-setup.
   win-vendor-swap:
-    needs: [autoplan, release]
-    if: always() && github.event_name == 'workflow_dispatch' && needs.autoplan.result == 'success' && (needs.release.result == 'success' || needs.release.result == 'failure' || inputs.release_run != '')
+    needs: [autoplan, release-artifact]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.autoplan.result == 'success' && needs.release-artifact.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 60
     defaults: { run: { shell: pwsh } }
@@ -2034,7 +2042,7 @@ jobs:
         with:
           name: pushmpc-release
           path: '${{ runner.temp }}/release'
-          run-id: '${{ inputs.release_run || github.run_id }}'
+          run-id: '${{ needs.release-artifact.outputs.run }}'
           github-token: '${{ github.token }}'
       - name: Setup /S on a simulated RTX 4090 (NVIDIA's runtime package)
         timeout-minutes: 25
@@ -2106,8 +2114,8 @@ jobs:
   # with the release build (dispatch) its native hook goes into the tarball: Arch's mpv then takes the hook route; a
   # push run tests the VapourSynth route
   linux-setup:
-    needs: [pick, release]
-    if: always() && needs.pick.outputs.setup == 'true' && needs.release.result != 'cancelled'
+    needs: [pick, release-artifact]
+    if: ${{ !cancelled() && needs.pick.outputs.setup == 'true' }}
     runs-on: ubuntu-24.04
     container: archlinux:latest
     timeout-minutes: 80   # ncnn from source on a cold machine
@@ -2116,20 +2124,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        if: github.event_name == 'workflow_dispatch'
+        if: needs.release-artifact.outputs.run != ''
         continue-on-error: true
         with:
           name: pushmpc-kodi-Linux
           path: /tmp/kodi-art
-          run-id: '${{ inputs.release_run || github.run_id }}'
+          run-id: '${{ needs.release-artifact.outputs.run }}'
           github-token: '${{ github.token }}'
       - uses: actions/download-artifact@v4
-        if: github.event_name == 'workflow_dispatch'
+        if: needs.release-artifact.outputs.run != ''
         continue-on-error: true
         with:
           name: mpvnative-hook-ubuntu-24.04
           path: /tmp/mpvnative-art
-          run-id: '${{ inputs.release_run || github.run_id }}'
+          run-id: '${{ needs.release-artifact.outputs.run }}'
           github-token: '${{ github.token }}'
       - uses: actions/cache@v4
         with: { path: /var/cache/pacman/pkg, key: arch-pkg-ux-v1 }
@@ -2245,7 +2253,7 @@ jobs:
 
   # ---------------------------------------------------------------------------------------------------- apps
   apps-linux:
-    needs: [pick, release]
+    needs: [pick, release-artifact]
     if: ${{ !cancelled() && needs.pick.outputs.apps-linux == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -2256,7 +2264,7 @@ jobs:
       - id: hook
         env:
           GH_TOKEN: ${{ github.token }}
-          GIVEN: ${{ inputs.hook_run || inputs.release_run || (needs.release.result != 'skipped' && github.run_id) || '' }}
+          GIVEN: ${{ inputs.hook_run || needs.release-artifact.outputs.given }}
         run: bash scripts/ci-find-artifact.sh mpvnative-hook-ubuntu-24.04 "$GIVEN"
       - uses: actions/download-artifact@v4
         with: { name: mpvnative-hook-ubuntu-24.04, path: '${{ runner.temp }}/h', run-id: '${{ steps.hook.outputs.run }}', github-token: '${{ github.token }}' }
