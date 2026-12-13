@@ -9,7 +9,7 @@ index f321e851..9ac61916 100644
 +include(cmake/pushfps-layer.cmake)   # PushFPS engine layer (route C) + PushMPC: everything our patch adds to the build
 diff --git a/cmake/pushfps-layer-tests.cmake b/cmake/pushfps-layer-tests.cmake
 new file mode 100644
-index 00000000..75342263
+index 00000000..10512e24
 --- /dev/null
 +++ b/cmake/pushfps-layer-tests.cmake
 @@ -0,0 +1,35 @@
@@ -46,14 +46,14 @@ index 00000000..75342263
 +  target_compile_options(veyra_push_overlay_gpu_tests PRIVATE /utf-8)
 +  target_compile_definitions(veyra_push_overlay_gpu_tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 +  target_link_libraries(veyra_push_overlay_gpu_tests PRIVATE veyra_pipeline d3d12 dxgi)
-+  add_dependencies(veyra_push_overlay_gpu_tests veyra_shader_push_overlay veyra_shader_push_overlay_fill veyra_shader_push_overlay_compose)
++  add_dependencies(veyra_push_overlay_gpu_tests veyra_shader_subtitle_hold veyra_shader_subtitle_hold_fill veyra_shader_subtitle_hold_compose)
 +endif()
 diff --git a/cmake/pushfps-layer.cmake b/cmake/pushfps-layer.cmake
 new file mode 100644
-index 00000000..720b89c2
+index 00000000..ed370670
 --- /dev/null
 +++ b/cmake/pushfps-layer.cmake
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,69 @@
 +# PushFPS engine layer on Veyra (route C, layer 1): the PushFPS 4.5.8 engine features PushMPC uses, built into
 +# Veyra's own libraries. Included once at the end of the top-level CMakeLists.txt, so every Veyra target and
 +# shader helper exists here. Veyra's lines stay as upstream; everything the layer adds to the build is in this file.
@@ -63,11 +63,14 @@ index 00000000..720b89c2
 +veyra_add_compute_shader(veyra_shader_push_hud_lock_compose PushHudLockCompose)
 +# PushFPS still rule (pipeline/PushHudStill.h): how much of each pixel's surrounding stands still.
 +veyra_add_compute_shader(veyra_shader_push_hud_still PushHudStill)
-+# PushFPS Crosshair Hold and Subtitle Hold (pipeline/PushOverlay.h): its own three sources (PushFpsOverlay*.hlsl).
-+# Veyra's PushOverlay*.hlsl stay Veyra's, built by veyra_shader_subtitle_hold* for its own SubtitleHold.
-+veyra_add_compute_shader(veyra_shader_push_overlay PushFpsOverlay)
-+veyra_add_compute_shader(veyra_shader_push_overlay_fill PushFpsOverlayFill)
-+veyra_add_compute_shader(veyra_shader_push_overlay_compose PushFpsOverlayCompose)
++# PushFPS Crosshair Hold (pipeline/PushOverlay.h). Veyra builds the same three sources (PushOverlay*.hlsl, same .dxil
++# names) as veyra_shader_subtitle_hold*, so the PushFPS names are aliases of those targets, not second outputs.
++add_custom_target(veyra_shader_push_overlay)
++add_dependencies(veyra_shader_push_overlay veyra_shader_subtitle_hold)
++add_custom_target(veyra_shader_push_overlay_fill)
++add_dependencies(veyra_shader_push_overlay_fill veyra_shader_subtitle_hold_fill)
++add_custom_target(veyra_shader_push_overlay_compose)
++add_dependencies(veyra_shader_push_overlay_compose veyra_shader_subtitle_hold_compose)
 +# PushFlow (PushFPS's own frame generation): network input packing and output unpacking.
 +veyra_add_compute_shader(veyra_shader_push_flow_pack PushFlowPack)
 +veyra_add_compute_shader(veyra_shader_push_flow_unpack PushFlowUnpack)
@@ -392,7 +395,7 @@ index 9f89b4c2..39186012 100644
  }
  }
 diff --git a/include/veyra/engine/GraphDescription.h b/include/veyra/engine/GraphDescription.h
-index 99f3b0b5..9d9e066d 100644
+index 99f3b0b5..e70e9706 100644
 --- a/include/veyra/engine/GraphDescription.h
 +++ b/include/veyra/engine/GraphDescription.h
 @@ -5,6 +5,10 @@
@@ -470,9 +473,9 @@ index 99f3b0b5..9d9e066d 100644
 +    desc.hudStill=desc.enableFg&&pipeline::hudstill::wanted();
 +    // PushFPS Crosshair Hold: for every method the graph itself runs and whose output it can write to before it is
 +    // shown (crosshairHoldMethod), never with PushFlow's Predict (its frames are forecasts after the real frame).
-+    desc.crosshairHold=desc.enableFg&&pipeline::pushoverlay::wanted()&&!desc.pushFlowPredict&&crosshairHoldMethod(settings.frameGenerationBackend);
++    desc.crosshairHold=desc.enableFg&&pipeline::overlay::wanted()&&!desc.pushFlowPredict&&crosshairHoldMethod(settings.frameGenerationBackend);
 +    // PushFPS Subtitle Hold: the same pass in the subtitle band, for the same methods; its own switch.
-+    desc.pushSubtitleHold=desc.enableFg&&pipeline::pushoverlay::subtitlesWanted()&&!desc.pushFlowPredict&&crosshairHoldMethod(settings.frameGenerationBackend);
++    desc.pushSubtitleHold=desc.enableFg&&pipeline::overlay::subtitlesWanted()&&!desc.pushFlowPredict&&crosshairHoldMethod(settings.frameGenerationBackend);
      desc.nrLayersExtent.clear();
      for(uint32_t i=0;i<chain.nodeCount;++i){
          auto& node=chain.nodes[i];
@@ -826,7 +829,7 @@ index 0f501aa8..ad0d5747 100644
  
  } // namespace veyra::pipeline
 diff --git a/include/veyra/pipeline/EnhanceGraph.h b/include/veyra/pipeline/EnhanceGraph.h
-index bcfd919c..83070808 100644
+index bcfd919c..6a3c9e8a 100644
 --- a/include/veyra/pipeline/EnhanceGraph.h
 +++ b/include/veyra/pipeline/EnhanceGraph.h
 @@ -1,11 +1,16 @@
@@ -1041,14 +1044,14 @@ index bcfd919c..83070808 100644
 +    // (no frame generation in the graph, or a method that presents its own frames).
 +    int hudStillState() const { if(!desc_.hudStill)return 0; if(pushHudLock_&&pushHudLock_->stillActive())return 1; if(!fgEnabled_||presentSinkFg())return 3; return 2; }
 +    // PushFPS Crosshair Hold: 0 not asked, 1 running, 2 asked but the pass could not be made, 3 not with this method or without frame generation.
-+    int crosshairHoldState() const { if(!pipeline::pushoverlay::wanted())return 0; if(overlay_)return 1; if(!desc_.crosshairHold||!fgEnabled_||presentSinkFg())return 3; return 2; }
++    int crosshairHoldState() const { if(!pipeline::overlay::wanted())return 0; if(overlay_)return 1; if(!desc_.crosshairHold||!fgEnabled_||presentSinkFg())return 3; return 2; }
 +    // How many pixels of its zone Crosshair Hold held in the frame it sampled last (0 = nothing found there), and
 +    // how many real frames it has seen: a pass that runs and sees frames but holds nothing has found no crosshair.
 +    // (Asking counts the sample taken last, if the card has written it; nothing waits.)
 +    unsigned crosshairHoldPixels() { if(!overlay_)return 0u; overlay_->harvest(); return overlay_->maskedPixels(); }
 +    uint64_t crosshairHoldFrames() const { return overlay_?overlay_->realFrames():0ull; }
 +    // PushFPS Subtitle Hold, as Crosshair Hold: 0 not asked, 1 running, 2 could not be made, 3 not with this method.
-+    int subtitleHoldState() const { if(!pipeline::pushoverlay::subtitlesWanted())return 0; if(subtitles_)return 1; if(!desc_.pushSubtitleHold||!fgEnabled_||presentSinkFg())return 3; return 2; }
++    int subtitleHoldState() const { if(!pipeline::overlay::subtitlesWanted())return 0; if(subtitles_)return 1; if(!desc_.pushSubtitleHold||!fgEnabled_||presentSinkFg())return 3; return 2; }
 +    unsigned subtitleHoldPixels() { if(subtitles_){subtitles_->harvest(); return subtitles_->maskedPixels();} return subtitleHold_?subtitleHold_->heldPixels():0u; }   // PushMPC: or Veyra's pass
 +    // PushMPC: Subtitle Hold. Detection always runs; a part that is off masks nothing but still counts what it would hold
 +    // (subtitleFoundPixels: the Auto gate), and with every part off frame generation gets the real frame, nothing laid back.
@@ -1929,7 +1932,7 @@ index 00000000..5265ce8c
 +}  // namespace veyra::pipeline
 diff --git a/include/veyra/pipeline/PushOverlay.h b/include/veyra/pipeline/PushOverlay.h
 new file mode 100644
-index 00000000..96428284
+index 00000000..1b4c21a6
 --- /dev/null
 +++ b/include/veyra/pipeline/PushOverlay.h
 @@ -0,0 +1,558 @@
@@ -1961,7 +1964,7 @@ index 00000000..96428284
 +//      much of the background shows through the overlay there, worked out from the two frames themselves
 +//      (0 for a solid overlay: the real pixels; about a half for a half see-through reticle).
 +//
-+// Everything here is the rule itself, without graphics: the shaders (shaders/PushFpsOverlay*.hlsl) are the same
++// Everything here is the rule itself, without graphics: the shaders (shaders/PushOverlay*.hlsl) are the same
 +// statements, and tests/integration/PushGpuTests.cpp compares them with this file pixel by pixel. Change both
 +// together. The numbers were found on real frames of a real game (five clips, 23 November 2026) and are not to
 +// be changed without running that study again: a rule of this kind that is a little too eager draws artifacts
@@ -1974,7 +1977,7 @@ index 00000000..96428284
 +#include <initializer_list>
 +#include <vector>
 +
-+namespace veyra::pipeline::pushoverlay {
++namespace veyra::pipeline::overlay {
 +
 +// What the rule measures in, for a picture of a given height (the numbers are for 2160 lines).
 +struct Rule {
@@ -2034,9 +2037,9 @@ index 00000000..96428284
 +// The zone: a square round the screen centre, a whole number of blocks, on even pixels. Since Subtitle Hold
 +// (after 4.4.5) a zone may be a rectangle: w x h; for the crosshair's square, w = h = size.
 +struct Zone { uint32_t x = 0, y = 0, size = 0, w = 0, h = 0; };
-+// The root constants of the three overlay shaders (cbuffer b0 of PushFpsOverlay.hlsl, PushFpsOverlayFill.hlsl and
-+// PushFpsOverlayCompose.hlsl): ONE count and ONE layout for every pass that loads them (PushOverlayPass, Veyra's SubtitleHold).
-+// The track layout is PushFpsOverlay.hlsl's field order; fill and compose read the first five. No parts (partCount 0): the
++// The root constants of the three overlay shaders (cbuffer b0 of PushOverlay.hlsl, PushOverlayFill.hlsl and
++// PushOverlayCompose.hlsl): ONE count and ONE layout for every pass that loads them (PushOverlayPass, Veyra's SubtitleHold).
++// The track layout is PushOverlay.hlsl's field order; fill and compose read the first five. No parts (partCount 0): the
 +// whole zone is part 0, gated only with signDensity > 0 (partGated), on (partOn).
 +inline constexpr unsigned kConstants = 28;
 +using Constants = std::array<float, kConstants>;   // the 32-bit values as ComputePass::bind takes them
@@ -2415,7 +2418,7 @@ index 00000000..96428284
 +            break;
 +        }
 +    }
-+    // Dense, outlined glyphs can cover every near sample (PushFpsOverlayFill.hlsl, Veyra 8665f77e): search farther only
++    // Dense, outlined glyphs can cover every near sample (PushOverlayFill.hlsl, Veyra 8665f77e): search farther only
 +    // for these interiors, rings reach+1 .. 3 x reach (at most kMaxReach), every direction weighted 1, first ring that hits.
 +    if (!(weight > 0)) {
 +        const int farthest = std::min(r.reach, kMaxReach);
@@ -2455,7 +2458,7 @@ index 00000000..96428284
 +inline Colour composeAt(const Picture& a, const Picture& b, const Picture& fa, const Picture& fb, const Picture& g,
 +                        const Plane& maskA, const Plane& maskB, int x, int y, float t) {
 +    if (!(maskA.at(x, y) > 0 || maskB.at(x, y) > 0)) return g.at(x, y);
-+    // An unchanged stroke in both masks is opaque here (PushFpsOverlayCompose.hlsl, Veyra 8665f77e): moving background
++    // An unchanged stroke in both masks is opaque here (PushOverlayCompose.hlsl, Veyra 8665f77e): moving background
 +    // around a thin outline must not leak into its steady centre.
 +    {
 +        const Colour& ca = a.at(x, y); const Colour& cb = b.at(x, y);
@@ -2493,7 +2496,7 @@ index 00000000..96428284
 +}
 diff --git a/include/veyra/pipeline/PushOverlayPass.h b/include/veyra/pipeline/PushOverlayPass.h
 new file mode 100644
-index 00000000..c1e52fe9
+index 00000000..bfd3ea3d
 --- /dev/null
 +++ b/include/veyra/pipeline/PushOverlayPass.h
 @@ -0,0 +1,114 @@
@@ -2518,15 +2521,15 @@ index 00000000..c1e52fe9
 +// Without the buffer the pass works as it does, uncounted.
 +class OverlayMaskCount {
 +public:
-+    void initialize(ID3D12Device* device, ID3D12Resource* mask, const pushoverlay::Zone& zone, uint32_t blocks, uint32_t blocksY, const char* name);
++    void initialize(ID3D12Device* device, ID3D12Resource* mask, const overlay::Zone& zone, uint32_t blocks, uint32_t blocksY, const char* name);
 +    // Once a real frame, after its mask is written: when due, the caller puts the mask in COPY_SOURCE and calls sample().
 +    bool due() const { return mapped_ && frames_ % every_ == 0; }
-+    void sample(ID3D12GraphicsCommandList* list, ID3D12Resource* mask, const pushoverlay::Rule& rule);   // counts the sample before, copies this one
++    void sample(ID3D12GraphicsCommandList* list, ID3D12Resource* mask, const overlay::Rule& rule);   // counts the sample before, copies this one
 +    void next() { ++frames_; }
 +    // Counts the sample taken last. The card may not have written it yet: then this counts the sample before it once more.
-+    void harvest(const pushoverlay::Rule& rule);
++    void harvest(const overlay::Rule& rule);
 +    unsigned masked() const { return masked_; }
-+    unsigned found(int part) const { return part >= 0 && part < pushoverlay::Rule::kMaxParts ? found_[part] : 0u; }
++    unsigned found(int part) const { return part >= 0 && part < overlay::Rule::kMaxParts ? found_[part] : 0u; }
 +    uint64_t frames() const { return frames_; }
 +    uint64_t samples() const { return samples_; }
 +    uint64_t samplesWithMask() const { return samplesWithMask_; }
@@ -2535,10 +2538,10 @@ index 00000000..c1e52fe9
 +    ComPtr<ID3D12Resource> readback_;
 +    const uint8_t* mapped_ = nullptr;
 +    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint_{};
-+    pushoverlay::Zone zone_;
++    overlay::Zone zone_;
 +    uint32_t blocks_ = 0, blocksY_ = 0;
 +    const char* name_ = "";
-+    unsigned every_ = 4, masked_ = 0, found_[pushoverlay::Rule::kMaxParts] = {};
++    unsigned every_ = 4, masked_ = 0, found_[overlay::Rule::kMaxParts] = {};
 +    bool pending_ = false, foundLogged_ = false;
 +    uint64_t frames_ = 0, samples_ = 0, samplesWithMask_ = 0;
 +};
@@ -2547,11 +2550,11 @@ index 00000000..c1e52fe9
 +public:
 +    static constexpr UINT kMaxGenerated = 32;
 +    // outputMode: how the frames are encoded, as Live HUD Lock (0 sRGB, 1 scRGB, 2 PQ).
-+    // PushFPS Subtitle Hold: `zone` another zone than the crosshair's (pushoverlay::subtitleZoneFor), `shareInput` a
++    // PushFPS Subtitle Hold: `zone` another zone than the crosshair's (overlay::subtitleZoneFor), `shareInput` a
 +    // pass whose input frames this one fills too (its zone must not overlap; that pass's update runs first for
 +    // the same parity), so frame generation is given one copy whatever holds what. `name` is for the log.
 +    bool initialize(ID3D12Device* device, uint32_t width, uint32_t height, DXGI_FORMAT format, unsigned outputMode,
-+                    const pushoverlay::Zone* zone = nullptr, PushOverlayPass* shareInput = nullptr, const char* name = "crosshair-hold");
++                    const overlay::Zone* zone = nullptr, PushOverlayPass* shareInput = nullptr, const char* name = "crosshair-hold");
 +    // real[0..1]: the graph's two real-frame textures by parity; generated: its generated-frame textures.
 +    void createViews(ID3D12Device* device, DescriptorStager& stager, ID3D12Resource* const real[2],
 +                     ID3D12Resource* const* generated, unsigned generatedCount);
@@ -2562,12 +2565,12 @@ index 00000000..c1e52fe9
 +    // generated[slot] was made of input(1 - parity) and input(parity), `t` of the way from the older to the newer.
 +    bool compose(ID3D12GraphicsCommandList* list, StateTracker& tracker, unsigned slot, unsigned parity, float t);
 +    bool composes(unsigned slot) const { return slot < generatedCount_ && writable_[slot]; }
-+    pushoverlay::Zone zone() const { return zone_; }
-+    // PushMPC anime signs: the text gate on the mask (pushoverlay::signGate), for the whole-picture sign zone.
-+    void setSignGate(bool on, bool strict = true) { rule_.signDensity = on ? pushoverlay::signDensityFor(height_) : 0; rule_.signStrict = strict; }
-+    // The zone list (pushoverlay::Rule::Part): `part` (a zone of the picture inside this pass's zone) moves on its own share of
++    overlay::Zone zone() const { return zone_; }
++    // PushMPC anime signs: the text gate on the mask (overlay::signGate), for the whole-picture sign zone.
++    void setSignGate(bool on, bool strict = true) { rule_.signDensity = on ? overlay::signDensityFor(height_) : 0; rule_.signStrict = strict; }
++    // The zone list (overlay::Rule::Part): `part` (a zone of the picture inside this pass's zone) moves on its own share of
 +    // blocks and is gated to text when `gated`; the first part added that holds a block owns it. False when the list is full.
-+    bool addPart(const pushoverlay::Zone& part, bool gated);
++    bool addPart(const overlay::Zone& part, bool gated);
 +    void setPartOn(int i, bool on) { if (i >= 0 && i < rule_.partCount) rule_.parts[i].on = on; }   // an off part masks nothing
 +    // For tests: what the last update left (the zone's size).
 +    ID3D12Resource* maskTexture(unsigned parity) const { return parity < 2 ? mask_[parity].Get() : nullptr; }
@@ -2579,7 +2582,7 @@ index 00000000..c1e52fe9
 +    // 0 = nothing found in that frame. Without the buffer the pass works as it does, uncounted.
 +    unsigned maskedPixels() const { return count_.masked(); }
 +    unsigned foundPixels(int part) const { return count_.found(part); }   // on or off
-+    bool anyPartOn() const { for (int i = 0; i < std::max(rule_.partCount, 1); ++i) if (pushoverlay::partOn(rule_, i)) return true; return false; }
++    bool anyPartOn() const { for (int i = 0; i < std::max(rule_.partCount, 1); ++i) if (overlay::partOn(rule_, i)) return true; return false; }
 +    uint64_t realFrames() const { return count_.frames(); }
 +    uint64_t samples() const { return count_.samples(); }
 +    uint64_t samplesWithMask() const { return count_.samplesWithMask(); }
@@ -2591,8 +2594,8 @@ index 00000000..c1e52fe9
 +    uint32_t width_ = 0, height_ = 0;
 +    unsigned outputMode_ = 0, generatedCount_ = 0;
 +    DXGI_FORMAT format_ = DXGI_FORMAT_UNKNOWN;
-+    pushoverlay::Zone zone_;
-+    pushoverlay::Rule rule_;
++    overlay::Zone zone_;
++    overlay::Rule rule_;
 +    uint32_t blocks_ = 0, blocksY_ = 0;
 +    bool sharesInput_ = false;
 +    const char* name_ = "crosshair-hold";
@@ -6128,384 +6131,6 @@ index 00000000..16473ebb
 +    const float2 f = q - float2(a);
 +    const float3 c = lerp(lerp(texel(a), texel(uint2(b.x, a.y)), f.x), lerp(texel(uint2(a.x, b.y)), texel(b), f.x), f.y);
 +    output[id.xy] = float4(decodeColor(c), 1.0);
-+}
-diff --git a/shaders/PushFpsOverlay.hlsl b/shaders/PushFpsOverlay.hlsl
-new file mode 100644
-index 00000000..f7e9f885
---- /dev/null
-+++ b/shaders/PushFpsOverlay.hlsl
-@@ -0,0 +1,260 @@
-+// SPDX-License-Identifier: GPL-3.0-or-later
-+// Copyright (C) 2026 DosukaSOL and the PushFPS contributors. Part of PushFPS, a modified version of Veyra.
-+// PushFPS Crosshair Hold, the steps of one real frame (pipeline/PushOverlay.h is the same rule without
-+// graphics, statement for statement: change both together). One shader, the step chosen by `stage`; the
-+// textures in t0..t2 and u0..u1 are what that step needs:
-+//   0 blocks   t0 this real frame, t1 the one before          u0 per block of 16 x 16: 1 when its picture moves
-+//   1 decide   t0 the blocks                                  u0 one texel a part (Rule::Part): 1 when that part moves
-+//   2 count    t0 this real frame, t1 that texel, t2 blocks   u0 the counts, four kinds a pixel (read and written)
-+//   3 judge    t0 the counts, t1 the memory before            u0 1 where a bar is accepted, u1 the memory after
-+//   4 mask     t0 the accepted bars, t1 the sign blocks       u0 the mask: the bars, a few pixels round them, and the inside of a small closed shape
-+// PushMPC anime signs (signDensity > 0 only), per block, between steps 3 and 4:
-+//   5 sign sums  t0 the accepted bars, t1 this real frame, t2 the one before   u0 / u1 the block's sums (PushOverlay.h signStats)
-+//   6 sign block t0 / t1 those sums                                           u0 1 for a sign block (PushOverlay.h signBlocks)
-+// Everything but the two frames is the size of the zone and addressed in the zone's own pixels. (The fill is
-+// PushFpsOverlayFill.hlsl: it writes a frame, and a texture of a frame's format is only ever written here, never read
-+// back through the same view.)
-+Texture2D<float4> texA : register(t0);
-+Texture2D<float4> texB : register(t1);
-+Texture2D<float4> texC : register(t2);
-+RWTexture2D<float4> outA : register(u0);
-+RWTexture2D<float4> outB : register(u1);
-+cbuffer Constants : register(b0) {
-+    uint zoneX, zoneY, zoneSize, stage;
-+    uint outputMode, reset, flank, stand;      // outputMode: 0 sRGB, 1 scRGB (linear), 2 PQ
-+    uint longest, shortest, fresh, memory;
-+    uint grow, reach, blocks, hole;
-+    // PushFPS Subtitle Hold: a zone may be a rectangle. zoneSize and blocks are its width, these its height
-+    // (for the crosshair's square, zoneHeight = zoneSize and blocksY = blocks).
-+    uint zoneHeight, blocksY, signDensity, signStrict;   // PushMPC anime signs: the text gate (signDensity 0 off; signStrict 0 the first gate)
-+    // The zone list (PushOverlay.h Rule::Part): part i's blocks [lo, hi) as x | y << 16; partCount 0 = the whole zone is part 0;
-+    // gatedBits / onBits: bit i = part i is gated to text / masks at all (PushOverlay.h partOn)
-+    uint part0Lo, part0Hi, part1Lo, part1Hi;
-+    uint partCount, gatedBits, onBits, pad1;
-+};
-+static const float kContrast = 0.10;
-+static const float kMoveRatio = 2.0;
-+static const float kMoveFloor = 0.004 * 0.004;
-+static const int kMoveShareDivisor = 10;
-+static const int kBlock = 16;
-+static const int kNearBlocks = 1;      // a frame counts for a pixel when a block this near to its own moves
-+static const int kMaxFlank = 8, kMaxGrow = 4, kMaxLongest = 160, kMaxHole = 12;
-+
-+float perceptual1(float v) { return outputMode == 1 ? sqrt(max(v, 0) / 2.5) : v; }
-+float lumaOf(float3 c) { return 0.2126 * perceptual1(c.r) + 0.7152 * perceptual1(c.g) + 0.0722 * perceptual1(c.b); }
-+bool inZone(int2 p) { return p.x >= 0 && p.y >= 0 && p.x < int(zoneSize) && p.y < int(zoneHeight); }
-+float lumaA(int2 p) { return lumaOf(texA[p + int2(zoneX, zoneY)].rgb); }   // the frame in t0, at a pixel of the zone
-+float lumaB(int2 p) { return lumaOf(texB[p + int2(zoneX, zoneY)].rgb); }   // the frame in t1
-+float lumaC(int2 p) { return lumaOf(texC[p + int2(zoneX, zoneY)].rgb); }   // the frame in t2
-+// PushMPC anime signs: the gate's numbers (PushOverlay.h kSign*)
-+static const float kSignSurroundMoves = 2.5 / 255.0;
-+static const float kSignSurroundRatio = 3.0;
-+static const float kSignBarStill = 1.0 / 255.0;
-+static const float kSignStrokeRun = 1.1;
-+static const int kSignMinBlocks = 2;
-+bool signAt(int2 c) { return texB[c].x > 0.5; }   // step 4: the sign blocks are in t1
-+bool inPart(int2 b, uint lo, uint hi) { return b.x >= int(lo & 0xFFFFu) && b.y >= int(lo >> 16) && b.x < int(hi & 0xFFFFu) && b.y < int(hi >> 16); }
-+uint partOf(int2 b) {                    // PushOverlay.h partOf
-+    if (partCount > 0u && inPart(b, part0Lo, part0Hi)) return 0u;
-+    if (partCount > 1u && inPart(b, part1Lo, part1Hi)) return 1u;
-+    return 0u;
-+}
-+
-+bool barAt(int2 p, int kind) {
-+    const float sign = kind < 2 ? 1.0 : -1.0;
-+    const int2 d = (kind & 1) != 0 ? int2(0, 1) : int2(1, 0);
-+    const float here = sign * lumaA(p);
-+    float a = 1e30, b = 1e30;
-+    [loop] for (int i = 1; i <= int(flank) && i <= kMaxFlank; ++i) {
-+        const int2 q = p - i * d, r = p + i * d;
-+        if (inZone(q)) a = min(a, sign * lumaA(q));
-+        if (inZone(r)) b = min(b, sign * lumaA(r));
-+    }
-+    return here - a >= kContrast && here - b >= kContrast;
-+}
-+float nextCount(float count, bool bar, bool moving) {
-+    if (bar) {
-+        const float c = count >= 1.0 ? count : 1.0;
-+        return moving ? min(c + 1.0, 255.0) : c;
-+    }
-+    const float c = count <= -1.0 ? count : -1.0;
-+    return moving ? max(c - 1.0, -float(stand) - 1.0) : c;
-+}
-+bool isBar(float count) { return count >= 1.0; }
-+bool hasStood(float count) { return count >= float(stand) + 1.0; }
-+bool longNoBar(float count) { return count <= -float(stand) - 1.0; }
-+float pick(float4 v, int kind) { return kind == 0 ? v.x : kind == 1 ? v.y : kind == 2 ? v.z : v.w; }
-+
-+// x: accepted, y: found
-+float2 judge(int2 p, int kind) {
-+    const float own = pick(texA[p], kind);
-+    if (!isBar(own)) return float2(0, 0);
-+    const int2 d = (kind & 1) != 0 ? int2(1, 0) : int2(0, 1);
-+    bool stood = hasStood(own);
-+    int length = 1;
-+    int known = (reset == 0 && pick(texB[p], kind) > 0) ? 1 : 0;
-+    float beyond0 = 0, beyond1 = 0;
-+    [loop] for (int side = 0; side < 2; ++side) {
-+        const int way = side != 0 ? 1 : -1;
-+        int2 q = p;
-+        bool ended = false;
-+        [loop] for (int i = 0; i <= kMaxLongest; ++i) {
-+            q += way * d;
-+            if (!inZone(q)) return float2(0, 0);                 // the bar reaches the zone's edge
-+            const float c = pick(texA[q], kind);
-+            if (!isBar(c)) { if (side == 0) beyond0 = c; else beyond1 = c; ended = true; break; }
-+            if (++length > int(longest)) return float2(0, 0);
-+            stood = stood && hasStood(c);
-+            known += (reset == 0 && pick(texB[q], kind) > 0) ? 1 : 0;
-+        }
-+        if (!ended) return float2(0, 0);
-+    }
-+    if (length < int(shortest)) return float2(0, 0);
-+    if (stood && longNoBar(beyond0) && longNoBar(beyond1)) return float2(1, 1);
-+    return float2((known >= int(shortest) && length - known <= int(fresh)) ? 1 : 0, 0);
-+}
-+
-+[numthreads(8, 8, 1)]
-+void main(uint3 id : SV_DispatchThreadID) {
-+    const int2 p = int2(id.xy);
-+    if (stage == 0) {                       // does this block's picture move
-+        if (id.x >= blocks || id.y >= blocksY) return;
-+        float change = 0, detail = 0;
-+        if (reset == 0) {
-+            [loop] for (int y = 0; y < kBlock; ++y)
-+                [loop] for (int x = 0; x < kBlock; ++x) {
-+                    const int2 q = p * kBlock + int2(x, y);
-+                    const float now = lumaA(q), before = lumaB(q);
-+                    const float dd = before - now;
-+                    change += dd * dd;
-+                    float g = 0;
-+                    if (q.x > 0) { const float u = before - lumaB(q - int2(1, 0)), v = now - lumaA(q - int2(1, 0)); g += u * u + v * v; }
-+                    if (q.y > 0) { const float u = before - lumaB(q - int2(0, 1)), v = now - lumaA(q - int2(0, 1)); g += u * u + v * v; }
-+                    detail += g * 0.5;
-+                }
-+            const float n = float(kBlock * kBlock);
-+            change /= n; detail /= n;
-+        }
-+        outA[p] = float4((reset == 0 && change > kMoveFloor && change >= kMoveRatio * (detail + 1e-7)) ? 1 : 0, 0, 0, 0);
-+        return;
-+    }
-+    if (stage == 1) {                       // does each part of the zone move: a tenth of its blocks (PushOverlay.h partsMove)
-+        if (id.x >= max(partCount, 1u) || id.y != 0) return;
-+        int moving = 0, total = 0;
-+        [loop] for (uint y = 0; y < blocksY; ++y)
-+            [loop] for (uint x = 0; x < blocks; ++x)
-+                if (partOf(int2(x, y)) == id.x) { ++total; moving += texA[int2(x, y)].x > 0.5 ? 1 : 0; }
-+        outA[int2(id.x, 0)] = float4((reset == 0 && total > 0 && moving * kMoveShareDivisor >= total) ? 1 : 0, 0, 0, 0);
-+        return;
-+    }
-+    if (stage == 5) {                       // PushMPC anime signs: one block's sums (PushOverlay.h signStats, same order)
-+        if (id.x >= blocks || id.y >= blocksY) return;
-+        float across = 0, along = 0, rowEdges = 0, columnEdges = 0, bars = 0, barChange = 0, rest = 0, restChange = 0;
-+        [loop] for (int y = 0; y < kBlock; ++y)
-+            [loop] for (int x = 0; x < kBlock; ++x) {
-+                const int2 q = p * kBlock + int2(x, y);
-+                const uint k = uint(texA[q].x + 0.5);
-+                const bool bar = k != 0u;
-+                across += (k & 10u) != 0u ? 1.0 : 0.0;
-+                along += (k & 5u) != 0u ? 1.0 : 0.0;
-+                if (q.x > 0 && bar != (uint(texA[q - int2(1, 0)].x + 0.5) != 0u)) rowEdges += 1.0;
-+                if (q.y > 0 && bar != (uint(texA[q - int2(0, 1)].x + 0.5) != 0u)) columnEdges += 1.0;
-+                const float change = reset == 0 ? abs(lumaB(q) - lumaC(q)) : 0.0;
-+                if (bar) { bars += 1.0; barChange += change; } else { rest += 1.0; restChange += change; }
-+            }
-+        outA[p] = float4(across, along, rowEdges, columnEdges);
-+        outB[p] = float4(bars, barChange, rest, restChange);
-+        return;
-+    }
-+    if (stage == 6) {                       // PushMPC anime signs: is this a sign block (PushOverlay.h signBlocks)
-+        if (id.x >= blocks || id.y >= blocksY) return;
-+        float across = 0, along = 0, edges = 0, bars = 0, barChange = 0, rest = 0, restChange = 0;
-+        [loop] for (int j = max(p.y - 2, 0); j <= min(p.y + 2, int(blocksY) - 1); ++j)
-+            [loop] for (int i = max(p.x - 2, 0); i <= min(p.x + 2, int(blocks) - 1); ++i) {
-+                const float4 a = texA[int2(i, j)], b = texB[int2(i, j)];
-+                rest += b.z; restChange += b.w;
-+                if (i < p.x - 1 || i > p.x + 1 || j < p.y - 1 || j > p.y + 1) continue;
-+                across += a.x; along += a.y; edges += a.z + a.w;
-+                bars += b.x; barChange += b.y;
-+            }
-+        const bool dense = across >= float(signDensity) && along >= float(signDensity);
-+        bool sign = signStrict == 0u && dense;   // the first gate: dense blocks only
-+        if (signStrict != 0u && dense && bars > 0.0 && rest > 0.0) {
-+            const float surround = restChange / rest, own = max(barChange / bars, kSignBarStill);
-+            const bool strokes = 2.0 * bars >= kSignStrokeRun * edges;
-+            const bool still = surround >= kSignSurroundMoves && surround >= kSignSurroundRatio * own;
-+            sign = strokes && still;
-+        }
-+        outA[p] = float4(sign ? 1 : 0, 0, 0, 0);
-+        return;
-+    }
-+    if (id.x >= zoneSize || id.y >= zoneHeight) return;
-+    if (stage == 2) {                       // the counts: a frame counts when the zone moves, and the picture near this pixel with it
-+        bool moving = false;
-+        const int2 b = min(p / kBlock, int2(int(blocks) - 1, int(blocksY) - 1));
-+        if (reset == 0 && texB[int2(partOf(b), 0)].x > 0.5) {
-+            [loop] for (int j = max(b.y - kNearBlocks, 0); j <= min(b.y + kNearBlocks, int(blocksY) - 1); ++j)
-+                [loop] for (int i = max(b.x - kNearBlocks, 0); i <= min(b.x + kNearBlocks, int(blocks) - 1); ++i)
-+                    if (texC[int2(i, j)].x > 0.5) moving = true;
-+        }
-+        const float4 c = reset != 0 ? float4(0, 0, 0, 0) : outA[p];
-+        outA[p] = float4(nextCount(c.x, barAt(p, 0), moving), nextCount(c.y, barAt(p, 1), moving),
-+                         nextCount(c.z, barAt(p, 2), moving), nextCount(c.w, barAt(p, 3), moving));
-+        return;
-+    }
-+    if (stage == 3) {                       // which bars are found or followed, and what is remembered
-+        const float4 before = reset != 0 ? float4(0, 0, 0, 0) : texB[p];
-+        float4 after;
-+        bool accepted = false;
-+        float kinds = 0;
-+        [unroll] for (int kind = 0; kind < 4; ++kind) {
-+            const float2 j = judge(p, kind);
-+            accepted = accepted || j.x > 0.5;
-+            if (j.x > 0.5) kinds += float(1u << uint(kind));
-+            const float m = j.y > 0.5 ? float(memory) : max(pick(before, kind) - 1.0, 0.0);
-+            if (kind == 0) after.x = m; else if (kind == 1) after.y = m; else if (kind == 2) after.z = m; else after.w = m;
-+        }
-+        outA[p] = float4(kinds, 0, 0, 0);   // the kinds as bits (1 << kind): 0 = not accepted (the text gate counts them)
-+        outB[p] = after;
-+        return;
-+    }
-+    {                                       // stage 4, the mask: the accepted bars and a few pixels round them
-+        bool any = false;
-+        const int g = min(int(grow), kMaxGrow);
-+        [loop] for (int j = -g; j <= g; ++j)
-+            [loop] for (int i = -g; i <= g; ++i) {
-+                const int2 q = p + int2(i, j);
-+                if (i * i + j * j <= g * g + 1 && inZone(q) && texA[q].x > 0.5) any = true;
-+            }
-+        if (!any) {                         // inside a small closed shape: an accepted bar near on all four sides
-+            static const int2 dirs[4] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1)};
-+            const int h = min(int(hole), kMaxHole);
-+            bool all = true;
-+            [loop] for (int n = 0; n < 4; ++n) {
-+                bool hit = false;
-+                [loop] for (int k = 1; k <= h; ++k) {
-+                    const int2 q = p + dirs[n] * k;
-+                    if (inZone(q) && texA[q].x > 0.5) { hit = true; break; }
-+                }
-+                if (!hit) { all = false; break; }
-+            }
-+            any = all;
-+        }
-+        const int2 b = min(p / kBlock, int2(int(blocks) - 1, int(blocksY) - 1));
-+        if (any && signDensity > 0 && ((gatedBits >> partOf(b)) & 1u) != 0u) {   // the text gate (PushOverlay.h signGate) in a gated part
-+            bool keep = false;
-+            [loop] for (int j = max(b.y - 1, 0); j <= min(b.y + 1, int(blocksY) - 1) && !keep; ++j)
-+                [loop] for (int i = max(b.x - 1, 0); i <= min(b.x + 1, int(blocks) - 1) && !keep; ++i) {
-+                    if (!signAt(int2(i, j))) continue;
-+                    int around = 0;
-+                    [loop] for (int v = max(j - 1, 0); v <= min(j + 1, int(blocksY) - 1); ++v)
-+                        [loop] for (int u = max(i - 1, 0); u <= min(i + 1, int(blocks) - 1); ++u) around += signAt(int2(u, v)) ? 1 : 0;
-+                    keep = around >= (signStrict != 0u ? kSignMinBlocks : 1);
-+                }
-+            any = keep;
-+        }
-+        // 1 held; 0.25 found by an off part (PushOverlay.h kFoundOff: masks nothing, counted by the Auto gate); 0 nothing
-+        outA[p] = float4(!any ? 0.0 : ((onBits >> partOf(b)) & 1u) != 0u ? 1.0 : 0.25, 0, 0, 0);
-+        return;
-+    }
-+}
-diff --git a/shaders/PushFpsOverlayCompose.hlsl b/shaders/PushFpsOverlayCompose.hlsl
-new file mode 100644
-index 00000000..23ae1222
---- /dev/null
-+++ b/shaders/PushFpsOverlayCompose.hlsl
-@@ -0,0 +1,51 @@
-+// SPDX-License-Identifier: GPL-3.0-or-later
-+// Copyright (C) 2026 DosukaSOL and the PushFPS contributors. Part of PushFPS, a modified version of Veyra.
-+// PushFPS Crosshair Hold, the step of one generated frame (pipeline/PushOverlay.h, composeAt: the same
-+// statements). Where either of the two real frames was filled in before frame generation saw it, the
-+// generated frame becomes
-+//     lerp(A, B, t) + m * (G - lerp(fA, fB, t))
-+// A, B the real frames, fA, fB what frame generation was given, G what it made, m how much of the background
-+// shows through the overlay there (from the two frames themselves, over 5 x 5 masked pixels). Only those
-+// pixels are written; the rest of the generated frame is never read or touched.
-+Texture2D<float4> genTex : register(t0);     // the zone of the generated frame, as it was made (the zone's size)
-+Texture2D<float4> realA : register(t1);      // the older real frame
-+Texture2D<float4> realB : register(t2);      // the newer
-+Texture2D<float4> fillA : register(t3);      // what frame generation was given of the older
-+Texture2D<float4> fillB : register(t4);      // and of the newer
-+Texture2D<float4> maskA : register(t5);      // the mask the older was filled with (the zone's size)
-+Texture2D<float4> maskB : register(t6);      // and the newer's
-+RWTexture2D<float4> outTex : register(u0);   // the generated frame
-+cbuffer Constants : register(b0) {
-+    uint zoneX, zoneY, zoneSize, zoneHeight;   // PushFPS Subtitle Hold: a zone may be a rectangle (zoneSize = its width)
-+    float t, pad1, pad2, pad3;
-+};
-+static const float kWeightFloor = 1e-4;
-+bool masked(int2 p) { return p.x >= 0 && p.y >= 0 && p.x < int(zoneSize) && p.y < int(zoneHeight) && (maskA[p].x > 0.5 || maskB[p].x > 0.5); }
-+
-+[numthreads(8, 8, 1)]
-+void main(uint3 id : SV_DispatchThreadID) {
-+    if (id.x >= zoneSize || id.y >= zoneHeight) return;
-+    const int2 p = int2(id.xy);
-+    if (!masked(p)) return;
-+    const int2 zone = int2(zoneX, zoneY);
-+    const float3 a = realA[p + zone].rgb, b = realB[p + zone].rgb;
-+    // An unchanged stroke in both masks is opaque here. Moving background
-+    // around a thin outline must not leak into its steady center.
-+    if (maskA[p].x > 0.5 && maskB[p].x > 0.5 && all(abs(a - b) < 0.5 / 1023.0)) {
-+        outTex[p + zone] = float4(lerp(a, b, t), genTex[p].a);
-+        return;
-+    }
-+    float num = 0, den = 0;
-+    [loop] for (int j = -2; j <= 2; ++j)
-+        [loop] for (int i = -2; i <= 2; ++i) {
-+            const int2 q = p + int2(i, j);
-+            if (!masked(q)) continue;
-+            const float3 d = realA[q + zone].rgb - realB[q + zone].rgb;
-+            const float3 e = fillA[q + zone].rgb - fillB[q + zone].rgb;
-+            num += dot(d, e); den += dot(e, e);
-+        }
-+    const float m = clamp(num / (den + kWeightFloor), 0.0, 1.0);
-+    const float4 g = genTex[p];
-+    const float3 fa = fillA[p + zone].rgb, fb = fillB[p + zone].rgb;
-+    outTex[p + zone] = float4(a + (b - a) * t + m * (g.rgb - (fa + (fb - fa) * t)), g.a);
-+}
-diff --git a/shaders/PushFpsOverlayFill.hlsl b/shaders/PushFpsOverlayFill.hlsl
-new file mode 100644
-index 00000000..5d7ec6b4
---- /dev/null
-+++ b/shaders/PushFpsOverlayFill.hlsl
-@@ -0,0 +1,49 @@
-+// SPDX-License-Identifier: GPL-3.0-or-later
-+// Copyright (C) 2026 DosukaSOL and the PushFPS contributors. Part of PushFPS, a modified version of Veyra.
-+// PushFPS Crosshair Hold, the fill (pipeline/PushOverlay.h, fillAt: the same statements). The frame that frame
-+// generation gets is a copy of the real frame; here its masked pixels are filled in from the nearest pixels
-+// outside the mask in eight directions, each weighted by one over its distance. A masked pixel with nothing
-+// unmasked within reach, and every pixel outside the mask, stays the copy.
-+Texture2D<float4> frameTex : register(t0);   // the real frame
-+Texture2D<float4> maskTex : register(t1);    // the mask (the zone's size)
-+RWTexture2D<float4> outTex : register(u0);   // the frame frame generation gets: only masked pixels are written
-+cbuffer Constants : register(b0) {
-+    uint zoneX, zoneY, zoneSize, reach;
-+    uint zoneHeight, pad0, pad1, pad2;     // PushFPS Subtitle Hold: a zone may be a rectangle (zoneSize = its width)
-+};
-+static const int kMaxReach = 32;
-+bool inZone(int2 p) { return p.x >= 0 && p.y >= 0 && p.x < int(zoneSize) && p.y < int(zoneHeight); }
-+
-+[numthreads(8, 8, 1)]
-+void main(uint3 id : SV_DispatchThreadID) {
-+    if (id.x >= zoneSize || id.y >= zoneHeight) return;
-+    const int2 p = int2(id.xy);
-+    if (!(maskTex[p].x > 0.5)) return;
-+    const int2 zone = int2(zoneX, zoneY);
-+    static const int2 dirs[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(1, -1), int2(-1, 1), int2(-1, -1)};
-+    float weight = 0;
-+    float3 sum = float3(0, 0, 0);
-+    const int farthest = min(int(reach), kMaxReach);
-+    [loop] for (int n = 0; n < 8; ++n) {
-+        const float unit = (dirs[n].x != 0 && dirs[n].y != 0) ? 1.41421356 : 1.0;
-+        [loop] for (int k = 1; k <= farthest; ++k) {
-+            const int2 q = p + dirs[n] * k;
-+            if (!inZone(q)) break;
-+            if (maskTex[q].x > 0.5) continue;
-+            const float w = 1.0 / (float(k) * unit);
-+            sum += frameTex[q + zone].rgb * w; weight += w;
-+            break;
-+        }
-+    }
-+    // Dense, outlined glyphs can cover every near sample. Search farther only for these interiors.
-+    if (!(weight > 0)) {
-+        [loop] for (int k=farthest+1;k<=min(kMaxReach,3*farthest) && !(weight>0);++k) {
-+            [unroll] for(int n=0;n<8;++n) {
-+                int2 q=p+dirs[n]*k;
-+                if(inZone(q)&&maskTex[q].x<=0.5){sum+=frameTex[q+zone].rgb;weight+=1;}
-+            }
-+        }
-+        if (!(weight>0)) return;
-+    }
-+    outTex[p + zone] = float4(sum / weight, frameTex[p + zone].a);
 +}
 diff --git a/shaders/PushGuard.hlsl b/shaders/PushGuard.hlsl
 new file mode 100644
@@ -12990,7 +12615,7 @@ index 00000000..08057f16
 +}   // namespace veyra::pipeline
 diff --git a/src/pipeline/PushMpcGraphPasses.cpp b/src/pipeline/PushMpcGraphPasses.cpp
 new file mode 100644
-index 00000000..ebeb060e
+index 00000000..ce6789e1
 --- /dev/null
 +++ b/src/pipeline/PushMpcGraphPasses.cpp
 @@ -0,0 +1,409 @@
@@ -13079,24 +12704,24 @@ index 00000000..ebeb060e
 +    // PushFPS Subtitle Hold: its own pass in the subtitle band. With Crosshair Hold running it fills the same
 +    // copy of the frame (the two zones do not overlap), so frame generation is still given one frame.
 +    if(!desc_.pushSubtitleHold||!fgEnabled_||presentSinkFg()){
-+        if(pipeline::pushoverlay::subtitlesWanted())veyra::log::info("subtitle-hold",std::format("asked for, not in this graph: described={} frameGeneration={} method={} presentsItself={}",
++        if(pipeline::overlay::subtitlesWanted())veyra::log::info("subtitle-hold",std::format("asked for, not in this graph: described={} frameGeneration={} method={} presentsItself={}",
 +            desc_.pushSubtitleHold,fgEnabled_,int(desc_.frameGenerationBackend),presentSinkFg()));
 +        return true;
 +    }
 +    // One pass, one zone list: the subtitle band (its own movement, no text gate), and with PushMPC anime signs
-+    // (pushoverlay::signsWanted, animation) the whole picture after it with the text gate. Signs add to the band, never replace it.
-+    const bool signs=pushoverlay::signsWanted();
-+    const auto subtitleBand=pushoverlay::subtitleZoneFor(workW_,workH_);
-+    const auto band=signs?pushoverlay::signZoneFor(workW_,workH_,subtitleBand):subtitleBand;   // one grid: the band's
-+    const auto centre=pushoverlay::zoneFor(workW_,workH_);
++    // (overlay::signsWanted, animation) the whole picture after it with the text gate. Signs add to the band, never replace it.
++    const bool signs=overlay::signsWanted();
++    const auto subtitleBand=overlay::subtitleZoneFor(workW_,workH_);
++    const auto band=signs?overlay::signZoneFor(workW_,workH_,subtitleBand):subtitleBand;   // one grid: the band's
++    const auto centre=overlay::zoneFor(workW_,workH_);
 +    const bool overlaps=overlay_&&band.x<centre.x+centre.w&&centre.x<band.x+band.w&&band.y<centre.y+centre.h&&centre.y<band.y+band.h;
 +    auto pass=std::make_unique<PushOverlayPass>();
 +    if(overlaps||!pass->initialize(context_.device(),workW_,workH_,outputFormat(),hdr10Output()?2u:desc_.hdrOutput?1u:0u,&band,overlay_.get(),signs?"sign-hold":"subtitle-hold")){
 +        veyra::log::error("subtitle-hold",std::format("unavailable at {}x{}{}; frame generation runs without it",workW_,workH_,overlaps?" (the band meets the crosshair's zone)":""));
 +        return true;
 +    }
-+    pass->addPart(subtitleBand,false);   // pushoverlay::Rule::kBand, then kSigns
-+    if(signs){pass->addPart(band,true);pass->setSignGate(true,pushoverlay::signsStrict());}
++    pass->addPart(subtitleBand,false);   // overlay::Rule::kBand, then kSigns
++    if(signs){pass->addPart(band,true);pass->setSignGate(true,overlay::signsStrict());}
 +    veyra::log::info(signs?"sign-hold":"subtitle-hold",std::format("zone list: {}",pass->describe()));
 +    subtitles_=std::move(pass);
 +    return true;
@@ -13105,7 +12730,7 @@ index 00000000..ebeb060e
 +    if(!desc_.crosshairHold||!fgEnabled_||presentSinkFg()){
 +        // Asked for and not part of this graph: the log says which of the conditions it was (a field log has to
 +        // answer "the switch is on and nothing changed" without a second session).
-+        if(pipeline::pushoverlay::wanted())veyra::log::info("crosshair-hold",std::format("asked for, not in this graph: described={} frameGeneration={} method={} presentsItself={} multiplier={}",
++        if(pipeline::overlay::wanted())veyra::log::info("crosshair-hold",std::format("asked for, not in this graph: described={} frameGeneration={} method={} presentsItself={} multiplier={}",
 +            desc_.crosshairHold,fgEnabled_,int(desc_.frameGenerationBackend),presentSinkFg(),desc_.fgMultiplier));
 +        return true;
 +    }
@@ -13941,7 +13566,7 @@ index 00000000..a54a37cd
 +}
 diff --git a/src/pipeline/PushOverlayPass.cpp b/src/pipeline/PushOverlayPass.cpp
 new file mode 100644
-index 00000000..17e06b01
+index 00000000..e05258e5
 --- /dev/null
 +++ b/src/pipeline/PushOverlayPass.cpp
 @@ -0,0 +1,292 @@
@@ -13957,7 +13582,7 @@ index 00000000..17e06b01
 +constexpr DXGI_FORMAT kCountFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;   // four counts, or four memories, a pixel
 +constexpr DXGI_FORMAT kFlagFormat = DXGI_FORMAT_R16_FLOAT;             // 0 or 1
 +constexpr DXGI_FORMAT kSumFormat = DXGI_FORMAT_R32G32B32A32_FLOAT;     // PushMPC anime signs: four sums a block
-+// The track shader (PushFpsOverlay.hlsl) has five steps a real frame; each has its own set of views per parity:
++// The track shader (PushOverlay.hlsl) has five steps a real frame; each has its own set of views per parity:
 +// { t0, t1, t2, u0, u1 }. A view a step does not read is given a texture that is in the right state anyway
 +// (the mask of the frame before as a texture to read; the accepted bars or this frame's memory to write).
 +// The count step reads three: the frame, whether the zone moves, and which blocks do. Steps 5 and 6 (PushMPC anime
@@ -13985,23 +13610,23 @@ index 00000000..17e06b01
 +    for (unsigned i = 0; i < generatedCount_; ++i) writable += writable_[i] ? 1u : 0u;
 +    std::string parts;
 +    for (int i = 0; i < rule_.partCount; ++i)
-+        parts += std::format(" part{}={},{}-{},{}{}", i, rule_.parts[i].bx0, rule_.parts[i].by0, rule_.parts[i].bx1, rule_.parts[i].by1, pushoverlay::partGated(rule_, i) ? " gated" : "");
++        parts += std::format(" part{}={},{}-{},{}{}", i, rule_.parts[i].bx0, rule_.parts[i].by0, rule_.parts[i].bx1, rule_.parts[i].by1, overlay::partGated(rule_, i) ? " gated" : "");
 +    return std::format("{} {}x{} zone={}x{}+{}+{} shared={} mode={} generated={} writable={}{}", name_, width_, height_, zone_.w, zone_.h, zone_.x, zone_.y,
 +                       sharesInput_ ? 1 : 0, outputMode_, generatedCount_, writable, parts);
 +}
 +
 +bool PushOverlayPass::initialize(ID3D12Device* device, uint32_t width, uint32_t height, DXGI_FORMAT format, unsigned outputMode,
-+                                 const pushoverlay::Zone* zone, PushOverlayPass* shareInput, const char* name) {
++                                 const overlay::Zone* zone, PushOverlayPass* shareInput, const char* name) {
 +    if (!device || !width || !height || format == DXGI_FORMAT_UNKNOWN) return false;
 +    width_ = width; height_ = height; format_ = format; outputMode_ = outputMode;
 +    name_ = name ? name : "crosshair-hold";
-+    zone_ = zone ? *zone : pushoverlay::zoneFor(width, height);
++    zone_ = zone ? *zone : overlay::zoneFor(width, height);
 +    if (!zone_.w || !zone_.h || zone_.x + zone_.w > width || zone_.y + zone_.h > height ||
-+        zone_.w % uint32_t(pushoverlay::kBlock) || zone_.h % uint32_t(pushoverlay::kBlock)) {
++        zone_.w % uint32_t(overlay::kBlock) || zone_.h % uint32_t(overlay::kBlock)) {
 +        veyra::log::warn(name_, std::format("the picture {}x{} has no zone", width, height)); return false;
 +    }
-+    rule_ = pushoverlay::ruleFor(height);
-+    blocks_ = zone_.w / uint32_t(pushoverlay::kBlock); blocksY_ = zone_.h / uint32_t(pushoverlay::kBlock);
++    rule_ = overlay::ruleFor(height);
++    blocks_ = zone_.w / uint32_t(overlay::kBlock); blocksY_ = zone_.h / uint32_t(overlay::kBlock);
 +    sharesInput_ = shareInput != nullptr;
 +    if (shareInput) {
 +        if (shareInput->width_ != width || shareInput->height_ != height || shareInput->format_ != format) return false;
@@ -14014,22 +13639,22 @@ index 00000000..17e06b01
 +    accept_ = makeTexture(device, zone_.w, zone_.h, kFlagFormat, true);
 +    for (auto& texture : mask_) texture = makeTexture(device, zone_.w, zone_.h, kFlagFormat, true);
 +    blockMoves_ = makeTexture(device, blocks_, blocksY_, kFlagFormat, true);
-+    moving_ = makeTexture(device, pushoverlay::Rule::kMaxParts, 1, kFlagFormat, true);
++    moving_ = makeTexture(device, overlay::Rule::kMaxParts, 1, kFlagFormat, true);
 +    zoneCopy_ = makeTexture(device, zone_.w, zone_.h, format_, false);
 +    for (auto& texture : signSums_) texture = makeTexture(device, blocks_, blocksY_, kSumFormat, true);
 +    signBlocks_ = makeTexture(device, blocks_, blocksY_, kFlagFormat, true);
 +    if (!input_[0] || !input_[1] || !state_ || !memory_[0] || !memory_[1] || !accept_ || !mask_[0] || !mask_[1] || !blockMoves_ || !moving_ || !zoneCopy_ ||
 +        !signSums_[0] || !signSums_[1] || !signBlocks_) return false;
 +    std::vector<uint8_t> cs;
-+    if (!track_.loadShader("PushFpsOverlay.dxil", cs) || !track_.create(device, cs, 2 * kStages * kTrackStride, 3, 2, pushoverlay::kConstants)) return false;
-+    if (!fill_.loadShader("PushFpsOverlayFill.dxil", cs) || !fill_.create(device, cs, 2 * kFillStride, 2, 1, pushoverlay::kConstants)) return false;
-+    if (!compose_.loadShader("PushFpsOverlayCompose.dxil", cs) || !compose_.create(device, cs, kMaxGenerated * 2 * kComposeStride, 7, 1, pushoverlay::kConstants)) return false;
++    if (!track_.loadShader("PushOverlay.dxil", cs) || !track_.create(device, cs, 2 * kStages * kTrackStride, 3, 2, overlay::kConstants)) return false;
++    if (!fill_.loadShader("PushOverlayFill.dxil", cs) || !fill_.create(device, cs, 2 * kFillStride, 2, 1, overlay::kConstants)) return false;
++    if (!compose_.loadShader("PushOverlayCompose.dxil", cs) || !compose_.create(device, cs, kMaxGenerated * 2 * kComposeStride, 7, 1, overlay::kConstants)) return false;
 +    count_.initialize(device, mask_[0].Get(), zone_, blocks_, blocksY_, name_);
 +    veyra::log::info(name_, std::format("created {}", describe()));
 +    return true;
 +}
 +
-+void OverlayMaskCount::initialize(ID3D12Device* device, ID3D12Resource* mask, const pushoverlay::Zone& zone, uint32_t blocks, uint32_t blocksY, const char* name) {
++void OverlayMaskCount::initialize(ID3D12Device* device, ID3D12Resource* mask, const overlay::Zone& zone, uint32_t blocks, uint32_t blocksY, const char* name) {
 +    zone_ = zone; blocks_ = blocks; blocksY_ = blocksY; name_ = name;
 +    {
 +        const auto maskDesc = mask->GetDesc();
@@ -14044,7 +13669,7 @@ index 00000000..17e06b01
 +    }
 +}
 +
-+void OverlayMaskCount::sample(ID3D12GraphicsCommandList* list, ID3D12Resource* mask, const pushoverlay::Rule& rule) {
++void OverlayMaskCount::sample(ID3D12GraphicsCommandList* list, ID3D12Resource* mask, const overlay::Rule& rule) {
 +    harvest(rule);
 +    D3D12_TEXTURE_COPY_LOCATION to{}, from{};
 +    to.pResource = readback_.Get(); to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; to.PlacedFootprint = footprint_;
@@ -14053,18 +13678,18 @@ index 00000000..17e06b01
 +    pending_ = true;
 +}
 +
-+void OverlayMaskCount::harvest(const pushoverlay::Rule& rule) {
++void OverlayMaskCount::harvest(const overlay::Rule& rule) {
 +    if (!mapped_ || !pending_) return;
 +    pending_ = false;
-+    unsigned masked = 0, found[pushoverlay::Rule::kMaxParts] = {};
++    unsigned masked = 0, found[overlay::Rule::kMaxParts] = {};
 +    const uint8_t* base = mapped_ + footprint_.Offset;
 +    for (uint32_t y = 0; y < zone_.h; ++y) {
 +        const uint8_t* row = base + size_t(y) * footprint_.Footprint.RowPitch;
 +        for (uint32_t x = 0; x < zone_.w; ++x) {
 +            uint16_t half = 0;
-+            std::memcpy(&half, row + size_t(x) * 2u, 2u);   // R16_FLOAT: 1 held, 0.25 found by an off part (pushoverlay::kFoundOff), 0
++            std::memcpy(&half, row + size_t(x) * 2u, 2u);   // R16_FLOAT: 1 held, 0.25 found by an off part (overlay::kFoundOff), 0
 +            masked += (half & 0x7FFFu) > 0x3800u ? 1u : 0u;  // > 0.5
-+            found[pushoverlay::partOf(rule, int(std::min(x / pushoverlay::kBlock, blocks_ - 1)), int(std::min(y / pushoverlay::kBlock, blocksY_ - 1)))] += (half & 0x7FFFu) ? 1u : 0u;
++            found[overlay::partOf(rule, int(std::min(x / overlay::kBlock, blocks_ - 1)), int(std::min(y / overlay::kBlock, blocksY_ - 1)))] += (half & 0x7FFFu) ? 1u : 0u;
 +        }
 +    }
 +    masked_ = masked; std::copy(std::begin(found), std::end(found), found_); ++samples_;
@@ -14130,9 +13755,9 @@ index 00000000..17e06b01
 +    }
 +}
 +
-+bool PushOverlayPass::addPart(const pushoverlay::Zone& part, bool gated) {
-+    if (rule_.partCount >= pushoverlay::Rule::kMaxParts) return false;
-+    rule_.parts[rule_.partCount++] = pushoverlay::partFor(zone_, part, gated);
++bool PushOverlayPass::addPart(const overlay::Zone& part, bool gated) {
++    if (rule_.partCount >= overlay::Rule::kMaxParts) return false;
++    rule_.parts[rule_.partCount++] = overlay::partFor(zone_, part, gated);
 +    return true;
 +}
 +
@@ -14144,7 +13769,7 @@ index 00000000..17e06b01
 +    auto* memoryBefore = memory_[1 - parity].Get(); auto* memoryNow = memory_[parity].Get();
 +    auto* maskBefore = mask_[1 - parity].Get(); auto* maskNow = mask_[parity].Get();
 +    const auto run = [&](unsigned stage, UINT groupsX, UINT groupsY, ID3D12Resource* written) {
-+        const auto c = pushoverlay::trackConstants(zone_, rule_, blocks_, blocksY_, stage, outputMode_, reset);
++        const auto c = overlay::trackConstants(zone_, rule_, blocks_, blocksY_, stage, outputMode_, reset);
 +        const UINT base = (parity * kStages + stage) * kTrackStride;
 +        track_.bind(list, c.data(), gpuHandleOf(track_, base).ptr, gpuHandleOf(track_, base + 3).ptr);
 +        list->Dispatch(groupsX, groupsY, 1);
@@ -14197,7 +13822,7 @@ index 00000000..17e06b01
 +    // the masked pixels of the frame frame generation gets, filled in
 +    tracker.transition(list, maskNow, kRead);
 +    tracker.transition(list, input_[parity].Get(), kWrite);
-+    const auto f = pushoverlay::fillConstants(zone_, rule_);
++    const auto f = overlay::fillConstants(zone_, rule_);
 +    fill_.bind(list, f.data(), gpuHandleOf(fill_, parity * kFillStride).ptr, gpuHandleOf(fill_, parity * kFillStride + 2).ptr);
 +    list->Dispatch(zoneGroupsX, zoneGroupsY, 1);
 +    tracker.uavBarrier(list, input_[parity].Get());
@@ -14227,7 +13852,7 @@ index 00000000..17e06b01
 +    ID3D12Resource* const reads[] = {zoneCopy_.Get(), real_[0], real_[1], input_[0].Get(), input_[1].Get(), mask_[0].Get(), mask_[1].Get()};
 +    for (ID3D12Resource* r : reads) tracker.transition(list, r, kRead);
 +    tracker.transition(list, generated, kWrite);
-+    const auto c = pushoverlay::composeConstants(zone_, t);
++    const auto c = overlay::composeConstants(zone_, t);
 +    const UINT base = (slot * 2 + parity) * kComposeStride;
 +    compose_.bind(list, c.data(), gpuHandleOf(compose_, base).ptr, gpuHandleOf(compose_, base + 7).ptr);
 +    list->Dispatch((zone_.w + 7) / 8, (zone_.h + 7) / 8, 1);
@@ -17620,7 +17245,7 @@ index 00000000..b8cb90a4
 +}
 diff --git a/tests/integration/PushOverlayGpuTests.cpp b/tests/integration/PushOverlayGpuTests.cpp
 new file mode 100644
-index 00000000..fd1f4af6
+index 00000000..161a56b9
 --- /dev/null
 +++ b/tests/integration/PushOverlayGpuTests.cpp
 @@ -0,0 +1,659 @@
@@ -17629,7 +17254,7 @@ index 00000000..fd1f4af6
 +// Ported into the PushMPC engine line on 2026-12-06 from PushFPS tests/integration/PushGpuTests.cpp
 +// (testOverlayAt, testSubtitleBand, testOverlay) with the harness of HudLockGpuTests.cpp.
 +//
-+// PushFPS Crosshair Hold / Subtitle Hold shaders (PushFpsOverlay.hlsl, PushFpsOverlayFill.hlsl, PushFpsOverlayCompose.hlsl)
++// PushFPS Crosshair Hold / Subtitle Hold shaders (PushOverlay.hlsl, PushOverlayFill.hlsl, PushOverlayCompose.hlsl)
 +// on a real D3D12 device, compared pixel by pixel with the rule in plain C++ (pipeline/PushOverlay.h): mask, counts,
 +// fill and compose must agree for every pixel. The shaders and the rule must stay in step (P593e, 2026-12-06: the rule
 +// took the shaders' unchanged-stroke compose and far fill of Veyra 8665f77e, so nothing is modelled here any more).
@@ -17665,24 +17290,24 @@ index 00000000..fd1f4af6
 +}
 +float halfToFloat(uint16_t h) { return DirectX::PackedVector::XMConvertHalfToFloat(h); }
 +// The C++ rule a test compares with; skewed by one step for the instrument check.
-+pipeline::pushoverlay::Rule testRule(uint32_t height) {
-+    auto r = pipeline::pushoverlay::ruleFor(height);
++pipeline::overlay::Rule testRule(uint32_t height) {
++    auto r = pipeline::overlay::ruleFor(height);
 +    if (const char* s = std::getenv("VEYRA_TEST_OVERLAY_RULE_SKEW"); s && *s == '1') r.stand += 1;
 +    return r;
 +}
 +// INFO only (no model): how often the two 8665f77e branches of the rule were taken, so a scene that never reaches one is visible.
 +size_t strokePixels = 0, farFillPixels = 0;
-+bool strokeAt(const pipeline::pushoverlay::Picture& a, const pipeline::pushoverlay::Picture& b, const pipeline::pushoverlay::Plane& maskA,
-+              const pipeline::pushoverlay::Plane& maskB, int x, int y) {
++bool strokeAt(const pipeline::overlay::Picture& a, const pipeline::overlay::Picture& b, const pipeline::overlay::Plane& maskA,
++              const pipeline::overlay::Plane& maskB, int x, int y) {
 +    const auto& A = a.at(x, y); const auto& B = b.at(x, y);
 +    const float eps = 0.5f / 1023.0f;
 +    return maskA.at(x, y) > 0 && maskB.at(x, y) > 0 && std::abs(A.r - B.r) < eps && std::abs(A.g - B.g) < eps && std::abs(A.b - B.b) < eps;
 +}
-+bool farFillAt(const pipeline::pushoverlay::Plane& mask, int x, int y, const pipeline::pushoverlay::Rule& r) {   // masked, nothing unmasked near
++bool farFillAt(const pipeline::overlay::Plane& mask, int x, int y, const pipeline::overlay::Rule& r) {   // masked, nothing unmasked near
 +    if (!(mask.at(x, y) > 0)) return false;
 +    static constexpr int dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
 +    for (const auto& d : dirs)
-+        for (int k = 1; k <= std::min(r.reach, pipeline::pushoverlay::kMaxReach); ++k) {
++        for (int k = 1; k <= std::min(r.reach, pipeline::overlay::kMaxReach); ++k) {
 +            const int px = x + d[0] * k, py = y + d[1] * k;
 +            if (!mask.inside(px, py)) break;
 +            if (!(mask.at(px, py) > 0)) return false;
@@ -17692,8 +17317,8 @@ index 00000000..fd1f4af6
 +// Instrument check for the far fill alone: VEYRA_TEST_OVERLAY_FARFILL_SKEW=1 starts the expected far search one ring
 +// later (only where the far fill is taken), so a scene that reaches it must then FAIL its fill check and no other.
 +bool farSkew() { const char* s = std::getenv("VEYRA_TEST_OVERLAY_FARFILL_SKEW"); return s && *s == '1'; }
-+pipeline::pushoverlay::Picture expectedFill(const pipeline::pushoverlay::Picture& frame, const pipeline::pushoverlay::Plane& mask, const pipeline::pushoverlay::Rule& r) {
-+    namespace ov = pipeline::pushoverlay;
++pipeline::overlay::Picture expectedFill(const pipeline::overlay::Picture& frame, const pipeline::overlay::Plane& mask, const pipeline::overlay::Rule& r) {
++    namespace ov = pipeline::overlay;
 +    ov::Picture out = ov::fill(frame, mask, r);
 +    if (!farSkew()) return out;
 +    static constexpr int dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
@@ -17858,7 +17483,7 @@ index 00000000..fd1f4af6
 +    return out;
 +}
 +void testOverlayAt(Gpu& gpu, const uint32_t H) {
-+    namespace ov = pipeline::pushoverlay;
++    namespace ov = pipeline::overlay;
 +    constexpr DXGI_FORMAT F = DXGI_FORMAT_R8G8B8A8_UNORM;
 +    constexpr uint32_t W = 640;
 +    const int unit = int(H) / 1080;         // 2 at 2160 lines, 1 at 1080
@@ -18106,7 +17731,7 @@ index 00000000..fd1f4af6
 +// Hold pass it shares. A line of text stands still while the world scrolls down under it; the shaders must mark,
 +// count, fill and compose every pixel of the band as the rule in plain C++ does, and leave everything else alone.
 +void testSubtitleBand(Gpu& gpu) {
-+    namespace ov = pipeline::pushoverlay;
++    namespace ov = pipeline::overlay;
 +    constexpr DXGI_FORMAT F = DXGI_FORMAT_R8G8B8A8_UNORM;
 +    constexpr uint32_t W = 640, H = 1080;
 +    const ov::Zone zone = ov::subtitleZoneFor(W, H); const ov::Rule rule = testRule(H);
@@ -18275,7 +17900,7 @@ index 00000000..fd1f4af6
 +int main() {
 +    Gpu gpu;
 +    if (!gpu.create()) { std::printf("FAIL no D3D12 device\n"); return 1; }
-+    std::printf("INFO adapter %s debug=%d skew=%d farskew=%d\n", gpu.adapter.c_str(), gpu.debug ? 1 : 0, testRule(1080).stand != pipeline::pushoverlay::ruleFor(1080).stand ? 1 : 0, farSkew() ? 1 : 0);
++    std::printf("INFO adapter %s debug=%d skew=%d farskew=%d\n", gpu.adapter.c_str(), gpu.debug ? 1 : 0, testRule(1080).stand != pipeline::overlay::ruleFor(1080).stand ? 1 : 0, farSkew() ? 1 : 0);
 +    testOverlay(gpu);
 +    std::printf("INFO rule branches taken (Veyra 8665f77e, now in PushOverlay.h): unchanged-stroke compose %zu px, far fill %zu px\n",
 +                strokePixels, farFillPixels);
@@ -19428,7 +19053,7 @@ index 00000000..11ad2012
 +}
 diff --git a/tests/unit/PushOverlayTests.cpp b/tests/unit/PushOverlayTests.cpp
 new file mode 100644
-index 00000000..b1d9fe4f
+index 00000000..478d8b13
 --- /dev/null
 +++ b/tests/unit/PushOverlayTests.cpp
 @@ -0,0 +1,455 @@
@@ -19445,7 +19070,7 @@ index 00000000..b1d9fe4f
 +#include <cmath>
 +#include <cstdio>
 +#include <string>
-+using namespace veyra::pipeline::pushoverlay;
++using namespace veyra::pipeline::overlay;
 +static int failures = 0;
 +static void check(bool ok, const std::string& label) { std::printf("%s %s\n", ok ? "PASS" : "FAIL", label.c_str()); if (!ok) ++failures; }
 +
@@ -19746,7 +19371,7 @@ index 00000000..b1d9fe4f
 +        check(diff(f.at(5, 5), flat.at(5, 5)) == 0, "a pixel outside the mask is not touched");
 +        Plane all(n, 1.0f); const Picture stuck = fill(flat, all, r);
 +        check(diff(stuck.at(32, 32), flat.at(32, 32)) == 0, "a masked pixel with nothing unmasked in reach stays as it is");
-+        {   // the far fill (PushFpsOverlayFill.hlsl, Veyra 8665f77e): nothing unmasked within reach (24 at 2160) -> rings 25 .. 32,
++        {   // the far fill (PushOverlayFill.hlsl, Veyra 8665f77e): nothing unmasked within reach (24 at 2160) -> rings 25 .. 32,
 +            // every direction weighted 1, the first ring that has any unmasked pixel
 +            const int m = 96, c = 40; Picture pic(m); for (auto& p : pic.v) p = {0.9f, 0.9f, 0.9f};
 +            Plane deep(m, 1.0f);

@@ -181,7 +181,7 @@ inline NrResolved ResolveNr(const PushCoreSettings& s) {
 // One subtitle pass per graph (EnhanceGraph D2): when the engine described PushFPS's pass (the sign hold serves signs and
 // subtitles in it), a Veyra subtitle pick yields to it. pushSubtitlesWanted: the engine's subtitlesWanted() input.
 inline bool PushSubtitlesWanted(const Resolved& r, bool subtitleOn, bool signHold) { return (subtitleOn && r.pick(Impl::Subtitle) == 0) || signHold; }
-// the band part of that pass (pushoverlay::Rule::kBand) follows Subtitle Hold alone: On, or Auto while its gate found text; Off holds
+// the band part of that pass (overlay::Rule::kBand) follows Subtitle Hold alone: On, or Auto while its gate found text; Off holds
 // nothing even when the sign hold made the pass (a Veyra subtitle pick yields to the pass, so the pick does not enter)
 inline bool PushBandOn(int32_t subtitleHold, bool found) { return subtitleHold != 0 && (subtitleHold != 2 || found); }   // any nonzero != 2 = On (as the core's other reads)
 struct GraphFacts { bool hudOn, subtitleOn, pushSubtitle, fg, rife, nis, veyraNis; };   // settings on; what the engine described
