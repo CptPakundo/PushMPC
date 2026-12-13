@@ -1175,7 +1175,7 @@ int main()
             // (8x vs 6x), but once a cap evens the two (4x and 4x) it takes the anime upscaler: a rebuild at the cap without the keep
             Choice wa; wa.multiplier = 6; wa.srMethod = Upscaler::Anime; Choice wv; wv.multiplier = 8; wv.srMethod = Upscaler::Rtx;
             Choice ca = wa, cv = wv; ca.multiplier = 4; cv.multiplier = 4;
-            const bool flips = GivesWay(AutoPreset::Smoothness, {}, kUpRanks[0], wa, wv) && !GivesWay(AutoPreset::Smoothness, {}, kUpRanks[0], ca, cv);
+            const bool flips = GivesWay(false, {}, kUpRanks[0], wa, wv) && !GivesWay(false, {}, kUpRanks[0], ca, cv);   // false: Smoothness (no upscaler before the multiplier)
             // the keep itself (what a cap step keeps, the hold while the cap stays): the rows of pm::Keep in tests/contract/step_trace.cpp (module step_cap)
             check(flips, L"P464: Prefer smoothness flips to the anime upscaler at an even cap (why the cap step keeps the running upscaler)");
         }

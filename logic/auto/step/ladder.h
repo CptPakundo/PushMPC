@@ -7,8 +7,7 @@
 #include <string>
 #include "window.h"
 #include "../plan_types.h"        // kCostCodes, CostTier, CostCodeOf, AutoPreset
-#include "../policy.h"            // the walk (nextDown / nextUp)
-#include "../policy_builtin.h"    // the built-in policies
+#include "../preset_order.h"      // the one reader of the built-in policies (LadderOrderOf) and the walk (nextDown / nextUp)
 
 namespace pm {
 
@@ -327,36 +326,6 @@ inline bool LadderPlanStale(uint32_t epT, int capT, int askT, bool pendT, uint32
 inline bool LadderSwapStartDrop(bool swapNow, int planAsk, bool planPend, int askN, bool pendN) { return swapNow && LadderPlanAskMoved(planAsk, planPend, askN, pendN); }
 // P667: the ladder cap a live apply carries (TryApplyLive's LadderMultStep): the raw ladder cap when it is the cap Decide got, else 0
 inline int LadderCapCarried(int raw, int resolved) { return raw > 0 && resolved == raw ? raw : 0; }
-// a15: the policy the ladder's order walks: the built-in of the user's preset (schema/auto, embedded by gen.js), read with this
-// binary's version (kBinaryVersion: gen.js copies it from filter/src/version.h), parsed once (a function-local static, safe from any
-// thread; the filter's start line makes the first use). err: why it failed (the start line reports it, S8b W1)
-struct LadderOrder { policy::Types types; policy::Policy policy; bool ok = false; std::string err; };
-inline LadderOrder LadderOrderParse(const std::string& tb, const std::string& pb, const std::string& version)
-{
-    LadderOrder o;
-    o.ok = policy::parseTypes(tb, version, nullptr, o.types, o.err) && policy::parsePolicy(pb, o.types, o.policy, o.err);
-    return o;
-}
-inline LadderOrder LadderOrderLoad(std::string_view id)
-{
-    std::string tb, pb, none;
-    for (auto& f : policy::builtin::kFiles) (std::string_view(f.id) == "types" ? tb : std::string_view(f.id) == id ? pb : none) = f.bytes;
-    LadderOrder o = LadderOrderParse(tb, pb, policy::builtin::kBinaryVersion);
-    if (!o.ok) o.err = std::string(id) + ": " + o.err;
-    return o;
-}
-inline const LadderOrder& LadderOrderOf(AutoPreset p)
-{
-    static const LadderOrder vis = LadderOrderLoad("visuals"), smo = LadderOrderLoad("smoothness");
-    return p == AutoPreset::Smoothness ? smo : vis;
-}
-// the start report: "ok", or each failed built-in with its error (without a policy the ladder has no cost step and no half)
-inline std::string LadderOrderReport()
-{
-    std::string r;
-    for (AutoPreset p : { AutoPreset::Visuals, AutoPreset::Smoothness }) if (!LadderOrderOf(p).ok) r += (r.empty() ? "" : "; ") + LadderOrderOf(p).err;
-    return r.empty() ? "ok" : "FAILED " + r;
-}
 // a15 (S8b): the delivery side's next policy edge (the walk and order Auto's cost step walks, LadderCostNext) from the ladder's state:
 // the cost types at the taken code's tiers; fg.multiplier = the graph's live list [k, half] (no half and not on it: one entry), at its bottom off
 // full. Facts: fg.on and nr.size (no path mid-video), and "cost types unreachable off full and off the bridge" (rank >= 2, or an ask

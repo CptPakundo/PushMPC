@@ -44,6 +44,7 @@
 #include "nr_cost.h"      // Neural Rendering's work sizes and cost
 #include "plan_costs.h"   // Costs: this run's copy of the priors, what a measurement teaches it
 #include "plan_types.h"   // Display, Source, Running, Choice, the budget and bitrate constants (and the settings)
+#include "preset_order.h" // a16: the preset's start order (StartsBefore), the one reader of the built-in policies
 #include "sizes.h"        // Pix, Even, the upscale targets
 
 namespace pm {
@@ -160,6 +161,8 @@ inline FgPick PickMethodIn(const PlanState& p, FgMethod only)
 {
     const Settings& s = p.s; const Gpu& g = p.g;
     const int need = p.run.atLeast; FgPick k;
+    // a16: the preset's start order: FG quality protected before the multiplier (Prefer visuals' built-in) or after it (Prefer smoothness')
+    const bool qualityFirst = StartsBefore(s.preset, "fg.quality", "fg.multiplier");
     if (s.smoother == kOff) { k.stop = L"off"; return k; }
     std::vector<FgMethod> order = only != FgMethod::Auto ? std::vector<FgMethod>{ only } : FgOrder(g, p.c);
     std::wstring notes;
@@ -188,7 +191,7 @@ inline FgPick PickMethodIn(const PlanState& p, FgMethod only)
         // level until it does. Other methods (PushFlow Quality): the top quality where it reaches 2x, else their
         // base quality
         bool vfgVisuals = false;
-        if (s.preset == AutoPreset::Visuals && m == FgMethod::Vfg && s.fgQuality == FgQuality::Auto) {
+        if (qualityFirst && m == FgMethod::Vfg && s.fgQuality == FgQuality::Auto) {
             // a card too weak for VFG High at 2x at any RTX VSR level: VFG Medium, else VFG Low (StartPick sets the tier)
             vfgVisuals = true; q = p.visTier == 2 ? t.fallback : p.visTier == 1 ? t.base : t.upgrade;
             if (s.smoother == kAuto) { stop.clear(); mult = PickMultiplier(p, m, q, stop); }
@@ -197,17 +200,17 @@ inline FgPick PickMethodIn(const PlanState& p, FgMethod only)
                 q = t.fallback;
                 for (const int cand : {t.upgrade, t.base}) if (cand >= 0 && p.fits(m, cand, mult)) { q = cand; break; }
             }
-        } else if (s.smoother == kAuto && s.preset == AutoPreset::Visuals && t.upgrade >= 0) {
+        } else if (s.smoother == kAuto && qualityFirst && t.upgrade >= 0) {
             std::wstring s2; const int m2 = PickMultiplier(p, m, t.upgrade, s2);
             if (m2 >= need) { mult = m2; q = t.upgrade; stop = s2; }
         }
         // Prefer smoothness: the lowest quality (VFG Low, PushFlow Fast) where it reaches a higher multiplier
-        if (s.smoother == kAuto && s.preset == AutoPreset::Smoothness &&t.fallback >= 0 && t.fallback != kDlssgLiteQ && mult >= 2) {
+        if (s.smoother == kAuto && !qualityFirst && t.fallback >= 0 && t.fallback != kDlssgLiteQ && mult >= 2) {
             std::wstring s2; const int m2 = PickMultiplier(p, m, t.fallback, s2);
             if (m2 > mult) { mult = m2; q = t.fallback; stop = s2; }
         }
         // Prefer smoothness with a pinned multiplier: the base quality where it fits there, else the lowest (the multiplier stays)
-        if (s.smoother >= 2 && s.preset == AutoPreset::Smoothness && s.fgQuality == FgQuality::Auto && t.fallback >= 0 && t.fallback != kDlssgLiteQ && !p.fits(m, q, mult)) q = t.fallback;
+        if (s.smoother >= 2 && !qualityFirst && s.fgQuality == FgQuality::Auto && t.fallback >= 0 && t.fallback != kDlssgLiteQ && !p.fits(m, q, mult)) q = t.fallback;
         if (vfgVisuals) {}   // Prefer visuals' VFG tiers are decided above
         else if (s.smoother == kAuto && mult < 2 && t.fallback >= 0) { std::wstring s2; const int m2 = PickMultiplier(p, m, t.fallback, s2); if (m2 >= 2) { mult = m2; q = t.fallback; stop = s2; } }
         // DLSS-G FG Lite: taken when it reaches a higher multiplier than standard DLSS-G (a card where standard does not fit)
@@ -487,7 +490,8 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
     // the Auto preset: Prefer visuals gives RTX VSR its top level BEFORE frame generation is planned; Prefer smoothness
     // gives it what frame generation leaves (the ladder below). VSR costs little next to frame generation (cost table,
     // 1080p to 4K: level 4 about 2.4 ms standard / 4.4 ms high bitrate; VFG High 4x about 26 ms)
-    const bool vsrFirst = s.preset == AutoPreset::Visuals &&s.sharper == kAuto && rtxSr && srOn && !atOutput;
+    // a16: the start order's upscaler level before the multiplier (Prefer visuals' built-in)
+    const bool vsrFirst = StartsBefore(s.preset, "upscale.level", "fg.multiplier") && s.sharper == kAuto && rtxSr && srOn && !atOutput;
     if (vsrFirst) level = 4;
     const double pixOut = Pix(atOutput ? src.w : (s.sharper == kOff ? src.w : upW), atOutput ? src.h : (s.sharper == kOff ? src.h : upH));
     const double pixFg = s.sharper == kOff || atOutput ? Pix(src.w, src.h) : Pix(upW, upH);
@@ -728,7 +732,7 @@ inline Choice PlanBest(const Settings& s, const Source& src, const Display& d, c
         Choice c = plan(u.v);
         if (c.srMethod != u.v) continue;
         if (ChooseSharpness(s, c)) c.sharperNote += L", without sharpening";
-        if (at && !GivesWay(s.preset, run, *at, best, c)) lost = std::max(lost, Reach(run, c));
+        if (at && !GivesWay(StartsBefore(s.preset, "upscale.level", "fg.multiplier"), run, *at, best, c)) lost = std::max(lost, Reach(run, c));
         else {
             if (at) (at->v == Upscaler::Anime ? animeWhy : why) += best.multiplier < c.multiplier
                 ? std::format(L" ({} would cost frame generation: {}x instead of {}x)", UpRowOf(at->v).name, best.multiplier, c.multiplier)
