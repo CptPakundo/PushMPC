@@ -56,7 +56,8 @@ WRAP_GUARD = 2  # steps left out on each side of a wrap-around
 # the first 2 s of refreshes are left out of both dumps: start-up (the timeline settling, the engine's first pairs) is not the
 # motion under test. 17 cloud attempts (capture runs 47679761811-48968417376): every printed jump of either dump came before
 # 1.6 s (step 47 of 30 Hz); left in, they made the reference 0.80 or 1.05-1.10 px and the spread with frame generation 0.07 or 0.47.
-SETTLE_S = 2.0
+# The start-up row: a jump or backward step with frame generation from START_S (those 17 runs' last one) up to the cut fails.
+SETTLE_S, START_S = 2.0, 1.6
 
 
 def steps(c):
@@ -141,6 +142,10 @@ def main(argv):
         failed.append(f"mean {mean_on:.3f} more than {tol * 100:.0f} % from {want:.3f}")
     if not back > -0.5:
         failed.append(f"a step goes back {back:.3f} px")
+    late = [i for i, d in steps(c_on) if START_S * hz <= i < SETTLE_S * hz and (d > 1.5 * max(want, src_step) or d < -0.5)]
+    print(f"start-up: {len(late)} jumps or backward steps from {START_S} s to the {SETTLE_S} s cut")
+    if late:
+        spread_rules.append(f"start-up: a jump at {late[-1] / hz:.2f} s, after the {START_S} s every measured start-up settled by")
     if len(args) > 1:
         c_off = centres(args[1])
         off_ix = settled(steps(c_off), hz)
