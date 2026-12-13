@@ -1,53 +1,5 @@
 // held_route.inl: the core's side of held-frame re-timing (its state: held_state.h; its queue: held_queue.h): the test reads, the
-// route's gate feed and log lines, the pump of the queue into the graph. Included INSIDE struct PushCore (moved verbatim from PushCoreGpu.cpp).
-    bool readAheadOn() {
-        if (readAheadCached < 0) {
-            int v = 1;
-            if (const char* e = std::getenv("PUSHMPC_TRANSIENT_READ_AHEAD")) v = std::atoi(e) != 0 ? 1 : 0;
-            else {
-                DWORD dw = 1, sz = sizeof(dw);
-                if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"ReadAhead", RRF_RT_REG_DWORD, nullptr, &dw, &sz) == ERROR_SUCCESS) v = dw != 0 ? 1 : 0;
-            }
-            readAheadCached = v;
-            veyra::log::info("pushcore", v ? std::string("test reads: the flash test's reads wait from one source interval before the presentation deadline")
-                                           : std::string("test reads: TEST ONLY (PUSHMPC_TRANSIENT_READ_AHEAD 0 / Test ReadAhead 0): the flash test's reads wait only at the presentation deadline itself"));
-        }
-        return readAheadCached != 0;
-    }
-    bool readFenceOn() {
-        if (readFenceCached < 0) {
-            int v = 1;
-            if (const char* e = std::getenv("PUSHMPC_READ_FENCE")) v = std::atoi(e) != 0 ? 1 : 0;
-            else {
-                DWORD dw = 1, sz = sizeof(dw);
-                if (RegGetValueW(HKEY_CURRENT_USER, ::pm::RegKey(::pm::names::kRegSubTest).c_str(), L"ReadFence", RRF_RT_REG_DWORD, nullptr, &dw, &sz) == ERROR_SUCCESS) v = dw != 0 ? 1 : 0;
-            }
-            readFenceCached = v;
-            veyra::log::info("pushcore", v ? std::string("test reads: a read that waits for the GPU waits on the CPU (fence), outside the D3D11 device's lock")
-                                           : std::string("test reads: TEST ONLY (PUSHMPC_READ_FENCE 0 / Test ReadFence 0): a read that waits for the GPU waits inside Map, under the D3D11 device's lock"));
-        }
-        return readFenceCached != 0;
-    }
-    void deadlineReadSkipped(uint64_t seq, int64_t pts, bool released) {
-        ++(released ? armedDeadlineSkips : armedDeadlineDeferred);
-        const auto t = Clock::now();
-        if (deadlineSkipLines - deadlineSkipLinesBase >= kDeadlineSkipLogFirst && std::chrono::duration<double, std::milli>(t - deadlineSkipLast).count() < kDeadlineSkipLogGapMs) return;
-        ++deadlineSkipLines; deadlineSkipLast = t;
-        veyra::log::info("pushcore", std::format("armed test read skipped in the deadline state: source frame {} (pts {:.3f} s) {}; no wait on the GPU under the host lock ({} released without the result, {} deferred this graph)",
-            seq, double(pts) / 1e7, released ? "goes without its result (not comparable): it is the oldest queued frame" : "result not in, not waited for: the frame stays at the head while older frames feed the graph",
-            armedDeadlineSkips, armedDeadlineDeferred));
-    }
-    bool testRead(pushmpc::HeldDetector& det, uint64_t seq, uint64_t test11, pushmpc::held::DiffStats& out, bool wait, pushmpc::held::CellGrid* grid = nullptr) {
-        if (!wait) return det.read(imm.Get(), seq, out, false, grid);
-        const auto t0 = Clock::now();
-        if (readFenceOn() && test11 && readEvent && fence11->GetCompletedValue() < test11)
-            (void)pushmpc::fence::WaitFor(fence11.Get(), readEvent, test11, kReadFenceWaitMs, pushmpc::fence::AliveOf(d11.Get()));   // Map waits for the rest
-        const bool r = det.read(imm.Get(), seq, out, true, grid);
-        const double ms = msSince(t0);
-        ++readCalls;
-        if (ms > 0.5) { ++readWaited; readWaitMs += ms; readWaitMax = std::max(readWaitMax, ms); }
-        return r;
-    }
+// route's gate feed and log lines, the pump of the queue into the graph (the reads themselves: the unit held_reads.h). Included INSIDE struct PushCore (moved verbatim from PushCoreGpu.cpp).
     // The disarmed route's test results, in source order: a result is read once the GPU has it (no wait), or with a wait
     // when it is half the detector's ring old (it would be overwritten), or every one once the route armed (the queue's
     // own reads take over from the next frame on)
@@ -58,7 +10,7 @@
             if (d.compared) {
                 pushmpc::held::DiffStats s;
                 const bool wait = routeArmed(routeReads()) || detPending.size() > pushmpc::HeldDetector::kResults / 2;
-                if (!testRead(held, d.seq, d.test11, s, wait)) { if (!wait) break; s = {}; }
+                if (!testReads.read(*this, held, d.seq, d.test11, s, wait)) { if (!wait) break; s = {}; }
                 const bool isHeld = pushmpc::held::IsHeld(s, heldTolerant());
                 const bool repeat = repeatOf(s.valid, s);
                 heldRatio.Push(isHeld);
@@ -203,12 +155,12 @@
             const bool lazy = transientOnly(routeReads());
             if (lazy) {
                 // round 9: the rule one source interval ahead of the deadline, unless the test-only switch takes it out
-                // (readAheadOn: the reads then wait at the deadline itself, final)
-                const bool ahead = !final && readAheadOn() && pastDeadline(sourceIntervalMs());
+                // (HeldReads::aheadOn: the reads then wait at the deadline itself, final)
+                const bool ahead = !final && testReads.aheadOn() && pastDeadline(sourceIntervalMs());
                 const bool wait = TransientReadMustWait(final, ahead, pendingIn.size() + gmQHeldN(), pushmpc::HeldDetector::kResults);
-                readAheadWaits += ahead && !TransientReadMustWait(final, false, pendingIn.size() + gmQHeldN(), pushmpc::HeldDetector::kResults);
-                auto r1 = [&](DiffStats& x, bool w) { return testRead(held, p.seq, p.test11, x, w); };
-                auto r2 = [&](DiffStats& x, bool w) { return testRead(held2, p.seq, p.test11, x, w); };
+                testReads.aheadWait(ahead && !TransientReadMustWait(final, false, pendingIn.size() + gmQHeldN(), pushmpc::HeldDetector::kResults));
+                auto r1 = [&](DiffStats& x, bool w) { return testReads.read(*this, held, p.seq, p.test11, x, w); };
+                auto r2 = [&](DiffStats& x, bool w) { return testReads.read(*this, held2, p.seq, p.test11, x, w); };
                 if (!ReadTransientPair(p.tread, p.compared, p.compared2, wait, r1, r2, d, d2, have2)) break;
                 repeat = repeatOf(p.compared && d.valid, d);
                 if (p.compared) {
@@ -230,18 +182,18 @@
                 CellGrid grid;
                 const bool wantGrid = (repair.runs() || hold.sides().on) && retimingOn(routeReads());
                 if (p.tread.have1) d = p.tread.d1;   // read while the route was not armed (it armed since): kept, no grid (as a discontinuity)
-                else if (!held.pending(p.seq)) { d = {}; ++armedAbsent; }
+                else if (!held.pending(p.seq)) { d = {}; testReads.absent(); }
                 else {
-                    const uint64_t waitedBefore = readWaited;
-                    if (!testRead(held, p.seq, p.test11, d, wait, wantGrid ? &grid : nullptr)) {
+                    const uint64_t waitedBefore = testReads.waited();
+                    if (!testReads.read(*this, held, p.seq, p.test11, d, wait, wantGrid ? &grid : nullptr)) {
                         if (mode == ArmedReadMode::Later) {
-                            if (armedLaterSeq != p.seq) { armedLaterSeq = p.seq; ++armedReadsLater; if (final && deadlineOnly) deadlineReadSkipped(p.seq, p.pts, false); }
+                            if (testReads.later(p.seq) && final && deadlineOnly) testReads.deadlineSkipped(p.seq, p.pts, false);
                             break;
                         }
                         d = {};
-                        if (mode == ArmedReadMode::NotKnown) deadlineReadSkipped(p.seq, p.pts, true);
+                        if (mode == ArmedReadMode::NotKnown) testReads.deadlineSkipped(p.seq, p.pts, true);
                     }
-                    if (readWaited != waitedBefore) ++(final ? armedWaitFinal : armedWaitRing);
+                    if (testReads.waited() != waitedBefore) testReads.waitedAt(final);
                 }
                 // a partly changed frame stays with the graph (where the source repair runs its held parts are repaired)
                 isHeld = IsHeld(d, heldTolerant());
@@ -256,7 +208,7 @@
                 FrameStat f;
                 if (p.compared && d.valid) { f.valid = true; f.mean = float(d.meanLuma()); f.diff = float(d.meanCodes()); f.share = d.share8(); f.moved = d.movedShare(); }
                 if (lazy) { if (f.valid && have2 && d2.valid) f.skip = float(d2.meanCodes()); }
-                else if (f.valid && p.compared2 && testRead(held2, p.seq, p.test11, d2, !(final && deadlineOnly)) && d2.valid) f.skip = float(d2.meanCodes());   // P351: no wait in the deadline state
+                else if (f.valid && p.compared2 && testReads.read(*this, held2, p.seq, p.test11, d2, !(final && deadlineOnly)) && d2.valid) f.skip = float(d2.meanCodes());   // P351: no wait in the deadline state
                 transientPush(p.seq, f);
             }
             seqFeedSite = 2; routeFeed(p.compared && d.valid, p.compared && (IsHeld(d) || repeat), p.seq, p.pts);   // may disarm: the rest goes as it is

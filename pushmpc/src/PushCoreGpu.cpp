@@ -30,6 +30,7 @@
 #include "engine/src/stages/deband.h"
 #include "engine/src/stages/grain.h"
 #include "engine/src/stages/grain_hold_state.h"
+#include "engine/src/stages/held_reads.h"
 #include "engine/src/stages/held_state.h"
 #include "engine/src/stages/hold_compose.h"
 #include "engine/src/stages/intel_state.h"
@@ -736,7 +737,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                   GrainHoldState, GrainState, QuickVsrState, HeldRoute, HeldQueue, TransientState, DeadlineClock, RepairState,
                   PlannerState, HoldState, StageTiming, SourceInterval,
                   FrameInput, EgressState, LeaseState, XefgState, StreamCounters, CommunityState, BuiltGraph,
-                  DrainState, HeldReads, PumpLedger, LoadedState {
+                  DrainState, HeldReadsState, PumpLedger, LoadedState {
     void setPhase(const char* p) {
         phase.store(p);
         phaseAt.store(Clock::now().time_since_epoch().count());
@@ -1310,7 +1311,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         CloseHandle(h);
         if (hrFail(hr, "ID3D11Device5::OpenSharedFence")) return PUSHCORE_ERROR;
         waitEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        readEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        (void)testReads.open(*this);
 
         frame = av_frame_alloc();
         if (!frame) return fail("no AVFrame");
@@ -1334,7 +1335,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         (void)grain.open(*this);   // a failure: why(), in the description below
         // Held-frame test: prepared for every stream (8-bit and 10-bit); it runs only while re-timing is asked for
         heldEligible = held.init(d11.Get());
-        if (heldEligible) { (void)readFenceOn(); (void)readAheadOn(); }   // log how a test read waits (the -Step mpcread / mpcstart switch proofs)
+        if (heldEligible) testReads.logSwitches();
         if (!heldEligible) veyra::log::warn("pushcore", "held-frame test unavailable (no re-timing): " + held.why());
         // the second pass (s against s - 2) for the live inserted-frame test; without it only flashes are found there
         held2Ok = heldEligible && held2.init(d11.Get());
@@ -2793,18 +2794,10 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                 gmSwitchMerged, gmSwitchCut, gmBusySite[1], gmBusySite[2], gmBusySite[3], gmBusySite[4], gmBusySite[5], gmBusySite[1] + gmBusySite[2] + gmBusySite[3] + gmBusySite[4] + gmBusySite[5], uint64_t(st.busy), gmQHeldRefused));
         if (submittedCount) stageLog("graph closed");   // the stage block of this graph (measured only); the next graph starts empty
         stage.clear(); stageLogNext = {}; parkedCosts.clear();
-        if (armedReadsLater || armedWaitFinal || armedWaitRing || armedAbsent || armedDeadlineSkips || armedDeadlineDeferred || deadlineFlushes != deadlineGraphBase || planner.deadlineGone())   // round 12: this graph's armed reads
-            veyra::log::info("pushcore", std::format("armed test reads (this graph): {} frame(s) read later without a CPU wait; waits over 0.5 ms: {} at the release, {} for the result ring; {} result(s) not there (answered at once, not comparable); deadline state, not waited for: {} deferred at the head, {} released without their result; presentation deadline reached {} time(s); {} frame(s) went at the deadline without their plan",
-                armedReadsLater, armedWaitFinal, armedWaitRing, armedAbsent, armedDeadlineDeferred, armedDeadlineSkips, deadlineFlushes - deadlineGraphBase, planner.deadlineGone()));
-        armedReadsLater = armedWaitFinal = armedWaitRing = armedAbsent = armedDeadlineSkips = armedDeadlineDeferred = 0; deadlineSkipLinesBase = deadlineSkipLines; armedLaterSeq = UINT64_MAX; deadlineGraphBase = deadlineFlushes;
+        testReads.logGraph(deadlineFlushes - deadlineGraphBase, planner.deadlineGone()); deadlineGraphBase = deadlineFlushes;
         lateDiagGraphBase = lateDiagLines; lateDiagSeen = 0; leadHist.clear(); ingestWallOf.clear();   // P343: per graph
         clearHandout(); planner.clearCounts();   // P361: per graph
-        if (readCalls)   // round 7: the test reads that had to wait (the -Step mpcread proof and its cost; this instance so far)
-            veyra::log::info("pushcore", std::format("test reads that wait: {} calls, {} took over 0.5 ms, {:.1f} ms in all, longest {:.1f} ms ({})", readCalls, readWaited, readWaitMs, readWaitMax,
-                readFenceCached == 0 ? "TEST ONLY switch PUSHMPC_READ_FENCE 0: inside Map, under the D3D11 device's lock" : "a CPU wait on the fence, outside the D3D11 device's lock"));
-        if (readAheadCached >= 0 && (tPairs || readCalls))   // round 9: the -Step mpcstart proof (frames held by the rule ahead of the deadline)
-            veyra::log::info("pushcore", std::format("test reads ahead of the deadline: {} frame(s) waited only for the rule one source interval before it ({})", readAheadWaits,
-                readAheadCached == 0 ? "TEST ONLY switch PUSHMPC_TRANSIENT_READ_AHEAD 0: the rule is off" : "shipped"));
+        testReads.logTotals(tPairs != 0);
         setPhase("teardown: span streams (VFG Low / flow / midpoint)");
         repair.close();
         opened.clear(); clearRings();
@@ -3070,7 +3063,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (ctx.initialized()) ctx.shutdown();
         if (frame) { frame->data[0] = nullptr; av_frame_free(&frame); }
         if (waitEvent) { CloseHandle(waitEvent); waitEvent = nullptr; }
-        if (readEvent) { CloseHandle(readEvent); readEvent = nullptr; }
+        testReads.close();
         fence12in11.Reset(); fence11.Reset();
         lastPresentCtx4.Reset(); lastPresentCtx = nullptr;
         imm4.Reset(); imm.Reset(); d11_5.Reset(); d11_1.Reset(); d11.Reset();
