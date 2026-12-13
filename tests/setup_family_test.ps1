@@ -1,7 +1,8 @@
 # setup_family_test.ps1: Setup's GPU family per adapter name agrees with the core's family rule (logic/auto/caps.h FamilyOf, the one
 # table schema/gpu.json; expected values = the core's answer); the add-ons Setup fetches per adapter are the component engine's plan
 # (PushMpcUpdater.exe --components plan, -UpdaterExe), and without that exe Setup stops; a runtime that lacks only wanted add-ons is
-# current for its package part (they are then a small fetch, not a rebuild). The one home of "Setup's family per name" (test-autoplan
+# current for its package part (they are then a small fetch, not a rebuild); a first install's No is kept for a Repair (the engine's by:user
+# records, written as install does in a temp folder) and state.json's old FSR SDK choice migrates to one only when made on AMD. The one home of "Setup's family per name" (test-autoplan
 # checks the routes per family). Exit 0 all rows pass, 1 a row fails.
 # Run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\setup_family_test.ps1 -UpdaterExe <PushMpcUpdater.exe> (reads only)
 param([Parameter(Mandatory)][string]$UpdaterExe)
@@ -36,12 +37,18 @@ foreach ($r in $planRows) {
     if ($r[2]) { Remove-Item "Env:PUSHMPC_DISABLE_$($r[2])" }
     '{0} {1,-44} {2,-6} off {3,-9} fetches {4} (want {5})' -f $(if ($ok) { '[PASS]' } else { '[FAIL]' }), $r[0], $r[1], "'$($r[2])'", "'$got'", "'$($r[3])'"
 }
-$InstallDir = Join-Path ([IO.Path]::GetTempPath()) "pm-setup-family-state-$PID"; New-Item -ItemType Directory -Force $InstallDir | Out-Null   # a removed/by:user record holds
-[IO.File]::WriteAllText((Join-Path $InstallDir 'components-state.json'), '{"version": 1, "records": {"xess": {"status": "removed", "by": "user", "why": "test"}}}')
+$InstallDir = Join-Path ([IO.Path]::GetTempPath()) "pm-setup-family-state-$PID"   # the first install's No holds at a Repair (the engine's by:user records)
 $env:PUSHMPC_TEST_GPU = '8086:56A0:Intel(R) Arc(TM) A770 Graphics'; $GpuVendor = 'AMD'
-$got = @(Get-RuntimeAddons | Where-Object Want | ForEach-Object Name) -join ', '; $ok = $got -eq 'HelixSR Fg'; if (-not $ok) { $bad++ }
-Remove-Item $InstallDir -Recurse -Force; $InstallDir = ''
-'{0} A770 with XeSS removed by the user in the install folder: fetches {1} (want ''HelixSR Fg'')' -f $(if ($ok) { '[PASS]' } else { '[FAIL]' }), "'$got'"
+$Xess = 'No'; $ExperimentalExtras = 'No'; $null = Get-ComponentPlan -Save; $Xess = 'Auto'; $ExperimentalExtras = 'Yes'   # install's save, then a Repair at Auto
+$got = @(Get-RuntimeAddons | Where-Object Want | ForEach-Object Name) -join ', '; $ok = $got -eq ''; if (-not $ok) { $bad++ }
+Remove-Item $InstallDir -Recurse -Force -ErrorAction SilentlyContinue; $InstallDir = ''
+'{0} -Xess No at install holds at Repair (A770, -ExperimentalExtras No too): fetches {1} (want '''')' -f $(if ($ok) { '[PASS]' } else { '[FAIL]' }), "'$got'"
+foreach ($m in @('AMD', 'fsr-sdk=removed', 'AMD fsr=Package migrates to fsr-sdk removed'), @('NVIDIA', '', 'NVIDIA fsr=Package is not migrated')) {   # state.json's old choices
+    $GpuVendor = $m[0]; $FidelityFx = 'Auto'; Use-EarlierChoices ([pscustomobject]@{ choices = [pscustomobject]@{ vendor = $m[0]; fsr = 'Package' } })
+    $got = Get-UserChoices; $ok = $got -eq $m[1]; if (-not $ok) { $bad++ }
+    '{0} {1}: user choices {2} (want ''{3}'')' -f $(if ($ok) { '[PASS]' } else { '[FAIL]' }), $m[2], "'$got'", $m[1]
+}
+$FidelityFx = 'Auto'
 function Fail([string]$t) { throw $t }   # Setup's own stops the script; here it is the row's answer
 $keep = $UpdaterExe; $UpdaterExe = Join-Path ([IO.Path]::GetTempPath()) "pm-no-updater-$PID.exe"; $ComponentPlans.Clear()
 $got = try { Get-ComponentPlan | Out-Null; 'a plan' } catch { "$($_.Exception.Message)" }
@@ -74,6 +81,6 @@ $ok = -not $steps.Count; if (-not $ok) { $bad++ }
 '{0} every add-on row''s step is a function Setup has{1}' -f $(if ($ok) { '[PASS]' } else { '[FAIL]' }), $(if ($ok) { '' } else { " (missing: $($steps -join ', '))" })
 $g = Get-GpuInfo; $f = Get-GpuFamily $g
 "this PC: $($g.Name) (vendor $('{0:X4}' -f [int]$g.Vendor)): family $f"
-$n = $names.Count + $planRows.Count + 2 + $rtRows.Count + 1
+$n = $names.Count + $planRows.Count + 4 + $rtRows.Count + 1
 "setup_family_test: $($n - $bad) of $n rows pass"
 exit [int]($bad -ne 0)

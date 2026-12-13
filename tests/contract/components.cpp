@@ -34,15 +34,24 @@ LOGIC_MODULE(components)
     CHECK(ok && ReadFile(root / kStateFile) == StateText(two) && ReadFile(fs::path(root / kStateFile).concat(".bak")) == StateText(one) && !fs::exists(fs::path(root / kStateFile).concat(".new")));
     CHECK(back.size() == 1 && back.at("xess").status == Status::Removed && back.at("xess").by == By::User && back.at("xess").why == "the user's uncheck");
 
-    // the plan, its state read back from the store on the temp root: label, adapter, package, unlock off, removed-by-user id | wanted rows
-    struct Case { const char* label; const wchar_t* gpu; const char* package; const char* off; const char* removed; const char* want; };
+    // a damaged file: Load falls back to .bak's user records, and the next Save keeps that .bak (a damaged file never replaces it)
+    const auto damage = [&] { std::ofstream(root / kStateFile, std::ios::binary | std::ios::trunc) << "{\"version\": 1, \"rec"; };
+    CHECK(Save(root, two));   // .bak = two (the user's removal)
+    damage(); ok = true; const State fell = Load(root, &ok);
+    CHECK_EQ(!ok && fell.count("xess") && fell.at("xess").status == Status::Removed ? std::string() : std::string("damaged file keeps removed"), std::string());
+    damage(); CHECK(Save(root, {}));
+    CHECK_EQ(ReadFile(fs::path(root / kStateFile).concat(".bak")) == StateText(two) ? std::string() : std::string("save after damage keeps .bak"), std::string());
+
+    // the plan, its state read back from the store on the temp root: label, adapter, package, unlock off, the user's choices | wanted rows
+    struct Case { const char* label; const wchar_t* gpu; const char* package; const char* off; const char* user; const char* want; };
     const Case cases[] = {
         { "not removed: A770 wants XeSS and HelixSR FG", L"8086:56A0:Intel(R) Arc(TM) A770 Graphics", "AMD", "", "", "runtime core filter xess helixsr-fg fsr-sdk" },
-        { "removed by user: A770, xess removed -> no xess", L"8086:56A0:Intel(R) Arc(TM) A770 Graphics", "AMD", "", "xess", "runtime core filter helixsr-fg fsr-sdk" },
+        { "removed by user: A770, xess removed -> no xess", L"8086:56A0:Intel(R) Arc(TM) A770 Graphics", "AMD", "", "xess=removed", "runtime core filter helixsr-fg fsr-sdk" },
+        { "added by user: RTX 4090 wants xess", L"10DE:2684:NVIDIA GeForce RTX 4090", "NVIDIA", "", "xess=wanted", "runtime core filter xess" },
         { "off in any case: A770, HELIXFG (PUSHMPC_DISABLE_HELIXFG) -> no HelixSR FG", L"8086:56A0:Intel(R) Arc(TM) A770 Graphics", "AMD", "HELIXFG", "", "runtime core filter xess fsr-sdk" },
     };
     for (const Case& k : cases) {
-        State s; if (*k.removed) s[k.removed] = { Status::Removed, By::User, "" };
+        State s; CHECK(UserChoices(k.user, s));
         CHECK(Save(root, s));
         const std::string got = Ids(PlanProvision(Adapter(k.gpu, k.package, k.off), Load(root)).want);
         CHECK_EQ(got == k.want ? std::string() : std::string(k.label) + " got " + got, std::string());
@@ -52,9 +61,11 @@ LOGIC_MODULE(components)
     // the plan Setup reads: a GTX 1660 (TU116) on the NVIDIA package wants the DLSS-G port under its chip's unlock; a malformed --gpu is refused
     const Facts gtx = Adapter(L"10DE:2184:NVIDIA GeForce GTX 1660", "NVIDIA", "");
     const std::string js = PlanJson(gtx, PlanProvision(gtx, {}));
-    CHECK(js.find("{\"id\": \"dlssg-port\", \"install\": true, \"source\": \"pin:dlssg-port-pin.json#zip\", \"unlock\": \"TuringDlssg\", \"why\": \"applies here\"}") != std::string::npos);
+    CHECK(js.find("{\"id\": \"dlssg-port\", \"install\": true, \"source\": \"pin:dlssg-port-pin.json#zip\", \"unlock\": \"TuringDlssg\", \"community\": true, \"why\": \"applies here\"}") != std::string::npos);
     pm::JValue v; std::string err;
     CHECK(pm::JsonParse(js, v, err) && v.get("want") && v.get("skipped") && v.get("want")->a.size() + v.get("skipped")->a.size() == std::size(kCatalogue));
+    State u;
+    CHECK(!UserChoices("nope=removed", u) && !UserChoices("xess=installed", u) && !UserChoices("xess", u));
     Facts bad;
     CHECK(!AdapterFacts(L"10DE", bad) && !AdapterFacts(L"10DE:zz:x", bad) && AdapterFacts(L"10DE:2184:a:b", bad) && bad.name == L"a:b");
 }

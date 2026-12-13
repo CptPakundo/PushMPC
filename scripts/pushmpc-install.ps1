@@ -169,7 +169,8 @@ param(
     [string]$PmmlRuntime = '',
     [switch]$Apply,
     # PushFlow's runtime for this GPU (pmml: TensorRT-RTX on RTX, OpenVINO on Intel) into <InstallDir>\pmml: Auto | Yes | No.
-    # Auto on a repair or update follows the first install (Use-EarlierChoices); Yes asks for it then
+    # Auto on a repair or update follows the first install (Use-EarlierChoices); Yes asks for it then. -Xess, -FidelityFx and
+    # -ExperimentalExtras No are kept as the component engine's by:user records (Auto at a repair keeps them)
     [ValidateSet('Auto', 'Yes', 'No')]
     [string]$Pmml = 'Auto',
     # the anime upscalers (ArtCNN MIT, CuNNy LGPL-3.0, AnimeSR Apache-2.0) for pmml: their weights from the authors' own
@@ -1127,7 +1128,7 @@ switch ($Action) {
                 }
             }
         }
-        if (-not $DryRun) { Save-Choices $state }
+        if (-not $DryRun) { $null = Get-ComponentPlan -Save; Save-Choices $state }   # the user's choices: the engine's records, the rest in state.json
         Set-StateValue $state 'installed' (Get-Date).ToString('s')
         Write-State $state
         Progress 100 'Installed'

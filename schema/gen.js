@@ -350,6 +350,7 @@ function loadComponents(file) {
             const named = [a.fact && a.fact.split('=')[0], ...(a.unlocks || []).filter((u) => u.startsWith('@')).map((u) => u.slice(1))].filter(Boolean);
             for (const f of named) if (!facts.has(f)) fail(r, `applies fact '${f}' is not a gpu.json column`);
             for (const p of a.package || []) if (!K.package.includes(p)) fail(r, `package '${p}' not in catalogue.package`);
+            if ('community' in r && typeof r.community !== 'boolean') fail(r, 'community must be true or false');
         }
         seen.add(r.id);
     }
@@ -421,9 +422,10 @@ function genCatalogueH(c) {
         '#pragma once', '#include <cstdint>', '', 'namespace pm { namespace components {', '',
         `enum class Type { ${c.catalogue.type.map(up).join(', ')} };`, `enum class Provision { ${c.catalogue.provision.map(up).join(', ')} };`,
         '// needs, package, unlocks: "|"-separated; fact: "col" or "col=value"; an unlock "@col" = the unlock named by that fact\'s value',
-        'struct Item { const char* id; Type type; Provision provision; const char* needs; const char* fact; const char* package; const char* unlocks; const char* source; };',
+        '// community: a community port or unlock (Setup\'s -ExperimentalExtras No removes every such row by the user)',
+        'struct Item { const char* id; Type type; Provision provision; const char* needs; const char* fact; const char* package; const char* unlocks; const char* source; bool community; };',
         'inline constexpr Item kCatalogue[] = {',
-        ...c.components.map((r) => { const a = r.applies || {}; return `    { ${q(r.id)}, Type::${up(r.type)}, Provision::${up(prov(r))}, ${q(r.requires.join('|'))}, ${q(a.fact || '')}, ${q((a.package || []).join('|'))}, ${q((a.unlocks || []).join('|'))}, ${q(src(r))} },`; }),
+        ...c.components.map((r) => { const a = r.applies || {}; return `    { ${q(r.id)}, Type::${up(r.type)}, Provision::${up(prov(r))}, ${q(r.requires.join('|'))}, ${q(a.fact || '')}, ${q((a.package || []).join('|'))}, ${q((a.unlocks || []).join('|'))}, ${q(src(r))}, ${!!r.community} },`; }),
         '};', '// family >= 0: that family\'s row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)',
         'struct Fact { int family; const char* chip; const char* key; const char* value; };', 'inline constexpr Fact kFacts[] = {', ...facts, '};', '',
         '} }  // namespace pm::components', ''].join('\n');

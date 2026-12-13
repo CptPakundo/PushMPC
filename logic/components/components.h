@@ -4,12 +4,15 @@
 //   Facts   what a plan reads about this PC: the adapter (vendor, device id, name: the one family rule, caps.h FamilyOf / ChipOf; a
 //           test stand-in is the same input), the runtime package Setup chose, the unlocks switched off. The host fills it.
 //   Applies a row's selector over named facts: no per-vendor or per-family rule in code (a family rule is a gpu.json column).
-//   PlanProvision  each row in apply order: required rows always; auto rows where they apply, unless the user removed them (a
-//           removed/by:user record holds: a missing folder cannot tell "removed" from "never installed"); offer/never rows are listed
-//           as skipped. install = no installed record yet. Every row carries its why. PlanJson = the plan Setup reads (the
-//           updater's --components plan --json; AdapterFacts reads its --gpu).
-//   Store   the one install-state file <root>/components-state.json, one record per id {status, by, why}; Save is its one writer
-//           (the text goes to .new, the previous file is kept as .bak, .new is renamed over the file); Load reads it.
+//   PlanProvision  each row in apply order: required rows always; a user's record next, on auto and offer rows (by:user holds
+//           against Auto both ways: removed = skipped, a missing folder cannot tell "removed" from "never installed"; any other
+//           status = wanted where the row does not apply too); else auto rows where they apply; offer/never rows are listed as
+//           skipped. install = no installed record yet. Every row carries its why. PlanJson = the plan Setup reads (the updater's
+//           --components plan --json; AdapterFacts reads its --gpu).
+//   Store   the one install-state file <root>/components-state.json, one record per id {status, by, why}; status wanted = the user
+//           added it, not fetched yet. Save is its one writer (the text goes to .new, the previous file is kept as .bak when it
+//           parses, .new is renamed over the file); Load reads it, a damaged file falls back to .bak's user records.
+//           UserChoices reads the host's "id=removed,id=wanted" list into by:user records.
 #pragma once
 #include "catalogue.h"
 #include "../auto/caps.h"
@@ -29,7 +32,7 @@ namespace pm { namespace components {
 namespace fs = std::filesystem;
 
 struct Facts { uint32_t vendor = 0, device = 0; std::wstring name; std::string package; std::vector<std::string> unlocksOff; };
-enum class Status { Installed, Removed, Failed };
+enum class Status { Installed, Removed, Failed, Wanted };
 enum class By { Auto, User };
 struct Record { Status status = Status::Installed; By by = By::Auto; std::string why; };
 using State = std::map<std::string, Record>;
@@ -105,18 +108,20 @@ inline Plan PlanProvision(const Facts& f, const State& s) {
         const Item& it = kCatalogue[i];
         const auto rec = s.find(it.id);
         const bool installed = rec != s.end() && rec->second.status == Status::Installed;
+        const bool user = rec != s.end() && rec->second.by == By::User && (it.provision == Provision::Auto || it.provision == Provision::Offer);
         std::string why;
         if (it.provision == Provision::Required) why = "required";
+        else if (user && rec->second.status == Status::Removed) { p.skipped.push_back({ int(i), false, "removed by the user" }); continue; }
+        else if (user) why = "added by the user";
         else if (it.provision != Provision::Auto) { p.skipped.push_back({ int(i), false, it.provision == Provision::Offer ? "offered" : "never by itself" }); continue; }
         else if (!Applies(it, f, why)) { p.skipped.push_back({ int(i), false, why }); continue; }
-        else if (rec != s.end() && rec->second.status == Status::Removed && rec->second.by == By::User) { p.skipped.push_back({ int(i), false, "removed by the user" }); continue; }
         else why = "applies here";
         p.want.push_back({ int(i), !installed, why });
     }
     return p;
 }
 // the plan as JSON (the updater's --components plan --json, Setup reads it): {"want": [...], "skipped": [...]}, each row in apply
-// order {id, install, source, unlock (UnlockNames), why}
+// order {id, install, source, unlock (UnlockNames), community, why}
 inline std::string PlanJson(const Facts& f, const Plan& p) {
     std::string t = "{";
     for (const auto* list : { &p.want, &p.skipped }) {
@@ -124,7 +129,7 @@ inline std::string PlanJson(const Facts& f, const Plan& p) {
         for (const Action& a : *list) {
             const Item& it = kCatalogue[a.row];
             t += std::string(&a == list->data() ? "" : ", ") + "{\"id\": \"" + JsonEscape(it.id) + "\", \"install\": " + (a.install ? "true" : "false") +
-                 ", \"source\": \"" + JsonEscape(it.source) + "\", \"unlock\": \"" + JsonEscape(UnlockNames(it, f)) + "\", \"why\": \"" + JsonEscape(a.why) + "\"}";
+                 ", \"source\": \"" + JsonEscape(it.source) + "\", \"unlock\": \"" + JsonEscape(UnlockNames(it, f)) + "\", \"community\": " + (it.community ? "true" : "false") + ", \"why\": \"" + JsonEscape(a.why) + "\"}";
         }
     }
     return t + "]}";
@@ -132,8 +137,41 @@ inline std::string PlanJson(const Facts& f, const Plan& p) {
 
 // ------------------------------------------------------------------ Store
 inline constexpr const char* kStateFile = "components-state.json";
-inline constexpr const char* kStatus[] = { "installed", "removed", "failed" };
+inline constexpr const char* kStatus[] = { "installed", "removed", "failed", "wanted" };
 inline constexpr const char* kBy[] = { "auto", "user" };
+// the records of a state text (through the one JSON reader, json.h); false = not a state file (damaged)
+inline bool RecordsFromText(const std::string& text, State& s) {
+    JValue v; std::string err;
+    const JValue* recs = JsonParse(text, v, err) ? v.get("records") : nullptr;
+    if (!recs || recs->type != JValue::Object) return false;
+    for (const auto& [id, r] : recs->o) {
+        Record x;
+        for (size_t i = 0; i < std::size(kStatus); i++) if (r.str("status") == kStatus[i]) x.status = Status(i);
+        x.by = r.str("by") == kBy[1] ? By::User : By::Auto;
+        x.why = r.str("why");
+        s[id] = x;
+    }
+    return true;
+}
+inline std::string ReadText(const fs::path& p, bool& there) {
+    std::ifstream in(p, std::ios::binary); there = bool(in);
+    std::stringstream b; if (in) b << in.rdbuf();
+    return b.str();
+}
+// the host's choices "id=removed,id=wanted" (a catalogue id each) as by:user records over s; false = a malformed or unknown entry
+inline bool UserChoices(std::string_view spec, State& s) {
+    for (std::string_view e = spec; !e.empty();) {
+        const size_t c = (std::min)(e.find(','), e.size()); const std::string_view one = e.substr(0, c); e.remove_prefix((std::min)(c + 1, e.size()));
+        const size_t eq = one.find('=');
+        if (eq == std::string_view::npos || CatalogueIndex(one.substr(0, eq)) < 0) return false;
+        const std::string_view st = one.substr(eq + 1);
+        if (st != kStatus[int(Status::Removed)] && st != kStatus[int(Status::Wanted)]) return false;
+        Record& r = s[std::string(one.substr(0, eq))];
+        const Status want = st == kStatus[int(Status::Removed)] ? Status::Removed : Status::Wanted;
+        if (r.by != By::User || (want == Status::Removed) != (r.status == Status::Removed)) r = { want, By::User, "the user's choice in Setup" };
+    }
+    return true;
+}
 inline std::string StateText(const State& s) {
     std::string t = "{\"version\": 1, \"records\": {";
     bool first = true;
@@ -143,33 +181,30 @@ inline std::string StateText(const State& s) {
     }
     return t + "\n}}\n";
 }
-// the one writer: <file>.new, then the previous file copied to <file>.bak, then .new renamed over the file
+// the one writer: <file>.new, then the previous file copied to <file>.bak when it parses (a damaged file never replaces a good
+// .bak), then .new renamed over the file
 inline bool Save(const fs::path& root, const State& s) {
     const fs::path f = root / kStateFile, n = fs::path(f).concat(".new"), b = fs::path(f).concat(".bak");
     std::error_code e;
     fs::create_directories(root, e);
     { std::ofstream o(n, std::ios::binary | std::ios::trunc); o << StateText(s); if (!o.flush()) return false; }
-    if (fs::exists(f, e)) fs::copy_file(f, b, fs::copy_options::overwrite_existing, e);
+    bool there = false; State old;
+    if (RecordsFromText(ReadText(f, there), old)) fs::copy_file(f, b, fs::copy_options::overwrite_existing, e);
     if (e) return false;
     fs::rename(n, f, e);
     return !e;
 }
-// ok = false: the file is there and damaged (CM3: the .bak fallback); no file = an empty state
+// no file = an empty state; ok = false: the file is there and damaged, and the state is .bak's user records (the only records
+// not derivable from disk: a removal or an addition by the user)
 inline State Load(const fs::path& root, bool* ok = nullptr) {
-    State s; if (ok) *ok = true;
-    std::ifstream in(root / kStateFile, std::ios::binary);
-    if (!in) return s;
-    std::stringstream b; b << in.rdbuf();
-    JValue v; std::string err;
-    const JValue* recs = JsonParse(b.str(), v, err) ? v.get("records") : nullptr;
-    if (!recs || recs->type != JValue::Object) { if (ok) *ok = false; return s; }
-    for (const auto& [id, r] : recs->o) {
-        Record x;
-        for (size_t i = 0; i < std::size(kStatus); i++) if (r.str("status") == kStatus[i]) x.status = Status(i);
-        x.by = r.str("by") == kBy[1] ? By::User : By::Auto;
-        x.why = r.str("why");
-        s[id] = x;
-    }
+    State s, bak; if (ok) *ok = true;
+    bool there = false;
+    const fs::path f = root / kStateFile;
+    if (RecordsFromText(ReadText(f, there), s) || !there) return s;
+    if (ok) *ok = false;
+    s.clear();
+    if (RecordsFromText(ReadText(fs::path(f).concat(".bak"), there), bak))
+        for (const auto& [id, r] : bak) if (r.by == By::User) s[id] = r;
     return s;
 }
 } }  // namespace pm::components

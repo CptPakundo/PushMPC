@@ -9,20 +9,21 @@ namespace pm { namespace components {
 enum class Type { Core, Route, Engine, Model, Tool };
 enum class Provision { Required, Auto, Offer, Never };
 // needs, package, unlocks: "|"-separated; fact: "col" or "col=value"; an unlock "@col" = the unlock named by that fact's value
-struct Item { const char* id; Type type; Provision provision; const char* needs; const char* fact; const char* package; const char* unlocks; const char* source; };
+// community: a community port or unlock (Setup's -ExperimentalExtras No removes every such row by the user)
+struct Item { const char* id; Type type; Provision provision; const char* needs; const char* fact; const char* package; const char* unlocks; const char* source; bool community; };
 inline constexpr Item kCatalogue[] = {
-    { "runtime", Type::Core, Provision::Required, "", "", "", "", "release" },
-    { "core", Type::Core, Provision::Required, "runtime", "", "", "", "release" },
-    { "filter", Type::Core, Provision::Required, "core", "", "", "", "release" },
-    { "plexnative", Type::Route, Provision::Offer, "", "", "", "", "release" },
-    { "vsplugin", Type::Route, Provision::Offer, "", "", "", "", "release" },
-    { "xess", Type::Engine, Provision::Auto, "runtime", "xess", "", "XessFg|XessSr", "executor:xess-fetch.ps1" },
-    { "zluda-vsr", Type::Engine, Provision::Auto, "runtime", "zludaVsr", "AMD", "ZludaVsr", "pin:nvidia-vfx-pin.json#wheels" },
-    { "dlssg-port", Type::Engine, Provision::Auto, "runtime", "dlssgPort", "NVIDIA", "@dlssgPort", "pin:dlssg-port-pin.json#zip" },
-    { "helixsr-fg", Type::Engine, Provision::Auto, "runtime", "hlxFg", "", "HelixFg", "pin:runtime-pins.json#HelixSR.parts.Fg" },
-    { "helixsr-fsr4lite", Type::Engine, Provision::Auto, "runtime", "hlxFsr4=1", "", "HlxFsr4", "pin:runtime-pins.json#HelixSR.parts.Fsr4Lite" },
-    { "helixsr-fsr4full", Type::Engine, Provision::Auto, "runtime", "hlxFsr4=2", "", "HlxFsr4", "pin:runtime-pins.json#HelixSR.parts.Fsr4Full" },
-    { "fsr-sdk", Type::Engine, Provision::Auto, "runtime", "", "AMD", "Fsr4Int8", "pin:runtime-pins.json#FidelityFX" },
+    { "runtime", Type::Core, Provision::Required, "", "", "", "", "release", false },
+    { "core", Type::Core, Provision::Required, "runtime", "", "", "", "release", false },
+    { "filter", Type::Core, Provision::Required, "core", "", "", "", "release", false },
+    { "plexnative", Type::Route, Provision::Offer, "", "", "", "", "release", false },
+    { "vsplugin", Type::Route, Provision::Offer, "", "", "", "", "release", false },
+    { "xess", Type::Engine, Provision::Auto, "runtime", "xess", "", "XessFg|XessSr", "executor:xess-fetch.ps1", false },
+    { "zluda-vsr", Type::Engine, Provision::Auto, "runtime", "zludaVsr", "AMD", "ZludaVsr", "pin:nvidia-vfx-pin.json#wheels", false },
+    { "dlssg-port", Type::Engine, Provision::Auto, "runtime", "dlssgPort", "NVIDIA", "@dlssgPort", "pin:dlssg-port-pin.json#zip", true },
+    { "helixsr-fg", Type::Engine, Provision::Auto, "runtime", "hlxFg", "", "HelixFg", "pin:runtime-pins.json#HelixSR.parts.Fg", true },
+    { "helixsr-fsr4lite", Type::Engine, Provision::Auto, "runtime", "hlxFsr4=1", "", "HlxFsr4", "pin:runtime-pins.json#HelixSR.parts.Fsr4Lite", true },
+    { "helixsr-fsr4full", Type::Engine, Provision::Auto, "runtime", "hlxFsr4=2", "", "HlxFsr4", "pin:runtime-pins.json#HelixSR.parts.Fsr4Full", true },
+    { "fsr-sdk", Type::Engine, Provision::Auto, "runtime", "", "AMD", "Fsr4Int8", "pin:runtime-pins.json#FidelityFX", false },
 };
 // family >= 0: that family's row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)
 struct Fact { int family; const char* chip; const char* key; const char* value; };

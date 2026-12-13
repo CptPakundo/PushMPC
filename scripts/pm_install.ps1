@@ -651,13 +651,14 @@ function Get-UnlocksOff {
 }
 # The component engine's plan for this PC (logic/components over schema/components.json): PushMpcUpdater.exe --components plan --json
 # for the adapter (Get-GpuInfo: the PUSHMPC_TEST_GPU stand-in or this PC's), the runtime package ($GpuVendor), the unlocks switched off
-# and the install folder's removed records. The exe: -UpdaterExe, else the one next to this script (the package's), else the installed
-# one; none, or no plan from it, stops Setup. One run per input.
+# the install folder's records (a damaged file: its .bak's user records) and the user's Setup choices over them (Get-UserChoices; -Save
+# writes them there: install). The exe: -UpdaterExe, else the one next to this script (the package's), else the installed one; none, or
+# no plan from it, stops Setup. One run per input.
 $ComponentPlans = @{}
-function Get-ComponentPlan {
+function Get-ComponentPlan([string]$Choices = (Get-UserChoices), [switch]$Save) {
     $g = Get-GpuInfo; $off = @(Get-UnlocksOff) -join ','
     $a = @('--components', 'plan', '--json', '--gpu', ('{0:X4}:{1:X4}:{2}' -f [int]$g.Vendor, [int]$g.Device, $g.Name), '--package', "$GpuVendor") + @(if ($off) { '--unlocks-off', $off }) +
-         @(if ($InstallDir -and (Test-Path -LiteralPath (Join-Path $InstallDir 'components-state.json'))) { '--install-dir', $InstallDir })
+         @(if ($InstallDir) { '--install-dir', $InstallDir }) + @(if ($Choices) { '--user', $Choices }) + @(if ($Save) { '--save' })
     $key = $a -join '|'
     if ($ComponentPlans.ContainsKey($key)) { return $ComponentPlans[$key] }
     $exe = @($UpdaterExe, (Join-Path $PSScriptRoot 'PushMpcUpdater.exe'), $(if ($InstallDir) { Join-Path $InstallDir 'PushMpcUpdater.exe' })) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
@@ -668,20 +669,20 @@ function Get-ComponentPlan {
     [void]$p.Start(); $out = $p.StandardOutput.ReadToEnd(); $p.WaitForExit()
     $plan = $null; try { $plan = $out | ConvertFrom-Json } catch { }
     if ($p.ExitCode -ne 0 -or -not $plan -or $null -eq $plan.want) { Fail "PushMpcUpdater.exe --components plan gave no plan (exit $($p.ExitCode)): $out" }
+    if ($Save) { $ComponentPlans.Clear() }   # the state changed: every plan read before it is stale
     $ComponentPlans[$key] = $plan
     return $plan
 }
-# The rows Setup fetches here: the plan's, with the user's Setup choices over it (-Xess Yes / No; -ExperimentalExtras No: the community
-# rows; -FidelityFx Sdk240 / Package). WORKAROUND until CM3 records those choices as removed/by:user: they name rows here.
-function Get-WantedComponents {
-    $plan = Get-ComponentPlan; $in = @($plan.want | ForEach-Object id)
-    $choice = @{ 'xess' = "$Xess"; 'fsr-sdk' = @{ Sdk240 = 'Yes'; Package = 'No' }["$FidelityFx"] }
-    if ($ExperimentalExtras -eq 'No') { foreach ($id in 'dlssg-port', 'helixsr-fg', 'helixsr-fsr4lite', 'helixsr-fsr4full') { $choice[$id] = 'No' } }
-    @(@($plan.want) + @($plan.skipped) | Where-Object { $choice[$_.id] -eq 'Yes' -or ($choice[$_.id] -ne 'No' -and $in -contains $_.id) })
+# The user's Setup choices as the engine's by:user records (id=removed|wanted): -Xess Yes / No, -FidelityFx Sdk240 / Package, and
+# -ExperimentalExtras No = every community row of the catalogue removed; Auto = no record (an earlier choice stays).
+function Get-UserChoices {
+    $c = @(@(@{ Yes = 'xess=wanted'; No = 'xess=removed' }["$Xess"], @{ Sdk240 = 'fsr-sdk=wanted'; Package = 'fsr-sdk=removed' }["$FidelityFx"]) | Where-Object { $_ })
+    if ($ExperimentalExtras -eq 'No') { $p = Get-ComponentPlan ''; $c += @(@($p.want) + @($p.skipped) | Where-Object community | ForEach-Object { "$($_.id)=removed" }) }
+    $c -join ','
 }
-function Test-ComponentPicked([string]$id) { [bool]@(Get-WantedComponents | Where-Object id -eq $id).Count }
+function Test-ComponentPicked([string]$id) { [bool]@((Get-ComponentPlan).want | Where-Object id -eq $id).Count }
 # the wanted rows' parts, by their pin key's last name (helixsr-* -> Fg, Fsr4Lite, Fsr4Full), in catalogue order
-function Get-WantedParts([string]$like) { @(Get-WantedComponents | Where-Object id -like $like | ForEach-Object { ($_.source -split '\.')[-1] }) }
+function Get-WantedParts([string]$like) { @((Get-ComponentPlan).want | Where-Object id -like $like | ForEach-Object { ($_.source -split '\.')[-1] }) }
 function Add-XessSdk([string]$dest) {
     if (-not (Test-ComponentPicked 'xess')) { return }
     $fetch = Join-Path $PSScriptRoot 'xess-fetch.ps1'
@@ -719,7 +720,7 @@ function Add-ZludaVsrFile([string]$dest) {
 # The port's unlock on this GPU: the plan's dlssg-port row (its chip's row, GTX 16 Turing: TU116 / TU117, else its family's: schema/gpu.json
 # dlssgPort, as the core's DlssgPortUnlock); '' when not fetched here.
 function Add-DlssgPort([string]$dest) {
-    $unlock = "$((Get-WantedComponents | Where-Object id -eq 'dlssg-port').unlock)"
+    $unlock = "$(((Get-ComponentPlan).want | Where-Object id -eq 'dlssg-port').unlock)"
     if (-not $unlock) { return }
     $pinFile = Join-Path $PSScriptRoot 'dlssg-port-pin.json'
     if (-not (Test-Path $pinFile)) { Warn 'dlssg-port-pin.json is not next to the installer: no DLSS-G on this card'; return }
@@ -870,7 +871,7 @@ function Write-RuntimeManifest([string]$dest, $pkg, [string]$extraNote, [string]
 # succeed), Has = the files that show it is there, Add = its step; paths relative to the runtime. The one list read by
 # Test-RuntimeCurrent, Prepare-Runtime's small fetch and the plan's fetches line. AMD's FSR SDK 2.4.0 is no row: it replaces package files.
 function Get-RuntimeAddons {
-    $w = @(Get-WantedComponents); $ids = @($w | ForEach-Object id); $pin = Join-Path $PSScriptRoot 'dlssg-port-pin.json'
+    $w = @((Get-ComponentPlan).want); $ids = @($w | ForEach-Object id); $pin = Join-Path $PSScriptRoot 'dlssg-port-pin.json'
     $u = "$(($w | Where-Object id -eq 'dlssg-port').unlock)"; $hx = @(Get-WantedParts 'helixsr-*')
     $p = if ($u -and (Test-Path $pin)) { Read-Json $pin }; $pd = if ($p) { 'runtime\experimental\' + ($p.folder -replace '/', '\') }
     @([pscustomobject]@{ Name = 'XeSS'; Want = $ids -contains 'xess'; Needs = @(); Has = @('runtime_local\intel\experimental\libxess.dll'); Add = 'Add-XessSdk' }
@@ -927,16 +928,19 @@ function Use-EarlierChoices($state) {
     if ($again) { Info "graphics card changed: the FSR SDK and PushFlow runtime choices are made again for this PC's graphics card ($GpuVendor runtime package)" }
     # PushFlow's runtime: kept (and fetched again after a failed download) when the first install chose it for this card
     if (-not $again -and $Pmml -eq 'Auto' -and $c.pmml -ne 'Yes' -and -not (Get-StateValue $state 'pmmlInstalled')) { $script:Pmml = 'No'; Info 'PushFlow runtime: this install did not have it, so a repair or update does not download it (-Pmml Yes adds it)' }
-    if (-not $again -and $FidelityFx -eq 'Auto' -and $c.fsr -eq 'Package') { $script:FidelityFx = 'Package' }
+    # an earlier record's FSR SDK No (made on an AMD card: other cards always recorded Package) becomes the engine's fsr-sdk removed/by:user
+    # record at this install's save (Get-UserChoices); the choices record no longer holds it
+    if ($was -eq 'AMD' -and -not $again -and $FidelityFx -eq 'Auto' -and $c.PSObject.Properties['fsr'] -and $c.fsr -eq 'Package') { $script:FidelityFx = 'Package' }
     if ($PlexSwap -eq 'Auto' -and $c.plex -eq 'No') { $script:PlexSwap = 'No' }
     if ($MpvBuild -eq 'Auto' -and $c.PSObject.Properties['mpvbuild'] -and $c.mpvbuild -eq 'No') { $script:MpvBuild = 'No' }
     if ($LibmpvSwap -eq 'Auto' -and $c.PSObject.Properties['libmpv'] -and $c.libmpv -eq 'No') { $script:LibmpvSwap = 'No' }
 }
+# the choices that have no catalogue row yet (PushFlow runtime, Plex, PushMPC's mpv, libmpv: CM5 / CM8); the catalogue rows' choices are
+# the engine's by:user records (Get-ComponentPlan -Save)
 function Save-Choices($state) {
-    $fsr = if ($FidelityFx -eq 'Package' -or $GpuVendor -ne 'AMD') { 'Package' } else { 'Auto' }
     $gi = Get-GpuInfo
     $pm = if ($Pmml -ne 'No' -and @(Get-PmmlEps (Get-GpuFamily $gi) $gi).Count) { 'Yes' } else { 'No' }
-    Set-StateValue $state 'choices' ([pscustomobject][ordered]@{ vendor = $GpuVendor; pmml = $pm; fsr = $fsr; plex = $(if ($PlexSwap -eq 'No') { 'No' } else { 'Yes' })
+    Set-StateValue $state 'choices' ([pscustomobject][ordered]@{ vendor = $GpuVendor; pmml = $pm; plex = $(if ($PlexSwap -eq 'No') { 'No' } else { 'Yes' })
         mpvbuild = $(if ($MpvBuild -eq 'No') { 'No' } else { 'Yes' }); libmpv = $(if ($LibmpvSwap -eq 'No') { 'No' } else { 'Yes' }) })
 }
 function Get-StagedRuntime($pkg) { Join-Path $InstallDir "staging\runtime-$($pkg.Version)" }
