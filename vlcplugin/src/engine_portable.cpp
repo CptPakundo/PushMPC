@@ -12,7 +12,7 @@
 #include "../../logic/settings/core_wire.h"   // FromAbi: pm_engine_cfg.hud_lock as the HudLock row's value
 #include "engine_portable.h"
 #include "portable_engine.h"
-#include "backend.h"   // pmvs::DecidePortableK: the same Auto rule as the mpv route
+#include "backend.h"   // pm::DecidePortable: the same Auto rule as every portable route
 #include "held_dedup.h" // held frames: PushFPS's duplicate test on the quarter-size luma (CPU engine)
 #include <algorithm>
 #include <chrono>
@@ -486,8 +486,8 @@ extern "C" int pm_engine_decide(pm_engine *e, int smoother, double src_fps, doub
 #endif
     // the calibration costs one motion estimation and one generated frame; cached per (engine kind, size, depth)
     static std::mutex mu;
-    static std::map<std::tuple<bool, int, int, int, int, int>, std::pair<double, double>> cache;
-    double me = 0, gen = 0;
+    static std::map<std::tuple<bool, int, int, int, int, int>, pmvs::portable::Calibration> cache;   // GPU: me and gen only
+    pmvs::portable::Calibration cal;
     bool ok = true;
     if (smoother != PM_SMOOTHER_OFF) {
         std::lock_guard<std::mutex> lock(mu);
@@ -497,19 +497,18 @@ extern "C" int pm_engine_decide(pm_engine *e, int smoother, double src_fps, doub
 #ifdef PMVS_GPU
             if (e->gpu) {
                 GpuForget(e);
-                const pmvs::gpu::GpuCalibration cal = pmvs::gpu::CalibrateGpu(*e->g);
-                ok = cal.ok;
-                it = cache.emplace(key, std::make_pair(cal.meMs, cal.genMs)).first;
+                const pmvs::gpu::GpuCalibration g = pmvs::gpu::CalibrateGpu(*e->g);
+                ok = g.ok;
+                pmvs::portable::Calibration c; c.meMs = g.meMs; c.genMs = g.genMs;
+                it = cache.emplace(key, c).first;
             } else
 #endif
-            {
-                const pmvs::portable::Calibration cal = pmvs::portable::Calibrate(e->width, e->height, e->bits, e->threads, pm::wire::CpuLevel(e->quality));
-                it = cache.emplace(key, std::make_pair(cal.meMs, cal.genMs)).first;
-            }
+                it = cache.emplace(key, pmvs::portable::Calibrate(e->width, e->height, e->bits, e->threads, pm::wire::CpuLevel(e->quality))).first;
         }
-        me = it->second.first; gen = it->second.second;
+        cal = it->second;
     }
-    const pmvs::PortableK k = pmvs::DecidePortableK(smoother, src_fps, display_hz, e->height, me, gen, e->gpu, e->fullscreen == 1 ? 0.0 : -1.0, pmvs::VrrActive(e->fullscreen));
+    const pm::PortablePlan k = pm::DecidePortable({ smoother, src_fps, display_hz, e->height, pmvs::VrrActive(e->fullscreen), e->gpu != 0,
+                                                    e->fullscreen == 1 ? 0.0 : -1.0, false, pmvs::portable::PairMs(cal, HudMode(e->hudLock) != 0), cal.genMs });
     std::string pre = ok ? "" : "GPU trial run failed; ";
 #ifdef PM_APPLE_MODULE
     if (!appleWhy.empty()) pre += "VideoToolbox not used (" + appleWhy + "); ";
@@ -518,24 +517,6 @@ extern "C" int pm_engine_decide(pm_engine *e, int smoother, double src_fps, doub
     return k.k;
 }
 
-extern "C" int pm_engine_decide_k(int smoother, double src_fps, double display_hz, int width, int height, int bits,
-                                  int threads, int quality, char *why, size_t whysize)
-{
-    static std::mutex mu;
-    static std::map<std::tuple<int, int, int, int, int>, pmvs::portable::Calibration> cache;
-    pmvs::portable::Calibration cal;
-    if (smoother != PM_SMOOTHER_OFF) {
-        std::lock_guard<std::mutex> lock(mu);
-        auto key = std::make_tuple(width, height, bits, threads, quality);
-        auto it = cache.find(key);
-        if (it == cache.end())
-            it = cache.emplace(key, pmvs::portable::Calibrate(width, height, bits, threads, quality)).first;
-        cal = it->second;
-    }
-    const pmvs::PortableK k = pmvs::DecidePortableK(smoother, src_fps, display_hz, height, cal.meMs, cal.genMs, false, -1, pmvs::VrrActive(-1));
-    SetErr(why, whysize, k.why);
-    return k.k;
-}
 
 // ---- zero copy (pm_engine.h): VA-API dmabufs straight into the GPU engine and back
 #ifdef PM_DMABUF

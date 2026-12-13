@@ -65,9 +65,9 @@ public:
         const double srcFps = st.fps_num > 0 && st.fps_den > 0 ? double(st.fps_num) / st.fps_den : 0;
         const double displayHz = std::atof(Opt(o, "display_fps", "0").c_str());
         const GpuCalibration cal = s.enable && s.smoother == PM_SMOOTHER_AUTO ? CalibrateGpu(m_eng) : GpuCalibration{};
-        const PortableK pk = s.enable ? DecidePortableK(s.smoother, srcFps, displayHz, m_h, cal.ok ? cal.meMs : 1.0, cal.ok ? cal.genMs : 1.0, true,
-                                                       Opt(o, "display_fs") == "1" ? 0.0 : -1.0, VrrActive(Opt(o, "display_fs").empty() ? -1 : std::atoi(Opt(o, "display_fs").c_str())))   // pushmpc-native.lua; vrr_probe.h
-                                      : PortableK{ 1, 0, 0, "PushMPC is off (Enable = 0)" };
+        const pm::PortablePlan pk = s.enable ? pm::DecidePortable({ s.smoother, srcFps, displayHz, m_h, VrrActive(Opt(o, "display_fs").empty() ? -1 : std::atoi(Opt(o, "display_fs").c_str())), true,
+                                                                    Opt(o, "display_fs") == "1" ? 0.0 : -1.0, false, cal.ok ? cal.meMs : 1.0, cal.ok ? cal.genMs : 1.0 })   // pushmpc-native.lua; vrr_probe.h
+                                             : pm::PortablePlan{ pm::PortablePlan::Off, 1, 0, 0, "PushMPC is off (Enable = 0)" };
         m_k = std::clamp(pk.k, 1, kPortableMaxK);
         m_dedup = m_k > 1 && s.dedup != 0;
         m_cadence.Configure(m_k, m_dedup ? kDedupLookahead : 0, 0);

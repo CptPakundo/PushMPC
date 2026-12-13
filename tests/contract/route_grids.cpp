@@ -6,7 +6,7 @@
 //   nvl      pmvs::nvl::Decide (vsplugin/engines/nvidia-linux/nvl_auto.h), the Linux NVIDIA backend: GPU class x source
 //            fps x display Hz x source height x VRR x preset x HDR case, plus a settings sub-grid. The cost input is the
 //            card factor of the GPU row (CardFactor of its name), as the engine feeds it.
-//   portable pmvs::DecidePortableK (vsplugin/src/backend.h), the CPU / Vulkan engines' multiplier: source fps x display Hz
+//   portable pm::DecidePortable (logic/auto/portable_k.h), the CPU / Vulkan engines' multiplier: source fps x display Hz
 //            x source height x (motion ms, generated-frame ms) x VRR (1 on, 0 off, -1 unknown) x GPU engine, plus the
 //            fixed and off settings.
 //   pmml     pmml::choose() (pmml/src/autobench.cpp), the ML engines' pick from measured candidate costs: candidate set x cost
@@ -81,7 +81,7 @@ LOGIC_MODULE(portable) {
     struct Cost { const char* id; double me, gen; };
     const Cost kCosts[] = { { "c2+1", 2, 1 }, { "c6+3", 6, 3 }, { "c15+8", 15, 8 } };   // motion ms + ms per generated frame
     auto row = [&](int smoother, double fps, double hz, int h, const Cost& c, int vrr, bool gpu) {
-        const pmvs::PortableK r = pmvs::DecidePortableK(smoother, fps, hz, h, c.me, c.gen, gpu, -1, vrr);
+        const pm::PortablePlan r = pm::DecidePortable({ smoother, fps, hz, h, vrr, gpu, -1, false, c.me, c.gen });
         t += "s" + std::to_string(smoother) + "/" + Num(fps) + "/" + Num(hz) + "/" + std::to_string(h) + "/" + c.id + "/vrr" + std::to_string(vrr) +
              (gpu ? "/gpu," : "/cpu,") + std::to_string(r.k) + "\n";
     };

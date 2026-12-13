@@ -28,9 +28,9 @@
 #include <cstdio>
 #include <string>
 #include <vector>
-#include "../../logic/auto/cadence.h"   // the cadence rule, the best multiplier on this screen
+#include "../../logic/auto/portable_k.h"   // DecidePortable: Auto's plan for the portable engines; kPortableMaxK; cadence.h
 #include "../../logic/settings/settings_abi.h"   // PM_SMOOTHER_AUTO / _OFF
-#include "vrr_probe.h"   // LinuxVrrActive: VRR for Auto's cadence (DecidePortableK callers)
+#include "vrr_probe.h"   // LinuxVrrActive: VRR for Auto's cadence (DecidePortable callers)
 
 namespace pmvs {
 
@@ -38,7 +38,7 @@ namespace pmvs {
 // PushMPC's ceiling PUSHCORE_MAX_MULTIPLIER (pushmpc/include/pushmpc/pushcore_abi.h, VFG16's), which this pure header
 // cannot include on every platform; pushmpc_vs.cpp and the mpv engine static_assert that the two agree. The engines
 // place generated frames at t = j / k for any k.
-inline constexpr int kPortableMaxK = 16;
+using pm::kPortableMaxK;
 
 enum class BackendKind { Nvidia, Portable, Rife, Apple, Ml };
 inline const char* BackendName(BackendKind k) { return k == BackendKind::Nvidia ? "nvidia" : k == BackendKind::Rife ? "rife" : k == BackendKind::Apple ? "apple" : k == BackendKind::Ml ? "ml" : "portable"; }
@@ -358,17 +358,8 @@ inline BackendChoice SelectBackend(std::string requested, const BackendProbe& p)
     return r;
 }
 
-// ------------------------------------------------------------------------------------------------ the CPU budget
-// The portable engine runs in VapourSynth's getFrame, one source frame at a time: per source frame it costs one motion
-// estimation (both ways) and k - 1 generated frames. That must fit in kCpuShare of the source frame interval (the
-// decoder, mpv's own work and the copies need the rest). Auto also caps the multiplier at 2 above 1080p.
-inline constexpr double kCpuShare = 0.6;
-inline constexpr int kAutoMaxHeightFull = 1080;
-struct PortableK { int k = 1; double costMs = 0, budgetMs = 0; std::string why; };
-// The player's own work per shown frame on the GPU (its scaling and presentation, a window's desktop composition):
-// PushMpcAuto.h measured 0.33 ms per shown 4K frame for the composition on an RTX 5090; the GPUs these engines run on
-// are taken as about 3x slower (prior). It counts against the GPU engine's budget only (the CPU engine's budget is CPU time).
-inline constexpr double kPortableShowMs4k = 1.0;
+// ------------------------------------------------------------------------------------------------ the multiplier
+// Auto's plan for the portable engines is logic/auto/portable_k.h DecidePortable.
 // The multiplier up to maxK (all of which fit) that is best at a fixed refresh (cadence.h BestOnScreen); displayHz <= 0: maxK as it is
 inline int CadenceK(int maxK, double srcFps, double displayHz)
 {
@@ -445,52 +436,6 @@ int VfgOnlyEstimate(std::vector<R> rows, const VfgOnlyAsk& q, Choose choose, OnB
     if (fits) *fits = c.ok;
     return VfgPinnedMultiplier(c.ok ? MlAutoK(q.fixedK, c.multiplier, fps, q.displayHz) : 0, c.ok, q.pinned, gatePassed, pinK);
 }
-// smoother: 0 Auto, 1 off, 2..kPortableMaxK fixed (the same words as the registry's Smoother); displayHz <= 0: unknown (Auto then
-// aims at x2)
-// gpu: the GPU engine (no cap at 2 above 1080p: its costs are measured the same way, the cap was the CPU's)
-// showMs: the player's GPU work per shown frame (< 0: the prior kPortableShowMs4k at a 16:9 picture of this height)
-// showMs 0: the player is full screen (no composition). vrr: 1 = variable refresh runs (vrr_probe.h; any multiplier that
-// fits, the larger), 0 / -1 = a fixed refresh (known / assumed): Auto takes the best one on screen (cadence.h: 240 Hz: 5x
-// rather than an uneven 6x-9x), and one new frame per refresh needs kFixedRefreshSpareMs more.
-inline PortableK DecidePortableK(int smoother, double srcFps, double displayHz, int height, double meMs, double genMs, bool gpu = false, double showMs = -1, int vrr = -1)
-{
-    PortableK r;
-    if (srcFps <= 0) srcFps = 23.976;
-    r.budgetMs = 1000.0 / srcFps * kCpuShare;
-    if (showMs < 0) showMs = kPortableShowMs4k * (double(height) * double(height) * 16.0 / 9.0) / (3840.0 * 2160.0);
-    auto cost = [&](int k) { return k <= 1 ? 0.0 : meMs + (k - 1) * genMs + (gpu ? k * showMs : 0.0); };
-    const bool anyRate = vrr == 1 || displayHz <= 0;   // no fixed refresh to keep to
-    auto spare = [&](int k) { return pm::EveryRefresh(displayHz, anyRate, srcFps * k) ? pm::kFixedRefreshSpareMs : 0.0; };
-    char b[256];
-    if (smoother == PM_SMOOTHER_OFF) { r.k = 1; r.why = "Smoother off: no frame generation"; return r; }
-    if (smoother >= 2) {
-        r.k = std::min(smoother, kPortableMaxK); r.costMs = cost(r.k);
-        snprintf(b, sizeof(b), "x%d (your setting); measured %.1f ms per source frame of %.1f ms%s", r.k, r.costMs, r.budgetMs,
-                 r.costMs > r.budgetMs ? (gpu ? ": over the budget, expect dropped frames" : ": over the CPU budget, expect dropped frames") : "");
-        r.why = b;
-        return r;
-    }
-    const int displayK = displayHz > 0 ? std::clamp(int(std::floor(displayHz / srcFps + 0.02)), 1, kPortableMaxK) : 2;
-    const int cap = !gpu && height > kAutoMaxHeightFull ? 2 : kPortableMaxK;
-    const int want = std::min(displayK, cap);
-    int lastFit = 1;
-    pm::BestOnScreen best;
-    for (int c = 2; c <= want; ++c) {
-        if (cost(c) + spare(c) > r.budgetMs) break;
-        lastFit = c;
-        best.Offer(c, displayHz, anyRate, srcFps);
-    }
-    const int k = std::max(1, best.k);
-    r.k = k; r.costMs = cost(k);
-    if (want <= 1) snprintf(b, sizeof(b), "Auto: the display (%.2f Hz) is not faster than the source (%.3f fps): x1", displayHz, srcFps);
-    else if (k == 1) snprintf(b, sizeof(b), gpu ? "Auto: the GPU path is too slow here (x2 needs %.1f ms per source frame, budget %.1f ms): x1" : "Auto: the CPU is too slow here (x2 needs %.1f ms per source frame, budget %.1f ms): x1", cost(2), r.budgetMs);
-    else snprintf(b, sizeof(b), "Auto: x%d (display x%d%s%s; %.1f ms per source frame of %.1f ms; motion %.1f ms, each generated frame %.1f ms%s)", k, displayK,
-                  cap < displayK ? ", capped at x2 above 1080p" : "", lastFit > k ? (vrr == 0 ? ", the even cadence at a fixed refresh" : ", the even cadence at a fixed refresh (assumed)") : vrr == 1 ? ", VRR" : "", r.costMs, r.budgetMs, meMs, genMs,
-                  gpu ? ", the player's share per shown frame included" : "");
-    r.why = b;
-    return r;
-}
-
 // ------------------------------------------------------------------------------------------------ GPU upscaling
 // The GPU engine upscales luma with NIS or FSR1 (EASU + RCAS) and chroma bicubic, to the target: the screen (mpv's
 // display resolution, when the script passes it), 1440p, 4K or 5K, keeping the aspect ratio, even sizes. Nothing is

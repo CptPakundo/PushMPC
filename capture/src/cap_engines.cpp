@@ -6,7 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include "backend.h"            // DecidePortableK (vsplugin/src)
+#include "backend.h"            // DecidePortable (logic/auto/portable_k.h), the settings (vsplugin/src)
 #include "platform.h"           // ReadSetting, the settings' parsers
 #include "../../pushmpc/include/pushmpc/pm_data_root.h"   // pm::MlRuntimeDirA, pm::DataRoots
 #include "portable_engine.h"
@@ -50,21 +50,12 @@ public:
         m_pq = r.pq;
         if (!m_e.Configure(c, why)) return false;
         const auto cal = pmvs::portable::Calibrate(r.w, r.h, r.bits, m_e.Threads(), c.quality);
-        const double fps = r.srcFps > 0 ? r.srcFps : 23.976, hz = r.displayHz > 0 ? r.displayHz : 60;
-        const double perSource = hz / fps;   // screen refreshes per source frame
-        const double budget = 1000.0 / fps * pmvs::kCpuShare;
-        const double anyT = cal.meMs + std::max(0.0, std::ceil(perSource) - 1) * cal.genMs;
-        char b[320];
-        if (r.smoother == PM_SMOOTHER_AUTO && anyT <= budget) {
-            m_steps = 0;
-            std::snprintf(b, sizeof(b), "PushFPS portable engine on the CPU (%d threads), every screen refresh its own frame (%.1f of %.1f ms per source frame)",
-                          m_e.Threads(), anyT, budget);
-        } else {
-            const auto pk = pmvs::DecidePortableK(r.smoother, fps, hz, r.h, cal.meMs, cal.genMs, false);
-            m_steps = r.smoother == PM_SMOOTHER_AUTO ? pk.k : 0;
-            std::snprintf(b, sizeof(b), "PushFPS portable engine on the CPU (%d threads): %s", m_e.Threads(), pk.why.c_str());
-        }
-        m_desc = std::string(b) + "; HUD Lock " + pmvs::hudlock::ModeName(c.hudLock);
+        // capture renders any timestep per refresh; the display's rate, else 60 Hz
+        const auto pk = pm::DecidePortable({ r.smoother, r.srcFps, r.displayHz > 0 ? r.displayHz : 60, r.h, -1, false, -1, true,
+                                             pmvs::portable::PairMs(cal, c.hudLock != 0), cal.genMs });
+        m_steps = pk.mode == pm::PortablePlan::EveryRefresh || r.smoother != PM_SMOOTHER_AUTO ? 0 : pk.k;
+        m_desc = "PushFPS portable engine on the CPU (" + std::to_string(m_e.Threads()) + " threads)" + (pk.mode == pm::PortablePlan::EveryRefresh ? ", " : ": ") +
+                 pk.why + "; HUD Lock " + pmvs::hudlock::ModeName(c.hudLock);
         return true;
     }
     std::string Describe() const override { return m_desc; }

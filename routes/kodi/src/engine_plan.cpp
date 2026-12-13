@@ -1,6 +1,7 @@
 // engine_plan.cpp: does PushMPC decode the main video, with which engine, output size and multiplier
 #include "adapter.h"
 #include "../../../pushmpc/include/pushmpc/pm_data_root.h"   // the data root from the names table; pm::MlRuntimeDirA
+#include "../../../logic/auto/portable_k.h"   // PortableLimits: Auto's share of a source frame
 
 extern "C" double pm_display_hz(void);   // display_hz.c
 
@@ -11,7 +12,7 @@ constexpr int kMinSide = 16;             // a smaller picture stays with Kodi
 constexpr int kMaxBits = 10;
 constexpr double kRateTolerance = 0.05;  // timestamps this close to the stream's rate change nothing
 constexpr int kAnimeMaxLines = 1080;     // the anime upscalers take pictures up to here
-constexpr double kBudget = 0.6;          // an upscaled frame may take this share of a source frame (Auto's multiplier: the same)
+constexpr double kBudget = pm::PortableLimits{}.share;   // an upscaled frame may take Auto's share of a source frame
 constexpr int kFixedFrom = 9;            // multipliers from here are taken as set, not decided by the engine
 enum { kNoUpscaler, kNis, kFsr1 };       // EngineCfg::upscaler
 

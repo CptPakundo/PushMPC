@@ -63,19 +63,14 @@ void pm_engine_forget(pm_engine *e);          /* a seek or a gap: no pair until 
 void pm_engine_stats_get(const pm_engine *e, pm_engine_stats *out);
 int pm_engine_threads(const pm_engine *e);
 
-/* Auto: the multiplier for this source on this display within the CPU budget (vsplugin's DecidePortableK rule).
- * smoother: 0 Auto, 1 off, 2..8 fixed. display_hz <= 0: unknown. Measures the engine once at this size (cached per
- * size). why: a one-line explanation for the log. */
-/* Auto for an open engine: its own measured costs (the GPU engine has no x2 cap above 1080p) */
+/* Auto for an open engine (logic/auto/portable_k.h DecidePortable): its own measured costs, cached per size; smoother: 0 Auto,
+ * 1 off, 2..8 fixed; display_hz <= 0: unknown; why: a one-line explanation for the log */
 int pm_engine_decide(pm_engine *e, int smoother, double src_fps, double display_hz, char *why, size_t whysize);
 /* 1 = the player is full screen, 0 = windowed, -1 = unknown (before pm_engine_decide; Auto counts a window's composition) */
 void pm_engine_set_fullscreen(pm_engine *e, int fullscreen);
 const char *pm_engine_name(const pm_engine *e);
 /* the open log line of HUD Lock as the running engine has it: "HUD Lock: auto" / "on" / "off" (and why it does not run) */
 const char *pm_engine_hud(const pm_engine *e);
-
-int pm_engine_decide_k(int smoother, double src_fps, double display_hz, int width, int height, int bits, int threads,
-                       int quality, char *why, size_t whysize);
 
 /* ---- zero copy (Linux): a VA-API surface exported as a dmabuf (DRM PRIME 2, separate layers) goes straight into the GPU
  * engine, and a generated frame straight into one (pm_dmabuf_vk.cpp: VK_EXT_external_memory_dma_buf +

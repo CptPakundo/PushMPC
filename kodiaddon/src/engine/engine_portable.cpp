@@ -1,7 +1,7 @@
 // pm_engine on vsplugin's portable engine (vsplugin/engines/portable, PushFPS's portable core). See pm_engine.h.
 #include "pm_engine.h"
 #include "portable_engine.h"
-#include "backend.h"   // pmvs::DecidePortableK: the same Auto rule as the mpv route
+#include "backend.h"   // pm::DecidePortable: the same Auto rule as every portable route
 #include "held_dedup.h" // held frames: PushFPS's duplicate test on the quarter-size luma
 #include "hud_planes.h"   // hudlock::FromTri: the HudLock row's value as pushmpc::hud::Mode
 #include "../../../logic/settings/core_wire.h"   // FromAbi: pm_engine_cfg.hud_lock as the HudLock row's value
@@ -85,7 +85,7 @@ extern "C" void pm_engine_stats_get(const pm_engine *e, pm_engine_stats *out)
 extern "C" int pm_engine_threads(const pm_engine *e) { return e->eng.Threads(); }
 
 extern "C" int pm_engine_decide_k(int smoother, double src_fps, double display_hz, int width, int height, int bits,
-                                  int threads, int quality, char *why, size_t whysize)
+                                  int threads, int quality, int hud_lock_runs, char *why, size_t whysize)
 {
     // the calibration costs one motion estimation and one generated frame; cache it per (size, depth, quality)
     static std::mutex mu;
@@ -99,7 +99,8 @@ extern "C" int pm_engine_decide_k(int smoother, double src_fps, double display_h
             it = cache.emplace(key, pmvs::portable::Calibrate(width, height, bits, threads, quality)).first;
         cal = it->second;
     }
-    const pmvs::PortableK k = pmvs::DecidePortableK(smoother, src_fps, display_hz, height, cal.meMs, cal.genMs, false, -1, pmvs::VrrActive(-1));
+    const pm::PortablePlan k = pm::DecidePortable({ smoother, src_fps, display_hz, height, pmvs::VrrActive(-1), false, -1, false,
+                                                    pmvs::portable::PairMs(cal, hud_lock_runs != 0), cal.genMs });
     SetErr(why, whysize, k.why);
     return k.k;
 }

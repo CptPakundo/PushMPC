@@ -1,6 +1,6 @@
 // CpuBackend: PushFPS's portable engine (vsplugin/engines/portable) behind pmeng. Planar YUV 4:2:0 goes in as it is;
 // NV12 / P010 (the formats hardware frames download to) are de-interleaved into scratch planes, and the output is
-// written back in the caller's format. The multiplier is the VapourSynth route's rule (backend.h DecidePortableK: the
+// written back in the caller's format. The multiplier is every portable route's rule (portable_k.h DecidePortable: the
 // display's multiple within the CPU budget this machine measures); smoother=N fixes it.
 // Dedup (as the GPU routes, vsplugin/engines/gpu/cadence.h, with the same rules): a frame that repeats the last distinct
 // picture (PushFPS's duplicate test: no 4x4 block of the quarter-size luma changed by 3 codes, mean under 0.8) is not
@@ -64,8 +64,9 @@ public:
         const double displayHz = std::atof(Opt(o, "display_fps", "0").c_str());
 
         const portable::Calibration cal = CalibrateCached(m_w, m_h, m_bits, s.threads, s.quality);
-        const PortableK pk = s.enable ? DecidePortableK(s.smoother, srcFps, displayHz, m_h, portable::PairMs(cal, s.hudLock != 0), cal.genMs, false, -1, VrrActive(Opt(o, "display_fs").empty() ? -1 : std::atoi(Opt(o, "display_fs").c_str())))   // vrr_probe.h
-                                      : PortableK{ 1, 0, 0, "PushMPC is off (Enable = 0)" };
+        const pm::PortablePlan pk = s.enable ? pm::DecidePortable({ s.smoother, srcFps, displayHz, m_h, VrrActive(Opt(o, "display_fs").empty() ? -1 : std::atoi(Opt(o, "display_fs").c_str())),   // vrr_probe.h
+                                                                    false, -1, false, portable::PairMs(cal, s.hudLock != 0), cal.genMs })
+                                             : pm::PortablePlan{ pm::PortablePlan::Off, 1, 0, 0, "PushMPC is off (Enable = 0)" };
         m_k = std::clamp(pk.k, 1, kPortableMaxK);
         m_dedup = m_k > 1 && s.dedup != 0;
         portable::Config c; c.width = m_w; c.height = m_h; c.bits = m_bits; c.threads = s.threads; c.quality = s.quality;
