@@ -116,6 +116,12 @@ inline const LadderOrder& OrderOf(Ref r)
 }
 inline const LadderOrder& OrderOf(std::string_view id) { return OrderOf(Resolve(id)); }
 inline const std::string& IdOf(Ref r) { static const std::string none; const Entry* e = EntryOf(r); return e ? e->id : none; }
+// S19 (F-b): the text every preset menu shows for an entry: its name; a rejected one also says why and which preset Auto runs instead
+inline std::string MenuName(const Entry& e)
+{
+    const Entry* run = e.err.empty() ? nullptr : EntryOf(Resolve(e.id));
+    return !run ? e.name : e.name + " (not loaded: " + e.err + "; Auto uses " + run->name + ")";
+}
 
 } // namespace pm::policy
 
