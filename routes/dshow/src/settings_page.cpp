@@ -33,24 +33,13 @@ public:
     HRESULT OnApplyChanges() override { return Guarded("PushMPC page Apply", E_FAIL, [&] { return ApplyImpl(); }); }
     HRESULT ActivateImpl()
     {
+        { Controls c{ *this }; pm::Settings none; pm::PageRows(pm::PageFill<Controls>{ c }, none, false); }   // the descriptors' words
         FillCombo(m_Dlg, IDC_PM_SMOOTH, { L"Auto", L"Off", L"2x", L"3x", L"4x", L"5x", L"6x", L"7x", L"8x", L"9x", L"10x", L"11x", L"12x", L"13x", L"14x", L"15x", L"16x" });
         FillCombo(m_Dlg, IDC_PM_SHARP, { L"Auto", L"Off", L"Level 1", L"Level 2", L"Level 3", L"Level 4" });
         // Neural Rendering's own drop-down (the general Auto never turns it on): Off, the four presets (each runs NR's own
         // Auto), Custom (pm::NrPageIndex order; W4a; the user's words without "Auto - ": W4d)
         FillCombo(m_Dlg, IDC_PM_CLEAN, { pm::NrPageLabel(0), pm::NrPageLabel(1), pm::NrPageLabel(2), pm::NrPageLabel(pm::NrPageIndex(pm::kNrAuto, pm::NrPreset(2))), pm::NrPageLabel(4), pm::NrPageLabel(pm::kNrPageCustom) });
-        FillCombo(m_Dlg, IDC_PM_HDR, { L"Auto", L"Off", L"On" });
-        FillCombo(m_Dlg, IDC_PM_HDRBOOST, { L"Auto", L"Off", L"Low", L"Medium", L"High" });
-        FillCombo(m_Dlg, IDC_PM_HDRMETHOD, { L"Auto (PushMPC curve)", L"RTX Video HDR" });
         FillCombo(m_Dlg, IDC_PM_DISPPEAK, { L"Auto", L"400", L"600", L"1000" });
-        FillCombo(m_Dlg, IDC_PM_OSD, { L"Off", L"Brief at start", L"Always" });
-        FillCombo(m_Dlg, IDC_PM_OSDDETAIL, { L"Basic", L"Detailed", L"Detailed + stats" });   // pm::OsdDetail order
-        FillCombo(m_Dlg, IDC_PM_BATTERY, { L"Light", L"Same as plugged in" });
-        FillCombo(m_Dlg, IDC_PM_OSDCORNER, { L"Top left", L"Top right" });   // P873: pm::OsdCorner order
-        // what Auto spends the GPU on first (pm::AutoPreset order: Visuals, Smoothness)
-        FillCombo(m_Dlg, IDC_PM_PRESET, { pm::AutoPresetLabel(pm::AutoPreset::Visuals), pm::AutoPresetLabel(pm::AutoPreset::Smoothness) });
-        FillCombo(m_Dlg, IDC_PM_FGQ, { L"Auto", L"Low", L"Medium", L"High" });
-        FillCombo(m_Dlg, IDC_PM_TARGET, { L"Screen", L"1440p", L"4K", L"5K" });
-        FillCombo(m_Dlg, IDC_PM_STRENGTH, { pm::StrengthLabel(pm::CleanStrength::Subtle), pm::StrengthLabel(pm::CleanStrength::Balanced), pm::StrengthLabel(pm::CleanStrength::Strong) });   // Light / Medium / Strong (W4a)
         FillCombo(m_Dlg, IDC_PM_NRHDR, { L"Off", L"On" });   // pm::PinIdx order
         // a greyed combo gets no mouse messages: its row's label (SS_NOTIFY, never greyed) carries the same tooltip, so the row says why
         for (const auto& [ids, tip] : { std::pair{ std::array{ IDC_PM_STRENGTH, IDC_PM_STRENGTH_LBL }, L"How strongly Neural Rendering works on the picture. Needs Neural Rendering set to Custom." },
@@ -59,15 +48,7 @@ public:
             for (int id : ids) m_tips.Add(m_Dlg, id, tip);
         // Veyra's HDR curve presets need no playback: the core is loaded once here (as Import does; a failed runtime check loads nothing)
         { std::wstring err; const Runtime rt = ResolveRuntime(ReadConfig()); if (rt.error.empty()) LoadApi(rt, err); }
-        // RTX VSR model family: standard (balanced), high bitrate (keeps detail), streaming (cleans hardest)
-        FillCombo(m_Dlg, IDC_PM_STYLE, { L"Auto", L"Standard", L"Keep detail", L"Clean hard" });
         FillCapsCombos();
-        FillCombo(m_Dlg, IDC_PM_VRR, { L"Auto", L"Assume VRR", L"Assume fixed" });
-        FillCombo(m_Dlg, IDC_PM_DEBAND, { L"Auto", L"Off", L"On" });
-        FillCombo(m_Dlg, IDC_PM_GRAIN, { L"Auto", L"Off", L"On" });
-        FillCombo(m_Dlg, IDC_PM_DBSTR, { L"Low", L"Medium", L"High" });
-        FillCombo(m_Dlg, IDC_PM_ANIM, { L"Auto", L"Off", L"On" });
-        FillCombo(m_Dlg, IDC_PM_ANIMMODE, { L"Auto", L"Full", L"Camera only", L"Off" });
         FillCombo(m_Dlg, IDC_PM_FLASH, { pm::kHoldTransientsAuto ? L"Auto (on)" : L"Auto (off)", L"Off", L"On" });   // HoldTransients
         FillCombo(m_Dlg, IDC_PM_POPIN, { pm::kHoldUnexplainedAuto ? L"Auto (on)" : L"Auto (off)", L"Off", L"On" });   // HoldUnexplained (P55)
         FillCombo(m_Dlg, IDC_PM_SUBHOLD, { (g_coreFeatures & PUSHCORE_FEATURE_SUBTITLE_HOLD_AUTO) && pmu::ReadUnlockMode(pmu::Unlock::SubtitleHoldAuto) != pmu::UnlockMode::Off ? L"Auto (on text)" : pm::kSubtitleHoldAuto ? L"Auto (on)" : L"Auto (off)", L"Off", L"On" });
@@ -307,6 +288,7 @@ private:
         void setText(int id, const std::wstring& s) { SetDlgItemTextW(p.m_Dlg, id, s.c_str()); }
         std::string curve() const { return p.CurveSel(); }
         void setCurve(const std::string& id) { p.FillCurve(id); }
+        void fill(int id, const std::vector<std::wstring>& items) { SendDlgItemMessageW(p.m_Dlg, id, CB_RESETCONTENT, 0, 0); for (const auto& t : items) SendDlgItemMessageW(p.m_Dlg, id, CB_ADDSTRING, 0, LPARAM(t.c_str())); }
     };
     void Show(const pm::Settings& s)
     {

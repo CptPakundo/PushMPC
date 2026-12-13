@@ -572,7 +572,7 @@ function genSettings(t) {
     bits('kHost', hostsOfRoutes(t)); bits('kEngine', engines); bits('kStage', Object.keys(t.stages).filter((x) => x !== 'none')); bits('kHold', t.holds);
     const lists = [...new Set(R.map((x) => x.list).filter(Boolean))], listName = (x) => 'List::' + (x.list ? x.list[0].toUpperCase() + x.list.slice(1) : 'None');
     L.push('', `enum class List { None, ${lists.map((x) => x[0].toUpperCase() + x.slice(1)).join(', ')} };   // where a text row's words come from, beside the table's own`);
-    L.push('struct Word { const char* word; double v; const char* means; };   // means = the canonical word an alias stands for',
+    L.push('struct Word { const char* word; double v; const char* means; const char* say = nullptr; };   // means = the canonical word an alias stands for; say = what a person reads for a canonical word (the row\'s say; nullptr: the word)',
         '// a second value name older builds read and write (stored.h): writes = the old word per value, reads = the old words,',
         '// the last nAll - nReads of them only where the row itself has no value', 'struct Mirror { const char* key; const Word* writes; int nWrites; const Word* reads; int nReads, nAll; };',
         'struct Before { int version; double v, means; };   // a value stored under an older SettingsVersion stands for another one',
@@ -590,7 +590,7 @@ function genSettings(t) {
         'struct Spelling { const char* word; const char* means; };', `inline constexpr Spelling kTyped[] = { ${t.typed.map(([w, m]) => (t.onOff.some(([a]) => a === w) ? fail(`typed ${w}: an onOff spelling, kept there only`) : `{"${c(w)}", "${c(m)}"}`)).join(', ')} };`, '');
     for (const x of R) {
         const num = (v) => (x.ctype === 'string' ? '0' : v);
-        const ws = [...x.words.map(([w, v]) => `{"${c(w)}", ${num(v)}, nullptr}`),
+        const ws = [...x.words.map(([w, v]) => `{"${c(w)}", ${num(v)}, nullptr${x.say && x.say[w] !== undefined ? `, "${c(x.say[w])}"` : ''}}`),
             ...x.aliases.map(([a, to]) => `{"${c(a)}", ${num(x.val.get(to))}, "${c(to)}"}`)];
         const plain = (l) => l.map(([w, v]) => `{"${c(w)}", ${v}, nullptr}`);
         if (ws.length) L.push(`inline constexpr Word kWords_${x.field}[] = { ${ws.join(', ')} };`);
