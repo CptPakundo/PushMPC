@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <iterator>
+#include <optional>
 #include <set>
 #include <sstream>
 
@@ -1035,15 +1036,32 @@ int RegisterTask(bool remove) {
     return rc;
 }
 
+// the component store's lock (logic/components: held from Load to Save by every writer): LockFileEx on <dir>\components-state.lock,
+// which is never deleted; it waits for another holder and is released when the handle closes or the process ends (never stale)
+struct StoreLock {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    explicit StoreLock(const std::wstring& dir) {
+        EnsureDir(dir);
+        h = CreateFileW((dir + L"\\" + Widen(pm::components::kLockFile)).c_str(), GENERIC_READ | GENERIC_WRITE,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        OVERLAPPED o{};
+        if (h != INVALID_HANDLE_VALUE && !LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &o)) { CloseHandle(h); h = INVALID_HANDLE_VALUE; }
+    }
+    ~StoreLock() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
+    explicit operator bool() const { return h != INVALID_HANDLE_VALUE; }
+};
 // --components plan --json: the component engine's plan for the adapter, package and unlocks switched off Setup passes, with the
 // records of --install-dir's components-state.json (none without it; a damaged file: its .bak's user records) and the user's
 // choices (--user id=removed|wanted,...) over them; --save writes that state into --install-dir (the store's one writer) before
-// the plan is printed. stdout = PlanJson. 64: bad arguments, 1: the state could not be written.
+// the plan is printed, under the store's lock from Load to Save. stdout = PlanJson. 64: bad arguments, 1: the state could not be written.
 int ComponentsPlan() {
     namespace pc = pm::components;
     pc::Facts f; f.package = Narrow(g.package);
+    const bool args = g.arg1 == L"plan" && pc::AdapterFacts(g.gpu, f) && !(g.save && g.installDir.empty());
+    std::optional<StoreLock> lock;
+    if (args && g.save && !lock.emplace(g.installDir)) { Out(L"components-state.lock in " + g.installDir + L" could not be locked"); return 1; }
     pc::State s = g.installDir.empty() ? pc::State{} : pc::Load(g.installDir);
-    if (g.arg1 != L"plan" || !pc::AdapterFacts(g.gpu, f) || !pc::UserChoices(Narrow(g.user), s) || (g.save && g.installDir.empty())) {
+    if (!args || !pc::UserChoices(Narrow(g.user), s)) {
         Out(L"--components plan --json --gpu <vendor hex:device hex:name> [--package ...] [--unlocks-off a,b] [--install-dir <dir>] [--user id=removed|wanted,...] [--save]"); return 64;
     }
     const std::string off = Narrow(g.unlocksOff);
@@ -1063,7 +1081,8 @@ struct WinFetch : pm::components::Fetch {
 };
 // --components run --op <op> --id <id> --json --install-dir <dir> --pins <file> [--with-dependants]: the operation engine's executor
 // (logic/components/operations.h) on --install-dir, by the user: one JSON line per file step, then the result line. --pins holds the
-// rows' files in the one pinned shape (until a row's own source resolves to it). 64: bad arguments, 1: refused or failed.
+// rows' files in the one pinned shape (until a row's own source resolves to it). Under the store's lock; a process holding a module of
+// --install-dir refuses it (the update loop's holder check). 64: bad arguments, 1: refused or failed, 2: in use.
 int ComponentsRun() {
     namespace pc = pm::components;
     pc::Request rq; rq.id = Narrow(g.id); rq.withDependants = g.withDependants;
@@ -1074,6 +1093,11 @@ int ComponentsRun() {
         Out(L"--components run --op install|repair|uninstall|reinstall|fresh --id <id> --json --install-dir <dir> --pins <file> [--with-dependants]"); return 64;
     }
     rq.op = pc::Op(op);
+    const StoreLock lock(g.installDir);
+    if (!lock) { Out(L"components-state.lock in " + g.installDir + L" could not be locked"); return 1; }
+    std::wstring who;
+    for (auto& h : FindHolders({ g.installDir })) who += (who.empty() ? L"" : L", ") + h.name + Format(L" (pid %lu)", h.pid);
+    if (!who.empty()) { pc::Result in; in.why = "in use by " + Narrow(who); Out(Widen(pc::ResultJson(rq, in))); return 2; }
     WinFs fsys; WinFetch fetch;
     const pc::Result r = pc::Execute(g.installDir, rq, files, fsys, fetch, [](const char* step, const std::string& id, const std::string& rel) { Out(Widen(pc::ProgressJson(step, id, rel))); });
     Out(Widen(pc::ResultJson(rq, r)));

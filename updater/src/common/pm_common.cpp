@@ -354,7 +354,11 @@ DWORD SessionOf(DWORD pid) { DWORD s = 0; ProcessIdToSessionId(pid, &s); return 
 }
 std::vector<Holder> FindHolders(const std::vector<std::wstring>& dirs0) {
     std::vector<std::wstring> dirs;
-    for (auto d : dirs0) { if (!d.empty() && d.back() != L'\\') d += L'\\'; dirs.push_back(d); }
+    for (auto d : dirs0) {   // full Windows form (a C:/x argument as C:\x), the form module paths have
+        wchar_t full[MAX_PATH * 2]; const DWORD n = d.empty() ? 0 : GetFullPathNameW(d.c_str(), DWORD(_countof(full)), full, nullptr);
+        if (n && n < _countof(full)) d = full;
+        if (!d.empty() && d.back() != L'\\') d += L'\\'; dirs.push_back(d);
+    }
     std::vector<Holder> out;
     DWORD me = GetCurrentProcessId(), mySession = SessionOf(me);
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
