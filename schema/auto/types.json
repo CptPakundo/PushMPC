@@ -1,6 +1,7 @@
 {
   "format": 1,
   "minBinary": "1.0.0",
+  "defaultPolicy": "visuals",
   "types": [
     {"id": "fg.on", "kind": "ordinal", "onScreen": "frameRate", "reach": "swap", "requires": [], "label": "Frame generation", "tip": "Generated frames between the video's own frames. Turning it off is the last step.", "impls": [{"provider": "push.fg", "levels": [{"id": "on", "native": "on"}, {"id": "off", "native": "off"}]}]},
     {"id": "fg.multiplier", "kind": "ordinal", "onScreen": "frameRate", "reach": "live", "requires": ["fg.on"], "label": "Extra frames", "tip": "How many frames are generated per video frame. The levels depend on the screen's refresh rate.", "impls": [{"provider": "push.fg", "levels": "context"}]},

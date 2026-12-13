@@ -722,6 +722,9 @@ const lit = (s) => '"' + cEsc(s) + '\\n"';
 // S8b W2: the binary's one version home, carried into the logic side (which may not include the filter's header)
 const binaryVersion = () => (/#define PUSHMPC_VERSION_STR "([^"]+)"/.exec(fs.readFileSync(path.join(root, 'filter/src/version.h'), 'utf8')) || fail('filter/src/version.h: no PUSHMPC_VERSION_STR'))[1];
 function genPolicy() {
+    // S19 (F-c): the preset row's default and the policy set's defaultPolicy are one value in two files (held equal here)
+    const def = JSON.parse(fs.readFileSync(path.join(root, 'schema/auto/types.json'), 'utf8')).defaultPolicy, row = settingsTable().settings.find((r) => r.list === 'policy');
+    if (!row || row.default !== def) fail(`settings.json: the policy row's default is not types.json defaultPolicy "${def}"`);
     const L = [`// ${POLHEAD}`, '#pragma once', '', 'namespace pm { namespace policy { namespace builtin {', '',
         'struct File { const char* id; const char* bytes; };   // id "types" = types.json; others = a built-in preset', '',
         `inline constexpr const char* kBinaryVersion = "${binaryVersion()}";   // this binary's version (filter/src/version.h): the files are read with it`, '',

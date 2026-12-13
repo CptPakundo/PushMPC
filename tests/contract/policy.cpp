@@ -77,6 +77,11 @@ LOGIC_MODULE(policy) {
         const bool refused = over.report.rfind("REFUSED", 0) == 0 && &Current() == &user;
         std::printf("  policy: S18 over the handle: %s\n", over.report.substr(0, 60).c_str());
         CHECK(refused);
+        // S19 (F-c): an id neither loaded nor based on a loaded one resolves to the set's declared default, not to a name in code
+        { Set d = Build({}); d.def = "smoothness"; Install(std::move(d)); }
+        const std::string S19_default = IdOf(Resolve("no-such-policy"));
+        if (S19_default != "smoothness") std::printf("  policy: S19 unknown id -> %s\n", S19_default.c_str());
+        CHECK(S19_default == "smoothness");
         Install(Build({}));
         if (ids != "smoothness visuals") std::printf("  policy: S13 listed: %s\n", ids.c_str());
         if (!kept) std::printf("  policy: S13 default install replaced the user set\n");

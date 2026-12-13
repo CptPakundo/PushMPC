@@ -12,6 +12,7 @@ inline constexpr File kFiles[] = {
         "{\n"
         "  \"format\": 1,\n"
         "  \"minBinary\": \"1.0.0\",\n"
+        "  \"defaultPolicy\": \"visuals\",\n"
         "  \"types\": [\n"
         "    {\"id\": \"fg.on\", \"kind\": \"ordinal\", \"onScreen\": \"frameRate\", \"reach\": \"swap\", \"requires\": [], \"label\": \"Frame generation\", \"tip\": \"Generated frames between the video's own frames. Turning it off is the last step.\", \"impls\": [{\"provider\": \"push.fg\", \"levels\": [{\"id\": \"on\", \"native\": \"on\"}, {\"id\": \"off\", \"native\": \"off\"}]}]},\n"
         "    {\"id\": \"fg.multiplier\", \"kind\": \"ordinal\", \"onScreen\": \"frameRate\", \"reach\": \"live\", \"requires\": [\"fg.on\"], \"label\": \"Extra frames\", \"tip\": \"How many frames are generated per video frame. The levels depend on the screen's refresh rate.\", \"impls\": [{\"provider\": \"push.fg\", \"levels\": \"context\"}]},\n"

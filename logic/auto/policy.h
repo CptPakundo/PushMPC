@@ -37,7 +37,7 @@ struct Hold { std::string type; bool autoGap = true; double ms = 0; std::string 
 struct LossRow { std::string type, provider; int fromTier = 0, toTier = 0; std::string content; double loss = 0; std::string source, confidence; };
 struct Types {
     int format = 0;
-    std::string minBinary;
+    std::string minBinary, defaultPolicy;   // defaultPolicy: the set's fallback id when neither a stored id nor its basedOn is loaded
     std::vector<Type> types;
     std::vector<Hold> holds;
     std::vector<LossRow> loss;
@@ -184,8 +184,9 @@ inline bool versionLe(const std::string& a, const std::string& b, bool& ok) {
 inline bool parseTypesRaw(const std::string& bytes, const std::string& binaryVersion, const Declared* declared, Types& out, std::string& err) {
     using namespace detail;
     JValue r;
-    if (!readJson(bytes, r, err) || !onlyKeys(r, {"format", "minBinary", "types", "holds", "loss"}, "types", err)
-        || !getInt(r, "format", out.format, "types", err) || !getStr(r, "minBinary", out.minBinary, "types", err)) return false;
+    if (!readJson(bytes, r, err) || !onlyKeys(r, {"format", "minBinary", "defaultPolicy", "types", "holds", "loss"}, "types", err)
+        || !getInt(r, "format", out.format, "types", err) || !getStr(r, "minBinary", out.minBinary, "types", err)
+        || !getStr(r, "defaultPolicy", out.defaultPolicy, "types", err)) return false;
     if (out.format != kFormat) return fail(err, "types: format " + std::to_string(out.format) + " not supported");
     bool vok = false;
     const bool le = versionLe(out.minBinary, binaryVersion, vok);
@@ -478,7 +479,7 @@ inline JValue sequence(const std::vector<Segment>& l) { JValue a = A(); for (aut
 inline std::string format(const Types& t) {
     using namespace detail;
     JValue r = O(), ts = A(), hs = A(), ls = A();
-    add(r, "format", N(t.format)); add(r, "minBinary", S(t.minBinary));
+    add(r, "format", N(t.format)); add(r, "minBinary", S(t.minBinary)); add(r, "defaultPolicy", S(t.defaultPolicy));
     for (auto& x : t.types) {
         JValue o = O(), is = A();
         add(o, "id", S(x.id)); add(o, "kind", S(x.kind)); add(o, "onScreen", S(x.onScreen)); add(o, "reach", S(x.reach));

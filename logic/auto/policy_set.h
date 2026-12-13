@@ -15,7 +15,7 @@ namespace pm::policy {
 
 struct File { std::string name, bytes; };   // a user policy file: its name (stem = the policy's id) and its bytes
 struct Entry { std::string id, name, basedOn; bool user = false, listed = true; LadderOrder order; std::string err; };   // err: why it is not read ("" = readable)
-struct Set { std::vector<Entry> entries; std::string report; uint32_t gen = 0; };   // report: "ok", or each rejected file / failed built-in with its reason
+struct Set { std::vector<Entry> entries; std::string report, def; uint32_t gen = 0; };   // report: "ok", or each rejected file / failed built-in with its reason; def: the set's default id (types.json defaultPolicy)
 // S18 (DR-P1 :61-62): a handle = the installed set's generation (10 bits) and the entry's index in it (6 bits), the 16 bits of the
 // ladder's publish word; a handle names one entry of one set for the whole process (a reload never re-points it)
 constexpr uint32_t kIndexBits = 6, kGenBits = 10, kMaxEntries = 1u << kIndexBits, kMaxSets = 1u << kGenBits;
@@ -48,6 +48,8 @@ inline Set Build(const std::vector<File>& user)
     };
     for (auto& f : builtin::kFiles) if (std::string_view(f.id) != "types") add(f.id, f.bytes, false);
     for (const File& f : user) add(f.name, f.bytes, true);
+    Types t; std::string why; parseTypesRaw(types, builtin::kBinaryVersion, nullptr, t, why); s.def = t.defaultPolicy;
+    if (const Entry* d = Find(s, s.def); !d || !d->err.empty()) s.report += (s.report.empty() ? "" : "; ") + std::string("the default policy \"") + s.def + "\" is not loaded";
     if (s.report.empty()) s.report = "ok"; else s.report = "FAILED " + s.report;
     return s;
 }
@@ -89,14 +91,15 @@ inline const Set& Current()
 }
 // the entries offered in the preset menus (the policy's own "listed"), in the set's order
 inline std::vector<const Entry*> Listed() { std::vector<const Entry*> out; for (const Entry& e : Current().entries) if (e.listed) out.push_back(&e); return out; }
-// a stored id -> its entry: a readable one as it is; else its basedOn when that is readable; else Prefer visuals (the default row word)
+// a stored id -> its entry: a readable one as it is; else its basedOn when that is readable; else the set's declared default (data);
+// else the first entry (only when the default itself failed, which the set's report names)
 inline Ref Resolve(std::string_view id)
 {
     const Set& s = Current();
     const auto at = [&](std::string_view x) -> int { const Entry* e = Find(s, x); return e && e->err.empty() ? int(e - s.entries.data()) : -1; };
     int i = at(id);
     if (const Entry* e = Find(s, id); i < 0 && e) i = at(e->basedOn);
-    if (i < 0) i = at("visuals");
+    if (i < 0) i = at(s.def);
     return Ref{ (s.gen << kIndexBits) | uint32_t(i < 0 ? 0 : i) };
 }
 // the entry a handle names, in the set it was bound in (nullptr: a handle no installed set holds)
