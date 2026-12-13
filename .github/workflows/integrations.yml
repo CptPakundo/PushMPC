@@ -1584,6 +1584,9 @@ jobs:
       - name: Setup's GPU family per adapter name (the one table, as the core)
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/setup_family_test.ps1
+      - name: Setup's GPU family per adapter name (PowerShell 7)
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/setup_family_test.ps1
       - name: Auto plan and capture mode (Windows PowerShell 5.1)
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-autoplan.ps1
