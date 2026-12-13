@@ -83,6 +83,9 @@ CPushMpcFilter::~CPushMpcFilter()
     if (m_csv) fclose(m_csv);
     if (m_admCsv) fclose(m_admCsv);
     if (m_gpuCsv) fclose(m_gpuCsv);
+    if (const pm::step::TickShadow& t = m_tickShadow; t.ticks || t.lost)   // a10: the beside-call's account (a11 reads it)
+        Log(std::format("FG admission shadow (a10): {} ticks compared with the tick's one entry, {} mismatched, {} not comparable (a store lost to a new graph); entry {:.1f} us mean, {:.1f} us max",
+            t.ticks, t.mism, t.lost, t.ticks ? t.sumUs / double(t.ticks) : 0.0, t.maxUs));
     Log(std::format("filter destroyed: teardown {:.1f} ms (threads {:.1f}, watcher + Auto {:.1f}, pushcore {:.1f}, files {:.1f}); the D3D11 objects are released next",
         QpcMs(Qpc() - q0), QpcMs(q1 - q0), QpcMs(q2 - q1), QpcMs(q3 - q2), QpcMs(Qpc() - q3)));
     ExitMark("filter destroyed");
@@ -320,9 +323,25 @@ void CPushMpcFilter::AdmissionTick()
     }
     bool trExcused = false, trSevere = false;
     std::string trBusyNote;   // P343: the busy-lock fallback's figures, appended to the trace's reason (trace only)
+    // a10: the tick's one entry (pm::step::TickDecide) runs beside this composition at every exit, from the facts this tick read and the
+    // state before its entry (refreshed after the rung-2 poll); this composition decides, a differing reason or feed is logged with the
+    // entry's time (the 1st, 2nd, 4th, ... mismatch); a store lost to a new graph is not comparable
+    pm::step::TickFacts tf; tf.flushed = flushed;
+    pm::step::TickState sh{ m_ev, m_pace, m_rungs, m_admBusyRun };
+    bool storeLost = false;
+    auto shadow = [&](const char* why, int feed) {
+        if (storeLost) { ++m_tickShadow.lost; return; }
+        const int64_t t0 = Qpc(); const pm::step::TickOut o = pm::step::TickDecide(sh, tf); const double us = QpcMs(Qpc() - t0) * 1000.0;
+        ++m_tickShadow.ticks; m_tickShadow.sumUs += us; m_tickShadow.maxUs = std::max(m_tickShadow.maxUs, us);
+        if (o.feed == feed && std::string_view(o.why ? o.why : "") == (why ? why : "")) return;
+        if (const uint64_t n = ++m_tickShadow.mism; (n & (n - 1)) == 0)
+            Log(std::format("FG admission shadow (a10): the tick's one entry says '{}' (feed {}), the tick did '{}' (feed {}); entry {:.1f} us; mismatch {} of {} ticks",
+                o.why ? o.why : "no row (held)", o.feed, why ? why : "no row (held)", feed, us, n, m_tickShadow.ticks));
+    };
     // feed: 2 = a judged window (both shadows), 1 = a window the real tick lost (as designed only), 0 = left out by the
     // normal rules too (hold excuse), -1 = the history reset (both)
     auto trace = [&](const char* exitWhy, int feed) {
+        shadow(exitWhy, feed);
         admCsv(exitWhy, feed);   // P455: every exit of the tick, traced or not
         if (!trOn) return;
         std::string built, designed;
@@ -353,8 +372,8 @@ void CPushMpcFilter::AdmissionTick()
     {
         // R22: the exits before the step, pm::step::TickEntry (order and R9's facts gate there); a try-lock: the delivery thread never waits for pushcore
         std::unique_lock<std::mutex> lk(m_coreLock, std::defer_lock);
-        entry = pm::step::TickEntry(m_cfg.admission && m_facts->mult >= 2 && !m_facts->reloading && m_facts->mode == Mode::Active,
-            [&] { rec.lock = lk.try_lock(); return rec.lock != 0; }, [&] { rec.factsSeen = m_factsSeen; rec.factsNow = m_facts.Seen(); return pm::step::FactsMoved(m_factsSeen, uint32_t(rec.factsNow)); }, m_admBusyRun);
+        entry = pm::step::TickEntry(tf.judged = m_cfg.admission && m_facts->mult >= 2 && !m_facts->reloading && m_facts->mode == Mode::Active,
+            [&] { rec.lock = lk.try_lock(); return tf.lock = rec.lock != 0; }, [&] { rec.factsSeen = m_factsSeen; rec.factsNow = m_facts.Seen(); return tf.moved = pm::step::FactsMoved(m_factsSeen, uint32_t(rec.factsNow)); }, m_admBusyRun);
         if (entry == Entry::NotJudged) { pm::step::NotJudged(m_ev); trace("not judged: admission off, single multiplier, reloading or not active (history reset)", -1); return; }
         if (entry == Entry::FactsMoved) { if (lk.owns_lock()) lk.unlock(); trace("skipped: the graph's facts moved since this tick's top (this window is lost)", 1); return; }
         if (entry == Entry::Locked) {
@@ -421,6 +440,7 @@ void CPushMpcFilter::AdmissionTick()
         m_rung2Avail = avail;
         if (!avail && m_rungs.ctl.pos.rung2On) if (const pm::step::Plan lost = pm::step::PlanRung2Lost(m_rungs); LadderStore(lost.ctl)) { pm::step::Commit(m_ev, m_pace, m_rungs, lost, q, QpcFreq()); Log("FG ladder: rung 2 -> normal model (the fast model is not loaded on this graph; level 0 was already sent) [P497]"); }
     }
+    sh.e = m_ev; sh.p = m_pace; sh.r = m_rungs;   // a10: the entry's state after the rung-2 poll's commit
     {
         // P663: the half-step from its sources (k = the running graph k, one load; a busy-lock window uses the last locked
         // stats while the ladder epoch is the same). P667: the half is on (LadderAvailRoundA reads m_ladHalfPub with m_ladHalfFor)
@@ -468,7 +488,7 @@ void CPushMpcFilter::AdmissionTick()
     row.holdExcused = holdExcused;   // P455: the CSV line
     // a06 / a07: the moves through the pure steps (pm::step, logic/auto/step/move.h): Plan, the one store, then Commit. This side fills the
     // facts, stores, sets the grace and the landing clock (other threads read both) and writes the lines
-    pm::step::MoveFacts mf;
+    pm::step::MoveFacts& mf = tf.m;
     {
         const uint32_t landSer = m_ladWakeSerial.load(); const int64_t landQ = m_ladLandQpc.load();   // P749: serial first, then the clock
         mf.q = q; mf.freq = QpcFreq(); mf.level = level; mf.rung2On = m_rung2On.load(); mf.fast = m_rung2Avail.load();
@@ -481,7 +501,7 @@ void CPushMpcFilter::AdmissionTick()
     using pm::step::Move;
     // P498 (d) / P659: the whole step in one store; false = the store lost to a new graph: no bookkeeping, hold, count or line
     auto carry = [&](const pm::step::Plan& mv, const char* dropped) {
-        if (!LadderStore(mv.ctl)) { if (dropped) trace(dropped, -1); return false; }
+        if (!LadderStore(mv.ctl)) { storeLost = true; if (dropped) trace(dropped, -1); return false; }
         const pm::step::Done d = pm::step::Commit(m_ev, m_pace, m_rungs, mv, q, QpcFreq());
         if (d.grace >= 0) m_admGrace = d.grace;
         if (d.landBump) { m_ladLandQpc = Qpc(); m_ladWakeSerial++; }   // P795: the clock first, then the serial (as NewGraph): Auto republishes for the taken ask, no rung until then or 1 s
@@ -520,7 +540,7 @@ void CPushMpcFilter::AdmissionTick()
     // suspicion and the screen gate; this side fills the facts, counts and writes the lines
     const bool screenOn = m_admQpState == 1 && !m_scrCnt.fallback;   // P456: the screen gate decides (not fallen back)
     const double msSinceHandover = trHo ? QpcMs(q - trHo) : -1.0;
-    pm::step::WindowFacts wf;
+    pm::step::WindowFacts& wf = tf.w;
     wf.q = q; wf.freq = QpcFreq(); wf.running = m_State == State_Running; wf.w.level = level; wf.grace = m_admGrace;
     wf.w.pres = pres; wf.w.late = late; wf.w.dropped = dropped; wf.w.lateRaw = rawW; wf.scr = row.scr; wf.screenOn = screenOn; wf.lateLoadHit = lateLoadHit;
     wf.w.holdExcused = holdExcused; wf.holdExempt = HoldExempt(); wf.heldNet = m_heldNet.active;
@@ -538,6 +558,7 @@ void CPushMpcFilter::AdmissionTick()
     auto stepDown = [&](const pm::step::Plan& mv, const char* rule) {
         if (mv.kind == Move::Held) {   // P648 / P681 / P749: no step, reset, count or trace row
             if (mv.postLand && m_ladHoldLogged != mf.landSerial) { m_ladHoldLogged = mf.landSerial; Log("FG ladder: a landing or an upscaler give-up came in and Auto has not republished the upscaler step yet -> no rung for up to 1 s [P749/P773]"); }
+            shadow(nullptr, 2);   // a10: no row, the entry's move is Held too
             return;
         }
         if (!carry(mv, "step down dropped: a new graph came in")) return;
