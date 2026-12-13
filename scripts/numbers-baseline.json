@@ -191,7 +191,7 @@
     "vsplugin/engines/apple/apple_metal.mm": 9,
     "vsplugin/engines/apple/apple_nn.h": 11,
     "vsplugin/engines/gpu/gpu_backend.h": 9,
-    "vsplugin/engines/gpu/gpu_engine.cpp": 157,
+    "vsplugin/engines/gpu/gpu_engine.cpp": 140,
     "vsplugin/engines/gpu/gpu_engine.h": 4,
     "vsplugin/engines/gpu/mac_vk_probe.c": 1,
     "vsplugin/engines/gpu/mac_vk_probe.h": 1,

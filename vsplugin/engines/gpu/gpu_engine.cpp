@@ -36,6 +36,15 @@ double NowMs() { return std::chrono::duration<double, std::milli>(std::chrono::s
 VkDeviceSize Align(VkDeviceSize v, VkDeviceSize a) { return (v + a - 1) / a * a; }
 
 enum P { PPyr0, PPyrDown, PDedup, PMe, PMeFinal, PMad, PFb, PInterp, PNis, PEasu, PRcas, PPack, POfConv, PBlur, PCells, PRepair8, PRepair16, PTap, PHudUpdate, PHudWeight, PHudCompose, PCount };
+// Binding slots as the shaders declare them (hudupdate.comp, hudweight.comp, hudcompose.comp, fbcheck.comp).
+enum HudUpdateSlot : uint32_t { kUpBY, kUpBU, kUpBV, kUpAY, kUpAU, kUpAV, kUpState };
+enum HudWeightSlot : uint32_t { kWtState, kWtWeight, kWtLut, kWtCount };
+enum HudComposeSlot : uint32_t { kCoWeight, kCoAY, kCoAU, kCoAV, kCoOut, kCoMY, kCoMU, kCoMV };
+enum FbSlot : uint32_t { kFbOwn, kFbOther, kFbStats, kFbCons };
+// Pair::stats: 256-byte records; the MAD pass writes record 2, the forward and backward consistency checks 3 and 4.
+constexpr VkDeviceSize kStatsRecord = 256, kStatsMad = 2 * kStatsRecord, kStatsFbF = 3 * kStatsRecord, kStatsFbK = 4 * kStatsRecord;
+// Workgroups that cover n items with groups of `size` (the shader's local_size).
+inline uint32_t Groups(int n, int size) { return uint32_t((n + size - 1) / size); }
 constexpr VkDescriptorType CIS = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, SI = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SB = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                            SBD = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, UB = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, SMP = VK_DESCRIPTOR_TYPE_SAMPLER,
                            SIM = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
@@ -324,8 +333,8 @@ struct Engine::Impl {
     {
         struct { int bx, by, bs; } pb{ fbx, fby, fbs };
         const uint32_t gx = uint32_t((fbx + 7) / 8), gy = uint32_t((fby + 7) / 8);
-        if (!Bind(*this, j, PFb).Buf(0, pr.fieldF).Buf(1, pr.fieldK).Buf(2, pr.stats, 768, 256).Buf(3, pr.consF).Run(&pb, gx, gy, err)) return false;
-        if (!Bind(*this, j, PFb).Buf(0, pr.fieldK).Buf(1, pr.fieldF).Buf(2, pr.stats, 1024, 256).Buf(3, pr.consK).Run(&pb, gx, gy, err)) return false;
+        if (!Bind(*this, j, PFb).Buf(kFbOwn, pr.fieldF).Buf(kFbOther, pr.fieldK).Buf(kFbStats, pr.stats, kStatsFbF, kStatsRecord).Buf(kFbCons, pr.consF).Run(&pb, gx, gy, err)) return false;
+        if (!Bind(*this, j, PFb).Buf(kFbOwn, pr.fieldK).Buf(kFbOther, pr.fieldF).Buf(kFbStats, pr.stats, kStatsFbK, kStatsRecord).Buf(kFbCons, pr.consK).Run(&pb, gx, gy, err)) return false;
         return true;
     }
     int FreeOut() const { for (size_t i = 0; i < outUsed.size(); ++i) if (!outUsed[i]) return int(i); return -1; }
@@ -567,12 +576,12 @@ bool Engine::Impl::HudStep(const Hud::Entry& e, std::string& err)
     if (sample) { vkCmdFillBuffer(j.cb, hud.counts.buf, VkDeviceSize(hud.ring) * 256, 256, 0); Barrier(j.cb); }
     struct { int W, H, fresh, proof; float kRaw, lumaOffset, lumaScale, chromaScale, kRise, kStill, kFade, kProofRise, kProven; } pu{
         cfg.width, cfg.height, fresh ? 1 : 0, int(proof), kRaw, hud.lumaOffset, hud.lumaScale, hud.chromaScale, ph::kRise, ph::kStill, ph::kFade, ph::kProofRise, ph::kProven };
-    if (!Bind(*this, j, PHudUpdate).Img(0, B.y.view).Img(1, B.u.view).Img(2, B.v.view).Img(3, A.y.view).Img(4, A.u.view).Img(5, A.v.view).Img(6, hud.state.view)
-             .Run(&pu, uint32_t((cfg.width + 15) / 16), uint32_t((cfg.height + 7) / 8), err)) { Submit(j, err); return false; }
+    if (!Bind(*this, j, PHudUpdate).Img(kUpBY, B.y.view).Img(kUpBU, B.u.view).Img(kUpBV, B.v.view).Img(kUpAY, A.y.view).Img(kUpAU, A.u.view).Img(kUpAV, A.v.view).Img(kUpState, hud.state.view)
+             .Run(&pu, Groups(cfg.width, 16), Groups(cfg.height, 8), err)) { Submit(j, err); return false; }
     Barrier(j.cb);
     struct { int W, H, count, pad; } pw{ cfg.width, cfg.height, sample ? 1 : 0, 0 };
-    if (!Bind(*this, j, PHudWeight).Img(0, hud.state.view).Img(1, hud.weight.view).Buf(2, hud.lut).Buf(3, hud.counts, VkDeviceSize(hud.ring) * 256, 256)
-             .Run(&pw, uint32_t((cfg.width + 15) / 16), uint32_t((cfg.height + 15) / 16), err)) { Submit(j, err); return false; }
+    if (!Bind(*this, j, PHudWeight).Img(kWtState, hud.state.view).Img(kWtWeight, hud.weight.view).Buf(kWtLut, hud.lut).Buf(kWtCount, hud.counts, VkDeviceSize(hud.ring) * 256, 256)
+             .Run(&pw, Groups(cfg.width, 16), Groups(cfg.height, 16), err)) { Submit(j, err); return false; }
     const uint64_t v = Submit(j, err);
     if (!v) return false;
     if (sample) { hud.countPending = true; hud.pendingRing = hud.ring; hud.countTicket = v; hud.ring ^= 1; }
@@ -609,8 +618,8 @@ bool Engine::Impl::HudCompose(Job& j, const Pair& pr, int mode, int target, int 
         pc.plane = plane;
         const int per = target == 0 ? 4 / bps : 1;
         const int w = plane ? cw : cfg.width, h = plane ? ch : cfg.height;
-        if (!Bind(*this, j, PHudCompose).Img(0, hud.weight.view).Img(1, A.y.view).Img(2, A.u.view).Img(3, A.v.view).Buf(4, outB, outOff, outStride)
-                 .Img(5, midY.view).Img(6, midU.view).Img(7, midV.view).Run(&pc, uint32_t(((w + per - 1) / per + 15) / 16), uint32_t((h + 7) / 8), err)) return false;
+        if (!Bind(*this, j, PHudCompose).Img(kCoWeight, hud.weight.view).Img(kCoAY, A.y.view).Img(kCoAU, A.u.view).Img(kCoAV, A.v.view).Buf(kCoOut, outB, outOff, outStride)
+                 .Img(kCoMY, midY.view).Img(kCoMU, midU.view).Img(kCoMV, midV.view).Run(&pc, Groups(Groups(w, per), 16), Groups(h, 8), err)) return false;
     }
     Barrier(j.cb);
     ++hud.composed;
@@ -1227,7 +1236,7 @@ bool Engine::Impl::MotionOf(int sa, int sb, Pair& pr, bool fresh, bool hint, std
     if (!hint) {
         Barrier(j3.cb);
         struct { int w, h; } pm{ lw[size_t(finest)], lh[size_t(finest)] };
-        if (!Bind(*this, j3, PMad).Img(0, slots[size_t(sa)].pyr[size_t(finest)].view).Img(1, slots[size_t(sb)].pyr[size_t(finest)].view).Buf(2, pr.stats, 512, 256)
+        if (!Bind(*this, j3, PMad).Img(0, slots[size_t(sa)].pyr[size_t(finest)].view).Img(1, slots[size_t(sb)].pyr[size_t(finest)].view).Buf(2, pr.stats, kStatsMad, kStatsRecord)
                  .Run(&pm, uint32_t((pm.w + 15) / 16), uint32_t((pm.h + 15) / 16), err)) return false;
         if (!Consist(j3, pr, err)) return false;
         Mirror(j3, pr);
@@ -1267,7 +1276,7 @@ int Engine::EstimateBegin(int slotA, int slotB, int prevPair, std::string& err)
         if (!ok) return -1;
         if (!I.MotionDir(j, slotA, slotB, prev, true, pr, err) || !I.MotionDir(j, slotB, slotA, prev, false, pr, err)) return -1;
         struct { int w, h; } pm{ I.lw[size_t(I.finest)], I.lh[size_t(I.finest)] };
-        if (!Impl::Bind(I, j, PMad).Img(0, I.slots[size_t(slotA)].pyr[size_t(I.finest)].view).Img(1, I.slots[size_t(slotB)].pyr[size_t(I.finest)].view).Buf(2, pr.stats, 512, 256)
+        if (!Impl::Bind(I, j, PMad).Img(0, I.slots[size_t(slotA)].pyr[size_t(I.finest)].view).Img(1, I.slots[size_t(slotB)].pyr[size_t(I.finest)].view).Buf(2, pr.stats, kStatsMad, kStatsRecord)
                  .Run(&pm, uint32_t((pm.w + 15) / 16), uint32_t((pm.h + 15) / 16), err)) return -1;
         struct { int bx, by, bs; } pb{ I.fbx, I.fby, I.fbs };
         if (!I.Consist(j, pr, err)) return -1;
