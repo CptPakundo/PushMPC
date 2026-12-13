@@ -226,11 +226,15 @@ struct SwapRetry {
     enum class Gate { None, Hold, Due };
     // S6b: the wait's end (0 = no wait: no failure, or the last try spent); the host publishes it lock-free for the delivery thread
     double WaitEndMs() const { return tries > 0 && tries < kTries ? nextMs : 0.0; }
+    double WaitStartMs() const { return WaitEndMs() > 0 ? nextMs - kBackoffMs * double(1 << (tries - 1)) : 0.0; }   // S6c: the failure that started it
     bool Waits(double nowMs) const { return nowMs < WaitEndMs(); }
+    bool HoldsMove(bool multiplierMoves, double nowMs) const { return multiplierMoves && Waits(nowMs); }   // S6c: the one hold term (At, AutoGate's step back)
+    // S6c: the upgrade watch's clock (ms since the upgrade) without the part the wait held: a held step back is taken after the wait
+    double WatchMs(double upSinceMs, double nowMs) const { const double s = nowMs - upSinceMs > WaitStartMs() ? nowMs - upSinceMs : WaitStartMs(), e = nowMs < WaitEndMs() ? nowMs : WaitEndMs(); return e > s ? upSinceMs - (e - s) : upSinceMs; }
     Gate At(uint64_t k, double nowMs, bool inputChange, bool multiplierMoves = false)
     {
         if (inputChange) *this = {};
-        if (Holds(k, nowMs) || (multiplierMoves && Waits(nowMs))) return Gate::Hold;
+        if (Holds(k, nowMs) || HoldsMove(multiplierMoves, nowMs)) return Gate::Hold;
         return tries == 0 || k != key || asked ? Gate::None : Gate::Due;
     }
     void Asked(uint64_t k, bool on) { if (k == key) asked = on; }
@@ -244,7 +248,7 @@ struct SwapRetry {
 enum class AutoExit : uint8_t { Unset, Quick, NoDisplay, NotSteady, Dropped, Stale, UpgradeBack, RouteStays, SameLeave, Lateral, UpgradeHeld, RetryHold, RouteBarred, CostWaits, Apply };
 struct AutoFacts {
     bool quick = false, display = true; GraphFacts graph{ true, false, false, false }; bool legacy = false, health = false, dropped = false;
-    LadderWord tickWord{}, nowWord{}; bool upArmed = false; double upSinceMs = 0.0; LadderPos upPos{};   // the tick's word read, the stale gate's read; the upgrade watch
+    LadderWord tickWord{}, nowWord{}; bool upArmed = false; double upSinceMs = 0.0; LadderPos upPos{}; bool upBackMoves = false;   // the tick's word read, the stale gate's read; the upgrade watch; S6c: the step back's PlanMove.multiplier
     bool inputs = false, gone = false, routeDue = false, grown = false, smootherAuto = false, growStep = false, nrDue = false, same = false, heldEnd = false;
     bool lateral = false, contentChange = false, overNow = false, up = false, capOnlyInput = false, askLowered = false, inputsBase = false, partSame = true;
     SwapRetry retry{}; uint64_t retryKey = 0; double retryNowMs = 0.0; bool displayMoved = false, multiplierMoves = false;   // S2e: the retry state as the tick read it (before its At); S6a: PlanMove.multiplier
