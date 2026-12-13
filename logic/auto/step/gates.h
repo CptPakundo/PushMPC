@@ -295,8 +295,10 @@ inline AutoOut AutoGate(const AutoFacts& f)
     const LadderWord& t = f.tickWord; const LadderWord& n = f.nowWord;
     const auto plan = [&](AutoPlanSet s) { AutoPlan& p = o.plan; p.set = s; p.appliedEpoch = t.epoch; p.appliedAsk = t.costPending ? t.costAsk : 0; p.pendAsk = t.costAsk; p.pend = t.costPending; return &p; };
     if (LadderPlanStale(t.epoch, t.cap, t.costAsk, t.costPending, n.epoch, n.cap, n.costAsk, n.costPending)) return out(AutoExit::Stale);
-    // S6b: inside a failed swap's retry wait the step back waits (the tick goes on to the later gates) unless no generated frames are left
-    if (UpgradeDidNotHold(f.upArmed, f.upSinceMs, f.upPos) && (StepBackInPlace(f.upPos.level) || !f.retry.Waits(f.retryNowMs))) { plan(AutoPlanSet::Back)->noSwap = StepBackInPlace(f.upPos.level); return out(AutoExit::UpgradeBack, true); }   // P259: in place only with no generated frames left
+    // S6b/S6c: inside a failed swap's retry wait a step back that moves the multiplier waits (the tick goes on to the later gates) unless no
+    // generated frames are left; its watch's clock stops for the wait (the user's card: the level steady until the retry finishes, then decided)
+    const bool backWaits = f.upBackMoves && !StepBackInPlace(f.upPos.level);
+    if (UpgradeDidNotHold(f.upArmed, backWaits ? f.retry.WatchMs(f.upSinceMs, f.retryNowMs) : f.upSinceMs, f.upPos) && !f.retry.HoldsMove(backWaits, f.retryNowMs)) { plan(AutoPlanSet::Back)->noSwap = StepBackInPlace(f.upPos.level); return out(AutoExit::UpgradeBack, true); }   // P259: in place only with no generated frames left
     const RouteVerdicts rv = RouteVerdictsOf(f.routeDue, f.grown, f.smootherAuto, false, f.inputs, f.gone, f.nrDue); const bool route = f.routeDue || f.grown || f.gone;
     o.routeTake = rv.take || (rv.grew && !f.growStep);   // a growth nothing decides, or one Decide keeps: taken at once
     if (rv.stays) return out(AutoExit::RouteStays, true, true);

@@ -285,7 +285,7 @@ void CPushMpcFilter::AdmissionTick()
         row.holdUntilLeftMs = m_pace.holdUntil > q ? QpcMs(m_pace.holdUntil - q) : 0.0; row.heldNetOn = m_heldNetOn.load();
         const char* action = admAction ? admAction : feed < 0 ? "reset" : (feed == 2 && std::strncmp(exitWhy, "history pushed", 14) == 0) ? "keep" : "left out";
         rec.flags = RecFlags() | pm::kRecCtl | (flushed ? pm::kRecFlushed : 0) | (rateChanged ? pm::kRecRateChanged : 0) | (ladTop.reset ? pm::kRecLadReset : 0)
-            | (pm::LadderNewGraphSince(m_ladSeen, m_ladWord.load()) ? pm::kRecNewGraph : 0) | (entry == Entry::FactsMoved ? pm::kRecFactsMoved : 0);   // S2a: a new graph since this tick's view
+            | (pm::LadderNewGraphSince(m_ladSeen, m_ladWord.load()) ? pm::kRecNewGraph : 0) | (entry == Entry::FactsMoved ? pm::kRecFactsMoved : 0) | (retryWait ? pm::kRecRetryWait : 0);   // S2a: a new graph since this tick's view; S6c: the wait as the tick read it
         rec.ladWord = m_ladWord.load(); rec.lad = m_rungs.ctl; rec.scr = m_ev.scr; rec.changes = m_pace.changes; rec.rung2Retrips = m_rungs.rung2.count; rec.costLowerRetrips = m_rungs.lower.count;
         rec.sinceUpMs = m_pace.lastUp ? QpcMs(q - m_pace.lastUp) : -1; rec.sinceDownMs = m_pace.lastDown ? QpcMs(q - m_pace.lastDown) : -1; rec.sinceProbeMs = m_pace.lastProbe ? QpcMs(q - m_pace.lastProbe) : -1;
         pm::AdmRecWrite(m_admCsv, row, rec, action, exitWhy);
@@ -1144,7 +1144,7 @@ void CPushMpcFilter::AutoLoop()
         m_lastUpgradeQpc = pm::UpgradeWatchStart(m_lastUpgradeQpc, m_lateAdoptQpc.load(), GraphKey(cur) == m_lastUpgradeKey);
         // an upgrade the GPU could not hold: back, and blocked for 5 minutes
         af.upArmed = m_lastUpgradeQpc != 0; af.upSinceMs = QpcMs(q - m_lastUpgradeQpc);   // S2d: the upgrade watch's facts
-        af.upPos = LadNow().pos; af.retryNowMs = QpcMs(q);   // P659: one read; S6b: the retry wait's clock for the UpgradeBack gate (the apply's ask refills it)
+        af.upPos = LadNow().pos; af.retryNowMs = QpcMs(q); af.upBackMoves = pm::step::PlanMoveOf(cur, beforeUpgrade, false).multiplier;   // P659: one read; S6b: the retry wait's clock for the UpgradeBack gate (the apply's ask refills it); S6c: the step back's move
         // a12: the plan an exit hands over (o.plan), applied by its member list (side-effects.md) for Back and Next; the graph, the choice and
         // the content key are the host's values. The apply's cost-seen word is stored before m_pending is published (LadderStore zeroes it)
         const auto applyPlan = [&](const PlanSettings& g) {

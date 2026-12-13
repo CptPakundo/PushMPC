@@ -67,7 +67,7 @@ Verdict ClassifyRec(const TraceRow& r, const TraceRow* prev, int graceAbove, int
     else if (prev && prev->rec.has) s.e.scr = Gate(prev->rec);
     else gateBlind = r.w.scr.qpState == 1 && r.w.level < 2 && pm::ScrMissFrac(Scr(r)) > 0.50;
     s.e.histN = x.histIn; s.e.good = x.goodIn;
-    f.w.grace = x.graceIn - graceAbove; f.w.w = r.w; f.w.swap = r.swap; f.w.swap.coreMs = x.swapAgeMs; f.w.scr = Scr(r); f.w.screenOn = r.w.scr.qpState == 1;
+    f.w.grace = x.graceIn - graceAbove; f.w.w = r.w; f.w.swap = r.swap; f.w.swap.coreMs = x.swapAgeMs; f.w.swap.retryWait = (x.flags & pm::kRecRetryWait) != 0; f.w.scr = Scr(r); f.w.screenOn = r.w.scr.qpState == 1;
     f.w.fullFits = r.cost.predictedFull > 0 && r.cost.predictedFull <= r.cost.budget;
     const pm::step::TickOut o = Tick(s, f);
     busyRun = o.s.busyRun;
