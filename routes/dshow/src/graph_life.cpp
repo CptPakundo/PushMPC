@@ -242,7 +242,7 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
         }
         {
             std::lock_guard<std::mutex> lk(m_autoLock);
-            m_choice = c; m_applied = ps; m_appliedSettings = m_cfg.user; m_appliedDisplay = m_display; { const pm::Source si = SourceInfo(); m_appliedSrc = { si.fps, si.nCad }; }
+            m_choice = c; m_applied = ps; m_appliedSettings = m_cfg.user; m_ladPreset = int(m_cfg.user.preset); m_appliedDisplay = m_display; { const pm::Source si = SourceInfo(); m_appliedSrc = { si.fps, si.nCad }; }
             m_planContent = m_contentClass.load() * 2 + (m_contentCg.load() ? 1 : 0); m_holdsDeferredLogged = false; m_holdsSwapRefused = false;
             m_haveChoice = true;
             m_openFps = m_appliedSrc.fps;
