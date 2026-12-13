@@ -626,6 +626,8 @@ inline Choice PlanWith(const Settings& s, const Source& src, const Display& d, c
     // Mpx). The measured-cost re-plan runs this same code, so over budget at run time lowers NR's size instead of the
     // multiplier. NR priority Visuals, Custom and an older core never move the size.
     if (nrDialsRun && s.nrPriority == NrPriority::Performance) {
+        // ruling S8c-1: the FG ladder's half starts the steps at the running size (never above the preset's work)
+        if (run.halfHold && run.nrRunningSize >= 0 && nrWorkMpxAt(run.nrRunningSize) <= nrWorkMpxAt(r.nrDials.size) + 1e-9) r.nrDials.size = run.nrRunningSize;
         const double presetMpx = nrWorkMpxAt(r.nrDials.size), runMpx = run.nrRunningSize >= 0 ? nrWorkMpxAt(run.nrRunningSize) : 0.0;
         auto add = [&](int z) { const double mpx = nrWorkMpxAt(z); p.nrSteps.push_back({ z, nrMsAt(mpx), runMpx > 0 && mpx > runMpx + 1e-9 }); };
         add(r.nrDials.size);

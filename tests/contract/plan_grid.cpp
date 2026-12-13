@@ -162,6 +162,7 @@ struct Grid {
             Settings h = s; h.autoCap = st.capRead.resolved; const PushCoreSettings n = ToCore<PushCoreSettings>(h, o, hin);
             const std::string what = id + " k" + std::to_string(cur.multiplier) + "->" + std::to_string(n.multiplier) + " fg " + std::to_string(cur.fgBackend) + "->" + std::to_string(n.fgBackend) + " nr " + std::to_string(cur.nrSize) + "->" + std::to_string(n.nrSize);
             Expect("half.method", "the FG ladder's half re-plans at the running FG method", true, n.fgBackend == cur.fgBackend, what);
+            Expect("half.nrSize", "the FG ladder's half re-plans at the running NR size", cur.nr && n.nr, n.nrSize == cur.nrSize, what);
         }
         // CAD-6 (0 -> 1 seen cadence): one seen cadence (it is the stream's fps: StepTracker::Plan = min(seen)) asks the core what none asks
         // (ToCore's multiplier and plan by AskMultOf; built too), so a new stream's first sustained cadence is no swap
