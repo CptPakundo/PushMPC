@@ -4,7 +4,7 @@
 //   Files     the row's pinned files, from the host (false = it cannot resolve the row's source: the operation is refused). A file's
 //             rel is under the install root: an absolute rel, one with "..", or a pin without its sha256 is refused.
 //   Execute   the executor: runs the request on <root> and writes the outcome through the store's one writer (Save):
-//     Install   fetch each file whose hash differs; then installed/<by>. A user's act wins over an older removal by the user (the way
+//     Install   fetch each file whose hash differs; then installed/<by> (a by:user record stays by:user). A user's act wins over an older removal by the user (the way
 //               back from a Setup No); an Auto act never does (refused). Rows it requires that the user removed come back with it.
 //     Repair    hash every file, re-fetch ONLY the bad or missing ones; a row the user removed is refused (a Repair holds a No).
 //     Uninstall lists the installed rows that require it; a required row is refused (Repair only); listed dependants refuse it unless
@@ -62,7 +62,7 @@ inline Result Execute(const fs::path& root, const Request& rq, const Files& file
     for (size_t i = 0; i < rows.size(); i++) {
         const Item& it = cat[rows[i]];
         Record& rec = s[it.id];
-        const By by = rq.op == Op::Repair ? rec.by : rq.by;
+        const By by = rq.op != Op::Uninstall && (rq.op == Op::Repair || rec.by == By::User) ? rec.by : rq.by;
         if (rq.op == Op::Uninstall || rq.op == Op::Reinstall || rq.op == Op::Fresh)
             for (const Pinned& p : pins[i]) { fsys.Remove(root / p.rel); say("remove", it.id, p.rel); r.removed.push_back(p.rel); }
         if (rq.op == Op::Uninstall) { rec = { Status::Removed, by, by == By::User ? "removed by the user" : "removed by Auto" }; continue; }

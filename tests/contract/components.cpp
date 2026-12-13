@@ -78,7 +78,7 @@ LOGIC_MODULE(components)
     std::vector<std::string> rels = { "../outside.dll" };
     const auto pin = [&](const std::string& rel) { const std::string body = "pinned " + rel; std::ofstream(fix / fs::path(rel).filename(), std::ios::binary) << body; return Pinned{ rel, "file:///" + (fix / fs::path(rel).filename()).generic_string(), body, body.size() }; };
     const Files files = [&](const Item& it, std::vector<Pinned>& ps) { if (std::string_view(it.id) != "xess") return false; for (const auto& r : rels) ps.push_back(pin(r)); return true; };
-    const auto run = [&](Op o, const char* id) { return Execute(inst, { o, id }, files, disk, net, [](const char*, const std::string&, const std::string&) {}); };
+    const auto run = [&](Op o, const char* id, By by = By::User) { return Execute(inst, { o, id, by }, files, disk, net, [](const char*, const std::string&, const std::string&) {}); };
     const auto rec = [&](const char* id) { const State s = Load(inst); const auto f = s.find(id); return f == s.end() ? std::string("none") : std::string(kStatus[int(f->second.status)]) + "/" + kBy[int(f->second.by)]; };
     CHECK(!run(Op::Install, "xess").ok && !fs::exists(root / "outside.dll"));   // a rel outside the install folder is refused
     rels = { "runtime/xess/a.dll", "runtime/xess/b.dll" };
@@ -94,6 +94,14 @@ LOGIC_MODULE(components)
     const std::string removed = rec("xess");
     const bool in = run(Op::Install, "xess").ok && Ids(PlanProvision(a770, Load(inst)).want).find("xess") != std::string::npos;
     CHECK_EQ(un && in && removed + " -> " + rec("xess") == "removed/user -> installed/user" ? std::string() : "uninstall then install flips removed -> installed: got " + removed + " -> " + rec("xess"), std::string());
+    // an Auto install over the user's `wanted` keeps by:user (the RTX 4090 plan still wants it)
+    State w; CHECK(UserChoices("xess=wanted", w) && Save(inst, w));
+    const bool autoIn = run(Op::Install, "xess", By::Auto).ok && Ids(PlanProvision(Adapter(L"10DE:2684:NVIDIA GeForce RTX 4090", "NVIDIA", ""), Load(inst)).want).find("xess") != std::string::npos;
+    CHECK_EQ(autoIn && rec("xess") == "installed/user" ? std::string() : "an Auto install keeps a user's wanted: got " + rec("xess"), std::string());
+    // Reinstall (over the user's removal) and Fresh: every file removed, then fetched
+    CHECK(run(Op::Uninstall, "xess").ok);
+    const Result re = run(Op::Reinstall, "xess"), fr = run(Op::Fresh, "xess");
+    CHECK_EQ(re.removed.size() == 2 && re.fetched.size() == 2 && fr.removed.size() == 2 && fr.fetched.size() == 2 && rec("xess") == "installed/user" ? std::string() : "reinstall and fresh remove then fetch: got " + rec("xess"), std::string());
     std::error_code ec; fs::remove_all(root, ec);
 
     // the plan Setup reads: a GTX 1660 (TU116) on the NVIDIA package wants the DLSS-G port under its chip's unlock; a malformed --gpu is refused
