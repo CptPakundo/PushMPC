@@ -56,7 +56,8 @@ inline Set Build(const std::vector<File>& user)
 // the installed sets: grow-only (a set is never freed while the process lives; a reload is a user action, KBs each)
 // S18: a set's slot is its generation (a handle's high bits); past kMaxSets sets or with more than kMaxEntries entries a reload is
 // refused: the set in effect stays and the returned report names the refusal (never a wrapped handle)
-struct Registry { std::mutex m; std::vector<std::unique_ptr<const Set>> keep; std::atomic<const Set*> gens[kMaxSets] = {}; uint32_t n = 0; std::atomic<const Set*> now{ nullptr }; };
+// S20: refused = the last refused set until the next set installs (its report joins the start report, LadderOrderReport)
+struct Registry { std::mutex m; std::vector<std::unique_ptr<const Set>> keep; std::atomic<const Set*> gens[kMaxSets] = {}; uint32_t n = 0; std::atomic<const Set*> now{ nullptr }, refused{ nullptr }; };
 inline Registry& Reg() { static Registry r; return r; }
 inline const Set& Install(Set s)
 {
@@ -65,11 +66,12 @@ inline const Set& Install(Set s)
     if (r.n >= kMaxSets || s.entries.size() > kMaxEntries) {   // kept for its report only: never in effect, no generation
         s.report = "REFUSED reload: " + std::to_string(s.entries.size()) + " policies, set " + std::to_string(r.n) + " (a handle holds " + std::to_string(kMaxEntries) + " policies and " + std::to_string(kMaxSets) + " sets per process); the set in effect stays";
         r.keep.push_back(std::make_unique<const Set>(std::move(s)));
+        r.refused = r.keep.back().get();
         return *r.keep.back();
     }
     s.gen = r.n++;
     r.keep.push_back(std::make_unique<const Set>(std::move(s)));
-    r.gens[r.keep.back()->gen] = r.keep.back().get(); r.now = r.keep.back().get();
+    r.gens[r.keep.back()->gen] = r.keep.back().get(); r.now = r.keep.back().get(); r.refused = nullptr;
     return *r.keep.back();
 }
 // the built-ins alone, installed only while no set is (under the lock: a reader never replaces a set a loader installed)
@@ -134,6 +136,7 @@ inline std::vector<MenuItem> Menu()
 } // namespace pm::policy
 
 namespace pm {
-// the start report: "ok", or each rejected policy with its reason (without a policy the ladder has no cost step and no half)
-inline std::string LadderOrderReport() { return policy::Current().report; }
+// the start report: "ok", or each rejected policy with its reason (without a policy the ladder has no cost step and no half); a
+// refused reload (policy_set Install) adds its report until a set installs
+inline std::string LadderOrderReport() { const policy::Set* x = policy::Reg().refused.load(); return policy::Current().report + (x ? "; " + x->report : ""); }
 } // namespace pm

@@ -77,6 +77,11 @@ LOGIC_MODULE(policy) {
         const bool refused = over.report.rfind("REFUSED", 0) == 0 && &Current() == &user;
         std::printf("  policy: S18 over the handle: %s\n", over.report.substr(0, 60).c_str());
         CHECK(refused);
+        // S20: the refusal reaches the start report, where a load failure is read, until the next set installs
+        const std::string S20_rep = pm::LadderOrderReport();
+        const bool S20_refused = S20_rep.find("REFUSED reload") != std::string::npos;
+        std::printf("  policy: S20 report after a refusal: %s\n", S20_rep.substr(0, 60).c_str());
+        CHECK(S20_refused);
         // S19 (F-c): an id neither loaded nor based on a loaded one resolves to the set's declared default, not to a name in code
         { Set d = Build({}); d.def = "smoothness"; Install(std::move(d)); }
         const std::string S19_default = IdOf(Resolve("no-such-policy"));
