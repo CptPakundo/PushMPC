@@ -296,4 +296,56 @@ inline Done Commit(Evidence& e, Pace& p, Rungs& r, const Plan& m, int64_t q, dou
     return d;
 }
 
+// a10: the admission tick's decision part as ONE pure step (facts in, actions out), in the host's order: the entry exits (TickEntry), the
+// flush (PlanFlush), the window's exits (Classify), the move (the backstop's PlanDown, else PlanJudged); each exit with the reason the tick
+// writes and its trace feed (2 judged, 1 lost, 0 hold excuse, -1 history reset). It ends at the Plan: the store, Commit, the grace taken off,
+// the counters and the lines are the host's. State by value: until a12 the host's own composition decides and this runs beside it
+enum class Exit : uint8_t { NotJudged, FactsMoved, Busy, Flush, NotRunning, Backstop, Overlap, HoldExcuse, Grace, SwapExcuse, SwapHold, Judged };
+struct TickState { Evidence e; Pace p; Rungs r; int busyRun = 0; };
+struct TickFacts { bool judged = false, lock = false, moved = false, flushed = false; WindowFacts w; MoveFacts m; };   // the try-lock's and the facts gate's results as read
+struct TickOut { Exit exit = Exit::NotJudged; Entry entry = Entry::NotJudged; Window win; Plan mv; const char* why = nullptr; int feed = -1; TickState s; };   // why: none for Held (no row)
+inline const char* MoveWhy(Move k)
+{
+    switch (k) {
+    case Move::Held: return nullptr;
+    case Move::Withdrawn: return "held upscaler lowering withdrawn (rate held)";
+    case Move::CostAsk: return "upscaler step asked (rate held)";
+    case Move::Rung2: return "stepped down to rung 2 (fast model, rate held)";
+    case Move::Down: return "stepped down";
+    case Move::HalfUp: return "stepped up from the half";
+    case Move::Rung2Up: return "stepped up from rung 2";
+    case Move::AskLowered: return "upscaler ask lowered";
+    case Move::Up: return "stepped up";
+    case Move::RateRung2: return "playback rate change: rung 2 (history reset)";
+    case Move::RateDown: return "playback rate change: stepped down (history reset)";
+    default: return "history pushed, keep";
+    }
+}
+inline TickOut TickDecide(TickState s, const TickFacts& f, const Params& P = kParams)
+{
+    TickOut o; o.mv.level = f.m.level;
+    o.entry = TickEntry(f.judged, [&] { return f.lock; }, [&] { return f.moved; }, s.busyRun);
+    const auto out = [&](Exit x, const char* why, int feed) { o.exit = x; o.why = why; o.feed = feed; o.s = s; return o; };
+    if (o.entry == Entry::NotJudged) { NotJudged(s.e); return out(Exit::NotJudged, "not judged: admission off, single multiplier, reloading or not active (history reset)", -1); }
+    if (o.entry == Entry::FactsMoved) return out(Exit::FactsMoved, "skipped: the graph's facts moved since this tick's top (this window is lost)", 1);
+    if (o.entry == Entry::Busy) return out(Exit::Busy, "skipped: the core lock was busy (this window is lost)", 1);
+    if (f.flushed) {
+        o.mv = PlanFlush(s.e, s.r, f.m, P);
+        return out(Exit::Flush, o.mv.kind == Move::RateRung2 || o.mv.kind == Move::RateDown ? MoveWhy(o.mv.kind) : "flush or rate change (history reset)", -1);
+    }
+    o.win = Classify(s.e, s.p, f.w, P);
+    switch (o.win.cls) {
+    case WinClass::NotRunning: return out(Exit::NotRunning, "not judged: not running (history reset)", -1);
+    case WinClass::Backstop: o.mv = PlanDown(s.e, s.r, f.m, true, false); return out(Exit::Backstop, MoveWhy(o.mv.kind), 2);
+    case WinClass::Overlap: return out(Exit::Overlap, AdmissionOverlapLeftOut(f.w.swap.oldAttached, f.w.swap.open, f.w.swap.msSinceHandover), 2);
+    case WinClass::HoldExcuse: return out(Exit::HoldExcuse, "left out: hold excuse", 0);
+    case WinClass::Grace: return out(Exit::Grace, "grace window, left out (not severe)", 2);
+    case WinClass::SwapExcuse: return out(Exit::SwapExcuse, f.w.busyJudged ? "left out: swap excuse (lock busy: live swap flags, last locked costs)" : "left out: swap excuse", 2);
+    case WinClass::SwapHold: return out(Exit::SwapHold, "left out: a swap is open, the ladder takes no step [P726]", 2);
+    default: o.mv = PlanJudged(s.e, s.p, s.r, o.win, f.m, P); return out(Exit::Judged, MoveWhy(o.mv.kind), 2);
+    }
+}
+// the beside-call's account (the host's): ticks compared, mismatched, not comparable (a store lost to a new graph), the entry's time
+struct TickShadow { uint64_t ticks = 0, mism = 0, lost = 0; double sumUs = 0.0, maxUs = 0.0; };
+
 }  // namespace pm::step
