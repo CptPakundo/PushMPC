@@ -323,7 +323,7 @@ void CPushMpcFilter::AdmissionTick()
     // a12: the tick's one decision (pm::step::TickDecide, logic/auto/step/move.h) decides. This side reads the facts when the step asks for
     // them (the entry's try-lock and facts gate first, the stats at Poll, the window's and the move's facts at Move), stores through
     // LadderStore, applies the output (the state, the grace, the landing clock) and writes the counters, lines and rows keyed on the exit
-    pm::step::TickFacts tf; tf.flushed = flushed;
+    pm::step::TickFacts tf{ .flushed = flushed, .m = { pm::WalkPreset(pm::AutoPreset(m_ladPreset.load())) } };   // S8d: the walk's preset as published (no default)
     rec.graceIn = m_admGrace; rec.histIn = m_ev.histN; rec.goodIn = m_ev.good;   // S2b: the record's entry state (a replay feeds it to the entry)
     // feed: 2 = a judged window (both traces), 1 = a window the real tick lost (as designed only), 0 = left out by the
     // normal rules too (hold excuse), -1 = the history reset (both)
@@ -475,7 +475,7 @@ void CPushMpcFilter::AdmissionTick()
     {   // the move's facts (a06 / a07: Plan, the one store, then Commit, in the step)
         const uint32_t landSer = m_ladWakeSerial.load(); const int64_t landQ = m_ladLandQpc.load();   // P749: serial first, then the clock
         mf.level = level; mf.rung2On = m_rung2On.load(); mf.fast = m_rung2Avail.load();
-        mf.halfPub = m_ladHalfPub; mf.halfFor = m_ladHalfFor; mf.graphK = m_halfGraphK.load(); mf.costNext = m_ladderCostNext.load(); mf.preset = pm::AutoPreset(m_ladPreset.load()); mf.anySwapOpen = trOpen || swapOpen;
+        mf.halfPub = m_ladHalfPub; mf.halfFor = m_ladHalfFor; mf.graphK = m_halfGraphK.load(); mf.costNext = m_ladderCostNext.load(); mf.anySwapOpen = trOpen || swapOpen;
         mf.landSerial = landSer; mf.pubFor = m_ladCostPubFor.load(); mf.sinceLandMs = landQ ? QpcMs(q - landQ) : pm::kPostLandHoldMs;
         mf.liftFits = m_ladLiftFits.load(); mf.fullFits = fullFits; mf.rateChanged = rateChanged; mf.pres = pres; mf.late = late;
         mf.predictedFull = predictedFull; mf.budget = budget; mf.reducedWindowMs = st.reducedCostWindowMs; mf.routeMs = routeMs;

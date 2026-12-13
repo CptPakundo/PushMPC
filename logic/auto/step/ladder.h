@@ -90,9 +90,11 @@ inline LadderState LadderDownBackstop(int level) { return { level + 1 > 2 ? 2 : 
 // rungs (VSR level down, anime -> VSR) never sit in this list: they run BEHIND an active live rung (SwapRungAllowed).
 struct LadderPos { int level = 0; bool rung2On = false; bool halfOn = false; };
 inline bool operator==(const LadderPos& a, const LadderPos& b) { return a.level == b.level && a.rung2On == b.rung2On && a.halfOn == b.halfOn; }
-struct RungAvail { bool fast = false; int half = 0;   // half = the half-step multiplier (0 = none)
-                  int cost = 0;   // P673: the per-frame-cost rung's ask (Auto-published code, 0 = no cheaper graph at this multiplier / pinned)
-                  AutoPreset preset = AutoPreset::Visuals; };   // a15: the Auto preset whose policy orders the rungs (LadderWalk)
+// a15 / S8d: the Auto preset whose policy orders the rungs (LadderWalk). No default: a RungAvail or MoveFacts that leaves it out does
+// not compile; the delivery side fills it from the one seed (the graph build) and Auto's tick
+struct WalkPreset { AutoPreset v; constexpr explicit WalkPreset(AutoPreset p) : v(p) {} };
+struct RungAvail { WalkPreset preset; bool fast = false; int half = 0;   // half = the half-step multiplier (0 = none)
+                  int cost = 0; };   // P673: the per-frame-cost rung's ask (Auto-published code, 0 = no cheaper graph at this multiplier / pinned)
 // 0 full, 1 fast, 2 half, 3 2X, 4 none
 inline int LadderRank(const LadderPos& p) { return p.level >= 2 ? 4 : p.level == 1 ? kRank2X : p.halfOn ? 2 : p.rung2On ? 1 : 0; }
 // CAD-18: the ladder's multiplier rung goes to the NEXT LOWER multiplier of the graph k: part B (plan below the graph) -> part A at the
@@ -270,11 +272,11 @@ inline RungAvail LadderAvailNow(const LadderCtl& c, RungAvail a) { if (c.halfDea
 // multiplier it was computed from (one load), appliedNow = the applied multiplier now. With the cap off: no half computed for another
 // multiplier (a lift landing between the two loads) and none while a lifted cap has not left the screen yet (8 -> 4 -> 2 otherwise)
 // P681 (B2a): cost = Auto's published per-frame-cost code (m_ladderCostNext), through LadderAvailNow (dead / <= taken -> 0)
-inline RungAvail LadderAvailLive(const LadderCtl& c, bool fast, int halfPub, int halfFor, int appliedNow, int cost = 0)
+inline RungAvail LadderAvailLive(const LadderCtl& c, WalkPreset p, bool fast, int halfPub, int halfFor, int appliedNow, int cost = 0)
 {
     int half = LadderHalfAvail(halfPub, appliedNow, c.cap);
     if (c.cap <= 0 && (halfFor != appliedNow || (c.liftedCap > 0 && appliedNow == c.liftedCap))) half = 0;
-    return LadderAvailNow(c, { fast, half, cost });
+    return LadderAvailNow(c, { p, fast, half, cost });
 }
 // P681 (B2a): THE switch of the per-frame-cost rung's delivery side. Off: the deliverer passes cost 0 (identical behaviour).
 // P733: ON. Auto plans under the ladder word's ask (P690/P694), the taken / dead memory survives the new graph the landing makes
@@ -364,7 +366,7 @@ inline std::string LadderOrderReport()
 // with no parsed policy, reported at start): the mechanisms below the policy act (rung 2 before it; 2X and none after it, a15d)
 inline std::string LadderWalk(const LadderCtl& c, const RungAvail& a, bool down)
 {
-    const LadderOrder& o = LadderOrderOf(a.preset);
+    const LadderOrder& o = LadderOrderOf(a.preset.v);
     if (!o.ok) return {};
     const bool off = LadderRank(c.pos) >= 2;
     policy::State s; s.facts = { { "fg.on", 0, 0 }, { "nr.size", 0, 0 } };
@@ -378,14 +380,17 @@ inline std::string LadderWalk(const LadderCtl& c, const RungAvail& a, bool down)
 }
 // one step down. The backstop takes the old FG step at once (never waits for a pending half; a held cap stays, rank >= 2). Otherwise
 // nothing while the half is pending; entering the half sets the cap and the pending state and keeps rung 2 as it was.
+// The backstop reads no rung (S8d: its own function, so it needs no RungAvail)
+inline LadderCtl LadderCtlBackstop(LadderCtl c)
+{
+    const LadderState s = LadderDownBackstop(c.pos.level);
+    if (c.pending) c.cap = 0;   // P629 B: a half that had not landed gives its cap up (else 2X -> half returns capped with no timer)
+    c.pos = { s.level, false, false }; c.pending = false; c.pendingMs = 0.0;
+    return c;
+}
 inline LadderCtl LadderCtlDown(LadderCtl c, RungAvail a, bool backstop, bool costRelease = false)
 {
-    if (backstop) {
-        const LadderState s = LadderDownBackstop(c.pos.level);
-        if (c.pending) c.cap = 0;   // P629 B: a half that had not landed gives its cap up (else 2X -> half returns capped with no timer)
-        c.pos = { s.level, false, false }; c.pending = false; c.pendingMs = 0.0;
-        return c;
-    }
+    if (backstop) return LadderCtlBackstop(c);
     // P795: a bad window while a lowering is held: withdraw it only (no step, no ask: Auto republishes its code for the taken ask first,
     // the filter runs the P773 end path); the next bad window asks a cheaper code fresh
     if (!c.pending && c.costPending && c.costHeld) return LadderCostWithdraw(c);
@@ -583,8 +588,8 @@ inline LadderCostSig LadderCostSigFrom(const LadderCostMem& m, uint32_t epochNow
 // target: the filter calls it only at level 0 (the rate-change branch requires level == 0)
 inline LadderCtl LadderCtlBackstopTo(LadderCtl c, int targetLevel)
 {
-    c = LadderCtlDown(c, {}, true);
-    while (c.pos.level < targetLevel && c.pos.level < 2) c = LadderCtlDown(c, {}, true);
+    c = LadderCtlBackstop(c);
+    while (c.pos.level < targetLevel && c.pos.level < 2) c = LadderCtlBackstop(c);
     return c;
 }
 // P630 (2): the flush up (level > 0, "full groups fit"). With a held cap the applied multiplier is k/2, so the fit was measured at

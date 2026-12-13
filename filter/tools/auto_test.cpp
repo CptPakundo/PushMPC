@@ -150,6 +150,7 @@ static Gpu Family(uint32_t f, const wchar_t* name)
     return g;
 }
 // the checks written for the multiplier-first ladder (Auto before the presets) run it as Prefer smoothness
+static const WalkPreset kVisWalk(AutoPreset::Visuals);   // S8d: the walk's preset has no default; these rows walk Visuals' order
 static Settings Ladder() { Settings s; s.preset = AutoPreset::Smoothness; return s; }
 // the budget-edge checks (cadence, spare, route cost) at the quality they were written for: Medium, so that Prefer
 // smoothness's Low for a higher multiplier does not step around the edge they test
@@ -2824,8 +2825,8 @@ int main()
             // P497: the ladder state machine (the product's LadderCtlDown / LadderCtlUp with no half-step, LadderRung2Up), replayed window by window like the tick:
             // a confirmed bad window steps down; clean windows count; level > 0 steps up after 4 clean; rung 2 -> normal
             // after 16 clean and 2 s since the last change. Returns the sent level per window.
-            const auto ctlDown = [](int lv, bool r2, bool av) { return LadderCtlDown(LadderCtl{ { lv, r2, false } }, { av, 0 }, false).pos; };
-            const auto ctlUp = [](int lv, bool av) { return LadderCtlUp(LadderCtl{ { lv, false, false } }, { av, 0 }).pos; };
+            const auto ctlDown = [](int lv, bool r2, bool av) { return LadderCtlDown(LadderCtl{ { lv, r2, false } }, { kVisWalk, av, 0 }, false).pos; };
+            const auto ctlUp = [](int lv, bool av) { return LadderCtlUp(LadderCtl{ { lv, false, false } }, { kVisWalk, av, 0 }).pos; };
             auto ladderReplay = [&](const std::vector<int>& bad, bool avail, bool oldPath) {
                 std::vector<int> sent; int level = 0, good = 0; bool r2 = false; double lastChangeMs = -1e9;
                 for (size_t i = 0; i < bad.size(); ++i) {
@@ -3181,7 +3182,7 @@ int main()
                     for (int i = 0; i < steps; ++i) {
                         LadderHalfSrc t = s; t.appliedMult = applied;
                         halfPub = LadderHalfFromSrc(halfPub, c.cap, t);
-                        c = LadderCtlDown(c, LadderAvailLive(c, fast, halfPub, applied, applied), false);
+                        c = LadderCtlDown(c, LadderAvailLive(c, kVisWalk, fast, halfPub, applied, applied), false);
                         if (c.pending) { applied = c.cap; c = LadderCtlTick(c, applied, 250.0); }
                     }
                     return c;
@@ -3230,7 +3231,7 @@ int main()
                     int diffs = 0, cases = 0, armDiff = 0;
                     for (int lvl = 0; lvl <= 2; ++lvl) for (int r2 = 0; r2 <= (lvl == 0 ? 1 : 0); ++r2) for (int fast = 0; fast <= 1; ++fast) for (int dead = 0; dead <= 1; ++dead) {
                         LadderCtl c; c.pos = { lvl, r2 != 0, false }; c.halfDead = dead != 0;
-                        const RungAvail a = LadderAvailLive(c, fast != 0, dead ? 4 : 0, 8, 8);
+                        const RungAvail a = LadderAvailLive(c, kVisWalk, fast != 0, dead ? 4 : 0, 8, 8);
                         const LadderState od = oldDown(lvl, r2 != 0, fast != 0); const LadderCtl nd = LadderCtlDown(c, a, false);
                         diffs += !(nd.pos.level == od.level && nd.pos.rung2On == od.rung2On && !nd.pos.halfOn && nd.cap == 0); ++cases;
                         const LadderState ob = LadderDownBackstop(lvl); const LadderCtl nb = LadderCtlDown(c, a, true);
@@ -3241,7 +3242,7 @@ int main()
                             const LadderCtl nf = LadderCtlFlushUp(c);
                             diffs += !(nf.pos.level == 0 && !nf.pos.rung2On && !nf.pos.halfOn && nf.cap == 0); ++cases;
                         }
-                        if (lvl == 0 && r2 && !dead) { const LadderCtl h = LadderCtlDown(c, LadderAvailLive(c, fast != 0, 4, 8, 8), false); armDiff += h.pos.halfOn; }
+                        if (lvl == 0 && r2 && !dead) { const LadderCtl h = LadderCtlDown(c, LadderAvailLive(c, kVisWalk, fast != 0, 4, 8, 8), false); armDiff += h.pos.halfOn; }
                     }
                     check(diffs == 0 && cases == 48 && armDiff == 2, L"ladder half ON (P667 half-off regression): with the half unavailable every down / backstop / up / flush equals the old ladder (arm: half available differs)",
                           std::format(L"diffs {} of {} cases, arm differs {} of 2", diffs, cases, armDiff));
@@ -3250,15 +3251,15 @@ int main()
                     // the lift window: half -> up lifts cap 4 while 4x still runs: the sources now give half 2 (of 4) but no half is offered until
                     // the applied multiplier left 4 (else 8 -> 4 -> 2); the lift landing at 8 clears it; a half computed for another multiplier is 0
                     LadderCtl h = down({}, base, false, 1); h.pos = { 0, false, true };
-                    const LadderCtl u = LadderCtlUp(h, { false, 4 });
+                    const LadderCtl u = LadderCtlUp(h, { kVisWalk, false, 4 });
                     LadderHalfSrc at4 = base; at4.appliedMult = 4; at4.evenFor = 4; const int pub4 = LadderHalfFromSrc(0, u.cap, at4);
                     LadderCtl noGuard = u; noGuard.liftedCap = 0;
                     const LadderCtl landed = LadderCtlTick(u, 8, 250.0);
-                    check(u.cap == 0 && u.liftedCap == 4 && pub4 == 2 && LadderAvailLive(u, false, pub4, 4, 4).half == 0 && LadderAvailLive(noGuard, false, pub4, 4, 4).half == 2
-                          && landed.liftedCap == 0 && LadderAvailLive(landed, false, 4, 8, 8).half == 4 && LadderAvailLive(landed, false, 4, 8, 4).half == 0 && LadderAvailLive(landed, false, 2, 4, 8).half == 0,
+                    check(u.cap == 0 && u.liftedCap == 4 && pub4 == 2 && LadderAvailLive(u, kVisWalk, false, pub4, 4, 4).half == 0 && LadderAvailLive(noGuard, kVisWalk, false, pub4, 4, 4).half == 2
+                          && landed.liftedCap == 0 && LadderAvailLive(landed, kVisWalk, false, 4, 8, 8).half == 4 && LadderAvailLive(landed, kVisWalk, false, 4, 8, 4).half == 0 && LadderAvailLive(landed, kVisWalk, false, 2, 4, 8).half == 0,
                           L"ladder half ON (P667 lift window): no k/4 half while the lifted cap still runs (arm without the guard: 2); after the lift lands 4 again; a half for another multiplier: 0",
-                          std::format(L"lift cap {} lifted {}; pub at 4x {}; offered {} (no guard {}); landed lifted {} offered {}", u.cap, u.liftedCap, pub4, LadderAvailLive(u, false, pub4, 4, 4).half,
-                                      LadderAvailLive(noGuard, false, pub4, 4, 4).half, landed.liftedCap, LadderAvailLive(landed, false, 4, 8, 8).half));
+                          std::format(L"lift cap {} lifted {}; pub at 4x {}; offered {} (no guard {}); landed lifted {} offered {}", u.cap, u.liftedCap, pub4, LadderAvailLive(u, kVisWalk, false, pub4, 4, 4).half,
+                                      LadderAvailLive(noGuard, kVisWalk, false, pub4, 4, 4).half, landed.liftedCap, LadderAvailLive(landed, kVisWalk, false, 4, 8, 8).half));
                 }
                 {
                     // the carried cap (Auto -> TryApplyLive): the ladder cap is carried only when it is the cap Decide got; 8 -> 4 with it carried
@@ -3273,11 +3274,11 @@ int main()
             }
             // P673 (round A, wiring off): the per-frame-cost rung as a gate in front of the frame-rate steps. Avail: fast / half 4 / cost 3
             {
-                const RungAvail all{ true, 4, 3 }, noFast{ false, 4, 3 }, pinned{ true, 4, 0 };
+                const RungAvail all{ kVisWalk, true, 4, 3 }, noFast{ kVisWalk, false, 4, 3 }, pinned{ kVisWalk, true, 4, 0 };
                 const LadderCostSig none{}, land{ false, false, true }, same{ false, true, false }, opened{ true, false, false };
                 {
                     // no fast model: the first action is the cost ask (pos unchanged, no cap), not the half; arm: cost 0 -> the half
-                    const LadderCtl c = LadderCtlDown({}, noFast, false), arm = LadderCtlDown({}, { false, 4, 0 }, false);
+                    const LadderCtl c = LadderCtlDown({}, noFast, false), arm = LadderCtlDown({}, { kVisWalk, false, 4, 0 }, false);
                     check(c.costPending && c.costAsk == 3 && c.pos == LadderPos{} && c.cap == 0 && !c.pending && arm.pos.halfOn && arm.cap == 4,
                           L"ladder cost rung (P673 no fast): the first step asks the cheaper per-frame graph, not the half (arm: cost 0 -> the half)",
                           std::format(L"pending {} ask {} rank {} cap {}; arm half {} cap {}", c.costPending, c.costAsk, LadderRank(c.pos), c.cap, arm.pos.halfOn, arm.cap));
@@ -3345,7 +3346,7 @@ int main()
                     for (int lvl = 0; lvl <= 2; ++lvl) for (int r2 = 0; r2 <= (lvl == 0 ? 1 : 0); ++r2) for (int fast = 0; fast <= 1; ++fast) for (int dead = 0; dead <= 1; ++dead) {
                         LadderCtl c; c.pos = { lvl, r2 != 0, false }; c.halfDead = dead != 0;
                         LadderCtl cd = c; cd.costDead = true; LadderCtl ct = c; ct.costTaken = 3;   // P676: taken = the landed code
-                        const RungAvail a0{ fast != 0, 4, 0 }, a3{ fast != 0, 4, 3 };
+                        const RungAvail a0{ kVisWalk, fast != 0, 4, 0 }, a3{ kVisWalk, fast != 0, 4, 3 };
                         diffs += !same2(LadderCtlDown(c, a0, false), LadderCtlDown(cd, a3, false)) + !same2(LadderCtlDown(c, a0, false), LadderCtlDown(ct, a3, false)); ++cases;
                         diffs += !same2(LadderCtlDown(c, a0, true), LadderCtlDown(cd, a3, true)); ++cases;
                         if (lvl > 0) { diffs += !same2(LadderCtlUp(c, a0), LadderCtlUp(cd, a3)); ++cases; diffs += !same2(LadderCtlFlushUp(c), LadderCtlFlushUp(cd)); ++cases; }
@@ -3358,15 +3359,15 @@ int main()
             {   // P676 (B1): taken is keyed to the code: a tighter code re-arms the rung; landed keeps the cap (costAsk), a give-up withdraws it
                 const LadderCostSig land{ false, false, true }, same{ false, true, false };
                 LadderCtl t; t.costTaken = 2;
-                const LadderCtl re = LadderCtlDown(t, { false, 4, 3 }, false), st = LadderCtlDown(t, { false, 4, 2 }, false);
-                const bool avail = LadderAvailNow(t, { false, 4, 2 }).cost == 0 && LadderAvailNow(t, { false, 4, 3 }).cost == 3;
+                const LadderCtl re = LadderCtlDown(t, { kVisWalk, false, 4, 3 }, false), st = LadderCtlDown(t, { kVisWalk, false, 4, 2 }, false);
+                const bool avail = LadderAvailNow(t, { kVisWalk, false, 4, 2 }).cost == 0 && LadderAvailNow(t, { kVisWalk, false, 4, 3 }).cost == 3;
                 check(avail && re.costPending && re.costAsk == 3 && !re.pos.halfOn && !st.costPending && st.pos.halfOn,
                       L"ladder cost rung (P676 several steps): taken code 2, Auto publishes 3 -> asks again (arm: 2 again -> the half)",
                       std::format(L"avail {}; code 3 ask {} {}; code 2 ask {} half {}", avail, re.costPending, re.costAsk, st.costPending, st.pos.halfOn));
-                const LadderCtl ask = LadderCtlDown({}, { false, 4, 3 }, false), l = LadderCtlTick(ask, 8, 250.0, land), g = LadderCtlTick(ask, 8, 250.0, same);
+                const LadderCtl ask = LadderCtlDown({}, { kVisWalk, false, 4, 3 }, false), l = LadderCtlTick(ask, 8, 250.0, land), g = LadderCtlTick(ask, 8, 250.0, same);
                 // a later step that gives up keeps the earlier landed cap: taken 2 (ask 2), re-ask 3, same graph -> ask back to 2
                 LadderCtl t2; t2.costTaken = 2; t2.costAsk = 2;
-                const LadderCtl g2 = LadderCtlTick(LadderCtlDown(t2, { false, 4, 3 }, false), 8, 250.0, same);
+                const LadderCtl g2 = LadderCtlTick(LadderCtlDown(t2, { kVisWalk, false, 4, 3 }, false), 8, 250.0, same);
                 check(l.costTaken == 3 && l.costAsk == 3 && !l.costPending && g.costDead && g.costAsk == 0 && ask.costAsk == 3 && g2.costDead && g2.costAsk == 2 && g2.costTaken == 2,
                       L"ladder cost rung (P676 ask after the pending): landed keeps the cap in force (ask 3, taken 3); a give-up withdraws it, back to the last landed code (arm: landed -> kept)",
                       std::format(L"landed ask {} taken {}; give-up ask {} dead {}; later give-up ask {} taken {}", l.costAsk, l.costTaken, g.costAsk, g.costDead, g2.costAsk, g2.costTaken));
@@ -3403,7 +3404,7 @@ int main()
             {   // P721 T2: no up-step while the cost step is pending; arm: the same ctl with nothing pending steps up
                 LadderCtl c; c.pos = { 1, false, false }; c.costPending = true; c.costAsk = 4;
                 LadderCtl cf = c; cf.costPending = false;
-                const RungAvail av{ true, 4, 0 };
+                const RungAvail av{ kVisWalk, true, 4, 0 };
                 const LadderCtl u = LadderCtlUp(c, av), uf = LadderCtlUp(cf, av);
                 check(!LadderUpOk(c) && u.pos == c.pos && u.cap == c.cap && !u.pending && LadderUpOk(cf) && !(uf.pos == cf.pos),
                       L"ladder (P721): no up-step while the per-frame-cost step is pending (LadderUpOk, every up caller); arm: nothing pending -> the up moves",
@@ -3430,7 +3431,7 @@ int main()
                       && l.reset && !l.nc.costPending && !l.nc.costDead && l.nc.costAsk == 4 && l.nc.costTaken == 4 && l.publish
                       && sc.reset && sc.was.costAsk == 0 && sc.nc.costAsk == 0 && !sc.nc.costPending && sc.mem.ask == 0 && sc.publish
                       && a.nc.halfRetrips == 1 && a.nc.msSinceHalfUp == 5250.0 && sc.nc.halfRetrips == 0 && sc.nc.msSinceHalfUp < 0.0   // CAD-20: the half's back-off survives the swap, a source change clears it
-                      && !LadderHalfUpOk(a.nc, 100000, false) && LadderHalfUpOk(a.nc, 100000, true) && !LadderHalfUpOk(LadderCtlUp(lowR, { false, 4, 0 }), 100000, false) && LadderHalfUpOk(sc.nc, kRung2UpCleanWins, false),   // CAD-21/22: after a re-trip only on the measured fit (an entry from below 60 s later keeps it so); a source change reopens the timed lift
+                      && !LadderHalfUpOk(a.nc, 100000, false) && LadderHalfUpOk(a.nc, 100000, true) && !LadderHalfUpOk(LadderCtlUp(lowR, { kVisWalk, false, 4, 0 }), 100000, false) && LadderHalfUpOk(sc.nc, kRung2UpCleanWins, false),   // CAD-21/22: after a re-trip only on the measured fit (an entry from below 60 s later keeps it so); a source change reopens the timed lift
                       L"ladder (P721): the landing swap keeps the cap: the new graph carries ask 4, the tick top re-seeds it with nothing to republish; Auto's answer on the new epoch lands it (ask 4 kept, taken 4); arms: a cleared word needs a republish (the gap); a source change clears it",
                       std::format(L"kept {} {} | pre: reset {} ask {} pending {} publish {} | gap: word ask {} publish {} | landed: pending {} dead {} ask {} taken {} | src: ask {} mem {} publish {}",
                                   LadderUnpack(nk).costAsk, LadderUnpack(nk).costPending, a.reset, a.was.costAsk, a.nc.costPending, a.publish, LadderUnpack(nc0).costAsk, g.publish,
@@ -3438,14 +3439,14 @@ int main()
             }
             {   // P681 (B2a): the delivery tick passes the published code; dead / taken zero it; the hold and the rebuild rule
                 LadderCtl c, dead, taken; dead.costDead = true; taken.costTaken = 3;
-                const RungAvail a = LadderAvailLive(c, false, 0, 8, 8, 3), a0 = LadderAvailLive(c, false, 0, 8, 8);
-                const bool pass = a.cost == 3 && a0.cost == 0 && LadderAvailLive(dead, false, 0, 8, 8, 3).cost == 0 && LadderAvailLive(taken, false, 0, 8, 8, 3).cost == 0
-                                  && LadderAvailLive(taken, false, 0, 8, 8, 4).cost == 4;
+                const RungAvail a = LadderAvailLive(c, kVisWalk, false, 0, 8, 8, 3), a0 = LadderAvailLive(c, kVisWalk, false, 0, 8, 8);
+                const bool pass = a.cost == 3 && a0.cost == 0 && LadderAvailLive(dead, kVisWalk, false, 0, 8, 8, 3).cost == 0 && LadderAvailLive(taken, kVisWalk, false, 0, 8, 8, 3).cost == 0
+                                  && LadderAvailLive(taken, kVisWalk, false, 0, 8, 8, 4).cost == 4;
                 const LadderCtl asked = LadderCtlDown(c, a, false), plain = LadderCtlDown(c, a0, false);
                 check(pass && asked.costPending && asked.costAsk == 3 && asked.pos == LadderPos{} && !plain.costPending,
                       L"ladder cost rung (P681 delivery): the published code reaches the gate (full, no fast -> ask 3); dead / taken 3 -> 0, code 4 re-arms (arm: cost 0 -> no ask)",
-                      std::format(L"cost {} (none {}); dead {} taken {} / 4: {}; asked {} {}; arm {}", a.cost, a0.cost, LadderAvailLive(dead, false, 0, 8, 8, 3).cost,
-                                  LadderAvailLive(taken, false, 0, 8, 8, 3).cost, LadderAvailLive(taken, false, 0, 8, 8, 4).cost, asked.costPending, asked.costAsk, plain.costPending));
+                      std::format(L"cost {} (none {}); dead {} taken {} / 4: {}; asked {} {}; arm {}", a.cost, a0.cost, LadderAvailLive(dead, kVisWalk, false, 0, 8, 8, 3).cost,
+                                  LadderAvailLive(taken, kVisWalk, false, 0, 8, 8, 3).cost, LadderAvailLive(taken, kVisWalk, false, 0, 8, 8, 4).cost, asked.costPending, asked.costAsk, plain.costPending));
                 LadderCtl half; half.pending = true;
                 check(LadderStepHeld(asked, false) && !LadderStepHeld(asked, true) && LadderStepHeld(half, false) && !LadderStepHeld(c, false),
                       L"ladder (P681 stepDown hold): no ordinary step while the cost rung (or the half) is pending; the backstop steps (arm: nothing pending -> steps)",
@@ -3532,7 +3533,7 @@ int main()
                     {
                         const LadderCostMem gm = LadderCostMemOf(gave, {}, 30);
                         const LadderCtl rs = LadderCtlReseed(LadderCtlNewGraph(), gm);
-                        const RungAvail av{ false, 4, 4 };
+                        const RungAvail av{ kVisWalk, false, 4, 4 };
                         const LadderCtl dn = LadderCtlDown(rs, av, false);
                         LadderCtl rsDead = rs; rsDead.costDead = true; const LadderCtl dnDead = LadderCtlDown(rsDead, av, false);   // arm: the old rung-wide dead
                         check(rs.lowerDead && !rs.costDead && dn.costPending && dn.costAsk == 4 && dn.costAsk > dn.costTaken && dn.pos == rs.pos
@@ -3583,7 +3584,7 @@ int main()
                         {
                             const uint32_t ser = 7, pubFor = 7;   // Auto had republished for the last landing
                             const uint32_t serNew = LadderCostEndHolds(eFail) ? ser + 1 : ser;
-                            const RungAvail stale{ false, 4, 3 }, repub{ false, 4, 4 };   // no fast model, a half; the stale code 3 / Auto's republished code 4
+                            const RungAvail stale{ kVisWalk, false, 4, 3 }, repub{ kVisWalk, false, 4, 4 };   // no fast model, a half; the stale code 3 / Auto's republished code 4
                             const bool held = LadderPostLandHeld(false, serNew, pubFor, 20.0), heldRep = LadderPostLandHeld(false, serNew, serNew, 60.0);
                             const bool heldOld = LadderPostLandHeld(false, ser, pubFor, 20.0), heldBack = LadderPostLandHeld(true, serNew, pubFor, 20.0);
                             const LadderCtl dRep = LadderCtlDown(gave, repub, false), dStale = LadderCtlDown(gave, stale, false);
@@ -3605,7 +3606,7 @@ int main()
                             const LadderCtl ls = LadderCtlTick(armL, 2, 250.0, sameS);
                             const LadderCostEnd eS = LadderCostEnded(armL, ls);
                             LadderCtl t3; t3.costAsk = 3; t3.costTaken = 3;
-                            const LadderCtl dAsk = LadderCtlDown(t3, { false, 4, 4 }, false), dSame = LadderCtlTick(dAsk, 2, 250.0, sameS);
+                            const LadderCtl dAsk = LadderCtlDown(t3, { kVisWalk, false, 4, 4 }, false), dSame = LadderCtlTick(dAsk, 2, 250.0, sameS);
                             const LadderCtl lTo = LadderCtlTick(armL, 2, kCostPendingMaxMs, {});
                             check(!ls.costPending && ls.costTaken == 2 && ls.costAsk == 2 && !ls.lowerDead && ls.lowerFails == 0 && ls.lowerRetryMs == 0.0 && !ls.costDead
                                   && eS.landed && !eS.gaveUp && !LadderCostEndHolds(eS) && LadderCostLowerSame(armL, sameS)
@@ -3639,7 +3640,7 @@ int main()
                             const LadderCtl sameArm = LadderCtlTick(armL, 2, 250.0, unheldS);
                             const LadderCtl hMoved = LadderCtlTick(armL, 2, 250.0, { true, false, true, true }), mArm = LadderCtlTick(armL, 2, 250.0, { true, false, true, false });
                             LadderCtl t3; t3.costAsk = 3; t3.costTaken = 3;
-                            const LadderCtl dAsk = LadderCtlDown(t3, { false, 4, 4 }, false), dHeld = LadderCtlTick(dAsk, 2, 250.0, heldS);
+                            const LadderCtl dAsk = LadderCtlDown(t3, { kVisWalk, false, 4, 4 }, false), dHeld = LadderCtlTick(dAsk, 2, 250.0, heldS);
                             const LadderCostEnd eH = LadderCostEnded(armL, h);
                             check(h.costPending && h.costHeld && h.costPendingMs == 0.0 && h.costAsk == 2 && h.costTaken == 3 && !h.lowerDead && h.lowerFails == 0 && !h.costDead
                                   && !eH.landed && !eH.gaveUp && !eH.withdrawn && LadderCostLowerHeld(armL, heldS) && !LadderCostLowerSame(armL, heldS)
@@ -3655,9 +3656,9 @@ int main()
                             // a bad window while held: no step hold; LadderCtlDown withdraws only (no ask, no step), the next bad window asks fresh;
                             // arm: an unheld pending lowering still holds the step. Off full (the backstop) the tick withdraws it, no failure
                             const LadderCtl unh = LadderCtlTick(armL, 2, 250.0, {});
-                            const LadderCtl w1 = LadderCtlDown(h, { false, 4, 4 }, false), w2 = LadderCtlDown(w1, { false, 4, 4 }, false);
+                            const LadderCtl w1 = LadderCtlDown(h, { kVisWalk, false, 4, 4 }, false), w2 = LadderCtlDown(w1, { kVisWalk, false, 4, 4 }, false);
                             const LadderCostEnd eW = LadderCostEnded(h, w1);
-                            const LadderCtl bs = LadderCtlDown(h, {}, true), bsT = LadderCtlTick(bs, 2, 250.0, heldS);
+                            const LadderCtl bs = LadderCtlBackstop(h), bsT = LadderCtlTick(bs, 2, 250.0, heldS);
                             check(e.costPending && !e.costHeld && e.costPendingMs == 5000.0 && eL.costTaken == 2 && !eL.costPending && LadderCostEnded(e, eL).landed
                                   && !LadderStepHeld(h, false) && LadderStepHeld(unh, false)
                                   && !w1.costPending && w1.costAsk == 3 && w1.costTaken == 3 && w1.costWithdrawn && w1.pos == h.pos && w1.lowerFails == 0 && !w1.lowerDead
@@ -3700,7 +3701,7 @@ int main()
                         // Now the same timed retry: through LadderTickTop with the memory remembered every tick (as LadCostRemember)
                         {
                             LadderCtl t2; t2.costAsk = 2; t2.costTaken = 2;
-                            const LadderCtl g1 = LadderCtlTick(LadderCtlDown(t2, { false, 4, 3 }, false), 2, kCostPendingMaxMs, {});   // down ask 3 times out
+                            const LadderCtl g1 = LadderCtlTick(LadderCtlDown(t2, { kVisWalk, false, 4, 3 }, false), 2, kCostPendingMaxMs, {});   // down ask 3 times out
                             LadderWord w; w.epoch = 20; w.costAsk = 2;
                             const uint64_t s = LadderPack(w);
                             auto runTop = [&](LadderCtl c, int ticks) {
@@ -3709,14 +3710,14 @@ int main()
                                 return c;
                             };
                             const LadderCtl b1 = runTop(g1, 119), a1 = runTop(g1, 120);
-                            const LadderCtl dB = LadderCtlDown(b1, { false, 4, 3 }, false), dA = LadderCtlDown(a1, { false, 4, 3 }, false);
+                            const LadderCtl dB = LadderCtlDown(b1, { kVisWalk, false, 4, 3 }, false), dA = LadderCtlDown(a1, { kVisWalk, false, 4, 3 }, false);
                             const LadderCtl g2 = LadderCtlTick(dA, 2, 250.0, { false, true, false });   // the re-ask finds nothing cheaper again
                             const LadderCtl b2 = runTop(g2, 239), a2 = runTop(g2, 240);
                             const LadderCtl rsT = LadderCtlReseed(LadderCtlNewGraph(), LadderCostMemOf(g2, {}, 21));
                             const LadderCtl src = LadderCtlReseed(LadderCtlNewGraph(), LadderCostMemFor(LadderCostMemOf(g2, {}, 21), true));
-                            LadderCtl armG = LadderCtlTick(LadderCtlDown(t2, { false, 4, 3 }, false), 2, kCostPendingMaxMs, {}, 1e300);
+                            LadderCtl armG = LadderCtlTick(LadderCtlDown(t2, { kVisWalk, false, 4, 3 }, false), 2, kCostPendingMaxMs, {}, 1e300);
                             for (int i = 0; i < 64 * 120; ++i) armG = LadderCtlTick(armG, 2, 250.0, {}, 1e300);
-                            check(g1.costDead && g1.deadFails == 1 && g1.deadRetryMs == kCostLowerRetryMs && g1.costAsk == 2 && LadderCostEnded(LadderCtlDown(t2, { false, 4, 3 }, false), g1).gaveUp
+                            check(g1.costDead && g1.deadFails == 1 && g1.deadRetryMs == kCostLowerRetryMs && g1.costAsk == 2 && LadderCostEnded(LadderCtlDown(t2, { kVisWalk, false, 4, 3 }, false), g1).gaveUp
                                   && b1.costDead && !LadderCostLowerOk(b1) && !dB.costPending && !a1.costDead && LadderCostLowerOk(a1) && LadderCostLower(a1).costAsk == 1
                                   && dA.costPending && dA.costAsk == 3 && dA.pos == a1.pos
                                   && g2.costDead && g2.deadFails == 2 && g2.deadRetryMs == 2.0 * kCostLowerRetryMs && b2.costDead && !LadderCostLowerOk(b2) && LadderCostLowerOk(a2)
@@ -3792,7 +3793,7 @@ int main()
                 LadderWord w1c = w1; w1c.costAsk = 0;
                 const LadderTickTopOut k2 = LadderTickTop(sl.nc, m2, false, LadderPack(w1), LadderPack(w1), 0, false, { 21, 4, true, false }, false, 2, 250.0);
                 const LadderTickTopOut k2c = LadderTickTop(sl.nc, m2, false, LadderPack(w1c), LadderPack(w1c), 0, false, { 21, 4, true, false }, false, 2, 250.0);
-                check(!k2.reset && k2.nc.costAsk == 4 && k2.nc.costTaken == 4 && !k2.nc.costPending && !k2.nc.costDead && !k2.publish && LadderAvailNow(k2.nc, { false, 0, 4 }).cost == 0 && k2c.publish,
+                check(!k2.reset && k2.nc.costAsk == 4 && k2.nc.costTaken == 4 && !k2.nc.costPending && !k2.nc.costDead && !k2.publish && LadderAvailNow(k2.nc, { kVisWalk, false, 0, 4 }).cost == 0 && k2c.publish,
                       L"ladder (P733 switch 4): the landing keeps the cap over the next tick (ask 4, taken 4, nothing to republish, no re-ask of 4); arm: a word without the ask -> republish",
                       std::format(L"reset {} ask {} taken {} pending {} dead {} publish {} | arm publish {}", k2.reset, k2.nc.costAsk, k2.nc.costTaken, k2.nc.costPending, k2.nc.costDead, k2.publish, k2c.publish));
                 // (5) a source change clears (memory 0, the ask republished as 0); arm: no change keeps ask 4 with nothing to republish
@@ -3807,9 +3808,9 @@ int main()
                 // past the hold releases it (row below)
                 const LadderWinPath pj = LadderWindowPath(true, 0, false, true, 3600.0), ph = LadderWindowPath(true, 0, false, true, 1000.0);
                 const LadderCtl c0;
-                const LadderCtl dOpen = LadderCtlDown(c0, LadderAvailLive(c0, false, 0, 8, 8, LadderCostDeliverCode(kLadderCostLive, 3, true)), false);
-                const LadderCtl dShut = LadderCtlDown(c0, LadderAvailLive(c0, false, 0, 8, 8, LadderCostDeliverCode(kLadderCostLive, 3, false)), false);
-                const LadderCtl dHeld = LadderCtlDown(ctl, LadderAvailLive(ctl, false, 0, 8, 8, 0), false), dBack = LadderCtlDown(ctl, LadderAvailLive(ctl, false, 0, 8, 8, 0), true);
+                const LadderCtl dOpen = LadderCtlDown(c0, LadderAvailLive(c0, kVisWalk, false, 0, 8, 8, LadderCostDeliverCode(kLadderCostLive, 3, true)), false);
+                const LadderCtl dShut = LadderCtlDown(c0, LadderAvailLive(c0, kVisWalk, false, 0, 8, 8, LadderCostDeliverCode(kLadderCostLive, 3, false)), false);
+                const LadderCtl dHeld = LadderCtlDown(ctl, LadderAvailLive(ctl, kVisWalk, false, 0, 8, 8, 0), false), dBack = LadderCtlDown(ctl, LadderAvailLive(ctl, kVisWalk, false, 0, 8, 8, 0), true);
                 check(pj == LadderWinPath::Judge && ph == LadderWinPath::SwapHold && !dOpen.costPending && !(dOpen.pos == c0.pos)
                       && dShut.costPending && dShut.costAsk == 3 && dShut.pos == c0.pos && dHeld.pos == ctl.pos && dHeld.costPending && !(dBack.pos == ctl.pos),
                       L"ladder (P733 stuck swap): past the 3.5 s hold the window is judged; no cost code while the swap is open -> a frame-rate rung; arm: swap closed -> cost ask 3 first; a pending ask holds (backstop steps)",
@@ -3822,7 +3823,7 @@ int main()
                 const bool aOrd = LadderCostHoldReleased(ctl.costPending, true, 3600.0, false), aCap = LadderCostHoldReleased(ctl.costPending, true, 3000.0, true);
                 const bool aShut = LadderCostHoldReleased(ctl.costPending, false, -1.0, true), aNone = LadderCostHoldReleased(false, true, 3600.0, true);
                 const bool aAge = LadderCostHoldReleased(ctl.costPending, true, -1.0, true);
-                const RungAvail av = LadderAvailLive(ctl, false, 0, 8, 8, LadderCostDeliverCode(kLadderCostLive, 3, true));
+                const RungAvail av = LadderAvailLive(ctl, kVisWalk, false, 0, 8, 8, LadderCostDeliverCode(kLadderCostLive, 3, true));
                 const LadderCtl dRel = LadderCtlDown(ctl, av, false, rel), dOrd = LadderCtlDown(ctl, av, false, aOrd);
                 LadderCtl hp = ctl; hp.pending = true;
                 const bool halfHolds = LadderStepHeld(hp, false, true) && LadderCtlDown(hp, av, false, true).pos == hp.pos;
@@ -3891,7 +3892,7 @@ int main()
                       std::format(L"held {} capped {} both {} none {} coreOnly {} arm {}", held, capped, both, none, coreOnly, arm));
             }
             {   // P683 (B2b-1): the cost memory survives a new graph (the landing swap), the ask epoch is set only on a fresh ask, a source change clears it
-                LadderCtl asked = LadderCtlDown({}, { false, 4, 3 }, false); asked.costPendingMs = 750.0;
+                LadderCtl asked = LadderCtlDown({}, { kVisWalk, false, 4, 3 }, false); asked.costPendingMs = 750.0;
                 const LadderCostMem m = LadderCostMemOf(asked, {}, 7);
                 const LadderCtl wiped = LadderCtlNewGraph(), back = LadderCtlReseed(wiped, m);
                 check(m.pending && m.ask == 3 && m.askEpoch == 7 && back.costPending && back.costAsk == 3 && back.costPendingMs == 750.0 && back.pos == LadderPos{} && back.cap == 0
@@ -3914,7 +3915,7 @@ int main()
                       std::format(L"cleared {} {}; kept {} {}; dead after clear {}", cre.costPending, cre.costAsk, kre.costPending, kre.costAsk, dcl.costDead));
             }
             {   // P690 (B2b-2a): Auto's view under the ask -> the delivery tick's signals (ask 3 asked on epoch 7)
-                const LadderCtl ask = LadderCtlDown({}, { false, 4, 3 }, false);
+                const LadderCtl ask = LadderCtlDown({}, { kVisWalk, false, 4, 3 }, false);
                 const LadderCostMem m = LadderCostMemOf(ask, {}, 7);
                 const LadderCostSeen rt = LadderCostSeenUnpack(LadderCostSeenPack({ 0x89ABCDEFu, 5, true }));
                 const LadderCostSig z = LadderCostSigFrom(m, 7, LadderCostSeenUnpack(0), false), za = LadderCostSigFrom(m, 7, { 7, 3, true }, false);
@@ -5230,13 +5231,13 @@ int main()
             return s; };
         const LadderPos full{}, none{ 2, false, false };
         // ranks: 0 full, 1 fast, 2 half, 3 2X, 4 none
-        check(walk({ true, 4 }, false, full) == L"0>1>2>3>4", L"P591 down, fast on: full -> fast -> half -> 2X -> none", walk({ true, 4 }, false, full));
-        check(walk({ false, 4 }, false, full) == L"0>2>3>4", L"P591 down, fast off (Ada High / VRAM / VPL / knob 0): full -> half -> 2X", walk({ false, 4 }, false, full));
+        check(walk({ kVisWalk,true, 4 }, false, full) == L"0>1>2>3>4", L"P591 down, fast on: full -> fast -> half -> 2X -> none", walk({ kVisWalk,true, 4 }, false, full));
+        check(walk({ kVisWalk,false, 4 }, false, full) == L"0>2>3>4", L"P591 down, fast off (Ada High / VRAM / VPL / knob 0): full -> half -> 2X", walk({ kVisWalk,false, 4 }, false, full));
         // q0 graph: FastModelWanted(quality 0) = false (held_test), so the list it gets is the fast-off one
         // q0 graph: no fast model there is held_test's FastModelWanted(quality 0) = false row; here: no fast model and no half-step
-        check(walk({ false, 0 }, false, full) == L"0>3>4", L"P591 no fast model, no half-step = the old 0 -> 2X -> none", walk({ false, 0 }, false, full));
-        check(walk({ true, 4 }, true, none) == L"4>3>2>1>0" && walk({ false, 4 }, true, none) == L"4>3>2>0" && walk({ true, 0 }, true, none) == L"4>3>1>0" && walk({ false, 0 }, true, none) == L"4>3>0",
-              L"P591 up mirrors down (none -> 2X -> half -> fast -> full, missing rungs skipped)", walk({ true, 4 }, true, none) + L" / " + walk({ false, 4 }, true, none));
+        check(walk({ kVisWalk,false, 0 }, false, full) == L"0>3>4", L"P591 no fast model, no half-step = the old 0 -> 2X -> none", walk({ kVisWalk,false, 0 }, false, full));
+        check(walk({ kVisWalk,true, 4 }, true, none) == L"4>3>2>1>0" && walk({ kVisWalk,false, 4 }, true, none) == L"4>3>2>0" && walk({ kVisWalk,true, 0 }, true, none) == L"4>3>1>0" && walk({ kVisWalk,false, 0 }, true, none) == L"4>3>0",
+              L"P591 up mirrors down (none -> 2X -> half -> fast -> full, missing rungs skipped)", walk({ kVisWalk,true, 4 }, true, none) + L" / " + walk({ kVisWalk,false, 4 }, true, none));
         bool sent = true;   // the core still sees levels 0..3 only (the half-step is a multiplier, not a level)
         for (const LadderPos p : { LadderPos{ 0, false, false }, LadderPos{ 0, true, false }, LadderPos{ 0, false, true }, LadderPos{ 1, false, false }, LadderPos{ 2, false, false } }) {
             const int l = LadderLevelSent(LadderWanted(p.level, p.rung2On), true); sent &= l >= 0 && l <= 3 && (p.halfOn ? l == 0 : true); }
@@ -5446,7 +5447,7 @@ int main()
                             int askW = -1, retireW = -1, maxResAsk = -1, changesAfterRetire = 0, latchedCapTicks = 0; bool nonSwapMerged = true;
                             bool capAtRetire = false, halfAtRetire = false, pendAtRetire = false; };
             auto sim = [](const SimCfg& cfg) {
-                SimOut o; const int k = 8; const RungAvail av{ cfg.fast, LadderHalfPublished(0, 0, k, true, true, true) };
+                SimOut o; const int k = 8; const RungAvail av{ kVisWalk, cfg.fast, LadderHalfPublished(0, 0, k, true, true, true) };
                 LadderCtl ctl; int applied = k, carried = 0, lastApplyCap = 0, inMult = 0, inCap = 0, inAt = -1, good = 0, lateRun = 0, prevSeen = 0, blocked = cfg.blockLiftTicks;
                 bool asked = false, retired = false, latchOn = false; int holdFrom = -1;
                 for (int w = 0; w <= int(cfg.end * 4); ++w) {
@@ -5550,7 +5551,7 @@ int main()
             check(w3b.gaveUp && w3b.finalApplied == 8 && w3b.stamps == 0 && w3b.finalCap == 0, L"P624 W3b the half lands after the give-up: the owed lift returns 8x (no k/2 with cap 0, no stamp)", line(w3b));
             check(w3bs.stamps > 0 || w3bs.finalApplied != 8, L"P624 W3b sensitivity: edge lift -> the raise goes through the upgrade path (stamped) (row FAILS)", line(w3bs));
             // W4: the swap retire (any new graph) clears the cap, the half and the pending state
-            LadderCtl h; h = LadderCtlDown(h, RungAvail{ false, 4 }, false); h = LadderCtlTick(h, 4, 250.0);
+            LadderCtl h; h = LadderCtlDown(h, RungAvail{ kVisWalk, false, 4 }, false); h = LadderCtlTick(h, 4, 250.0);
             const LadderCtl r = LadderCtlNewGraph();
             LadderCtl old = h; old.pos.rung2On = false; old.pos.level = AdmissionNewGraph(h.pos.level).level;   // the old NewGraph: rung 2 off only
             check(h.cap == 4 && h.pos.halfOn && !h.pending && r.cap == 0 && !r.pos.halfOn && !r.pending && !r.halfDead && LadderCapOk(r.pos, r.cap),
@@ -5567,7 +5568,7 @@ int main()
                   std::format(L"tick 1 cap {}", capS[1]));
             // W7 (Left c): position + re-trips across a half-step live apply; the landing is not a return from rung 2
             LadderCtl f; f.pos = { 0, true, false };
-            f = LadderCtlDown(f, RungAvail{ true, 4 }, false);
+            f = LadderCtlDown(f, RungAvail{ kVisWalk, true, 4 }, false);
             const LiveApplyReset lr = LadderLiveApplyReset(true, LadderMultStep(8, 4, 0, 4)), lrs = LadderLiveApplyReset(true, LadderMultStep(8, 4, 4, 4));
             const LadderPos bef = f.pos; const LadderCtl kept = lr.newGraph ? LadderCtlNewGraph() : f; const LadderCtl land = LadderCtlTick(kept, 4, 250.0);
             const LadderCtl reset = lrs.newGraph ? LadderCtlNewGraph() : f;
@@ -5612,7 +5613,7 @@ int main()
                   std::format(L"raw {} resolved {} owed {}", lr4.raw, lr4.resolved, lOk.owed));
             check(lBad.owed && lBad.bypassHeld, L"P629 L sensitivity: the resolved cap fed to the lift -> 'lift owed' under load (row FAILS)", std::format(L"owed {}", lBad.owed));
             // B: a backstop while the half is pending clears the cap; 2X -> up re-asks the half (pending, timer from 0)
-            const RungAvail bav{ true, 4 };
+            const RungAvail bav{ kVisWalk, true, 4 };
             LadderCtl b; b.pos = { 0, true, false }; b = LadderCtlDown(b, bav, false);
             const bool bPend = b.pending && b.cap == 4;
             LadderCtl bOld = b; bOld.pos = { LadderDownBackstop(bOld.pos.level).level, false, false }; bOld.pending = false; bOld.pendingMs = 0.0;   // the P624 backstop

@@ -45,6 +45,8 @@ pm::ScreenGate Gate(const pm::step::TraceRec& t)   // the record's 8-window scre
     for (int i = 0; i < t.scrN; ++i) { const pm::step::TraceScr& w = t.scr[i]; g.h[i] = { w.expected, w.drawn, w.rdrop, (w.bits & 1) != 0, (w.bits & 2) != 0, (w.bits & 4) != 0, (w.bits & 8) != 0, pm::ScrUnknown(w.bits >> 4) }; }
     g.n = t.scrN; return g;
 }
+// S8d: the walk's preset has no default; these rows walk Visuals' order (the record holds no preset: no move is replayed)
+pm::step::TickFacts VisFacts() { return { .m = { pm::WalkPreset(pm::AutoPreset::Visuals) } }; }
 // the tick's one entry with the facts as set (no gather) and a store that holds unless told (n counts the stores)
 pm::step::TickOut Tick(pm::step::TickState s, pm::step::TickFacts f, bool hold = true, int* n = nullptr)
 {
@@ -57,7 +59,7 @@ pm::step::TickOut Tick(pm::step::TickState s, pm::step::TickFacts f, bool hold =
 Verdict ClassifyRec(const TraceRow& r, const TraceRow* prev, int graceAbove, int& busyRun)
 {
     const pm::step::TraceRec& x = r.rec; const int busyWas = busyRun; using pm::step::Entry; using pm::step::Exit;
-    pm::step::TickState s; pm::step::TickFacts f; s.busyRun = busyRun;
+    pm::step::TickState s; pm::step::TickFacts f = VisFacts(); s.busyRun = busyRun;
     f.judged = (x.flags & pm::kRecAdmOn) && r.w.mult >= 2 && !(x.flags & pm::kRecReloading) && (x.flags & pm::kRecActive);
     f.lock = x.lock != 0; f.moved = x.hasGate && x.factsSeen >= 0 && pm::step::FactsMoved(uint32_t(x.factsSeen), uint32_t(x.factsNow));   // R26: the gate's compare on its recorded words (-1: not reached)
     f.flushed = (x.flags & pm::kRecFlushed) != 0; f.w.running = (x.flags & pm::kRecRunning) != 0;
@@ -325,7 +327,7 @@ bool RunMoveRow(const MoveRow& w)
             continue;
         }
         before = r.ctl.pos;
-        MoveFacts f; f.q = 1000000000; f.freq = 1000.0; f.level = r.ctl.pos.level; f.rung2On = r.ctl.pos.rung2On; f.halfFor = f.graphK = 8; f.liftFits = f.fullFits = true;
+        MoveFacts f{ pm::WalkPreset(pm::AutoPreset::Visuals) }; f.q = 1000000000; f.freq = 1000.0; f.level = r.ctl.pos.level; f.rung2On = r.ctl.pos.rung2On; f.halfFor = f.graphK = 8; f.liftFits = f.fullFits = true;
         Plan m;
         if (o == "D" || o == "U") {
             bool back = false, rel = false;
@@ -990,7 +992,7 @@ LOGIC_MODULE(step_gates)
     const auto hk = [](bool inputs, bool swap, uint32_t mult) { PushCoreSettings c{}, n{}; c.multiplier = 3; c.holdFlags = 1; n.multiplier = mult; n.holdFlags = 9; const pm::HoldsKeepOut o = pm::HoldsKeep(c, n, inputs, swap); return std::pair{ o, n.holdFlags }; };
     const double mid = (pm::step::kParams.upgradeWatchFromMs + pm::step::kParams.upgradeWatchMs) / 2;
     // a10: the tick's one entry (pm::step::TickDecide): the window's facts as set, judged with the lock unless named; exit, reason and trace feed
-    const auto tick = [](bool judged, bool flushed, bool running, int grace, uint64_t pres, uint64_t late, bool hold) { pm::step::TickFacts f; f.judged = f.lock = judged; f.flushed = flushed; f.w.running = running; f.w.grace = grace; f.w.w.pres = pres; f.w.w.late = late; f.w.w.holdExcused = hold; f.m.pres = pres; f.m.late = late; return Tick({}, f); };
+    const auto tick = [](bool judged, bool flushed, bool running, int grace, uint64_t pres, uint64_t late, bool hold) { pm::step::TickFacts f = VisFacts(); f.judged = f.lock = judged; f.flushed = flushed; f.w.running = running; f.w.grace = grace; f.w.w.pres = pres; f.w.w.late = late; f.w.w.holdExcused = hold; f.m.pres = pres; f.m.late = late; return Tick({}, f); };
     const auto is = [](const pm::step::TickOut& o, pm::step::Exit x, const char* why, int feed) { return o.exit == x && o.feed == feed && std::string_view(o.why ? o.why : "") == why; };
     using pm::step::Exit;
     // a10 (S2b): the Auto tick's exits (pm::step::AutoGate): the facts as named, the rest at their passing defaults
@@ -1042,7 +1044,7 @@ LOGIC_MODULE(step_gates)
             return v(pm::kRecRetryWait) == Cls::LeftOut && v(0) == Cls::Judged; }(), true },
         // S6b (user card 12-13 14:5x "Hold steady"): a failed swap's retry wait holds the ladder as an open swap does, uncapped (the back-off bounds it)
         { "tick: inside a failed swap's retry wait a bad window is left out (no step, no store, not counted); the catastrophic backstop still steps first", [] {
-            const auto run = [](bool wait, bool cat, int& n) { pm::step::TickState s; s.e.histN = 1; s.e.hist[0] = { 10, 10 }; pm::step::TickFacts f; f.judged = f.lock = true; f.w.running = true; f.w.screenOn = cat; f.w.w.pres = f.w.w.late = 10; f.w.swap.retryWait = wait;
+            const auto run = [](bool wait, bool cat, int& n) { pm::step::TickState s; s.e.histN = 1; s.e.hist[0] = { 10, 10 }; pm::step::TickFacts f = VisFacts(); f.judged = f.lock = true; f.w.running = true; f.w.screenOn = cat; f.w.w.pres = f.w.w.late = 10; f.w.swap.retryWait = wait;
                 const pm::ScrWin miss{ 28, 7, 0, true }; if (cat) { for (int i = 0; i < pm::kScrWins; ++i) s.e.scr.Push(miss); f.w.scr = miss; } n = 0; return Tick(s, f, true, &n); };
             int nw = 0, nj = 0, nb = 0; const pm::step::TickOut w = run(true, false, nw), j = run(false, false, nj), b = run(true, true, nb);
             return w.exit == Exit::SwapHold && nw == 0 && w.s.e.histN == 1 && std::string_view(w.why ? w.why : "") == "left out: a failed swap's retry waits, the ladder takes no step [S6b]"
@@ -1051,10 +1053,10 @@ LOGIC_MODULE(step_gates)
         { "tick: the flush before the window (a flushed tick that is not running is a flush)", is(tick(true, true, false, 0, 10, 0, false), Exit::Flush, "flush or rate change (history reset)", -1), true },
         { "tick: a grace window left out (not severe); a late window after a held pair left out apart (feed 0)", is(tick(true, false, true, 2, 10, 1, false), Exit::Grace, "grace window, left out (not severe)", 2) && is(tick(true, false, true, 0, 10, 1, true), Exit::HoldExcuse, "left out: hold excuse", 0), true },
         { "tick: a clean judged window at full groups keeps", is(tick(true, false, true, 0, 10, 0, false), Exit::Judged, "history pushed, keep", 2), true },
-        { "tick: the rung-2 poll: rung 2 off where the fast model is not loaded, only from a locked window's stats and only when on (S3c)", [] { const auto p = [](bool stats, bool avail, bool on) { pm::step::TickState s; s.r.ctl.pos.rung2On = on; pm::step::TickFacts f; f.judged = f.lock = true; f.statsOk = stats; f.r2Avail = avail; f.m.q = 5; return Tick(s, f); }; const auto l = p(true, false, true); return l.lost.kind == pm::step::Move::Rung2Lost && l.lost.r2Was && !l.s.r.ctl.pos.rung2On && l.s.r.rung2Change == 5 && p(false, false, true).lost.kind == pm::step::Move::None && p(true, true, true).lost.kind == pm::step::Move::None && p(true, false, false).lost.kind == pm::step::Move::None; }(), true },
+        { "tick: the rung-2 poll: rung 2 off where the fast model is not loaded, only from a locked window's stats and only when on (S3c)", [] { const auto p = [](bool stats, bool avail, bool on) { pm::step::TickState s; s.r.ctl.pos.rung2On = on; pm::step::TickFacts f = VisFacts(); f.judged = f.lock = true; f.statsOk = stats; f.r2Avail = avail; f.m.q = 5; return Tick(s, f); }; const auto l = p(true, false, true); return l.lost.kind == pm::step::Move::Rung2Lost && l.lost.r2Was && !l.s.r.ctl.pos.rung2On && l.s.r.rung2Change == 5 && p(false, false, true).lost.kind == pm::step::Move::None && p(true, true, true).lost.kind == pm::step::Move::None && p(true, false, false).lost.kind == pm::step::Move::None; }(), true },
         { "tick: the store (a12): a held move Commits (the grace set); a lost one keeps the plan's state without Commit and writes its dropped row; a lost poll store goes on; a keep never stores; a grace window takes one", [] {
             using pm::step::Exit; int n = 0;
-            pm::step::TickFacts f; f.judged = f.lock = true; f.flushed = true; f.m.rateChanged = true; f.m.predictedFull = 30.0; f.m.budget = 10.0; f.m.reducedPredicted = 9.0; f.m.q = 5; f.m.freq = 1000.0;
+            pm::step::TickFacts f = VisFacts(); f.judged = f.lock = true; f.flushed = true; f.m.rateChanged = true; f.m.predictedFull = 30.0; f.m.budget = 10.0; f.m.reducedPredicted = 9.0; f.m.q = 5; f.m.freq = 1000.0;
             const pm::step::TickOut held = Tick({}, f, true, &n); const int nHeld = n; n = 0;
             const pm::step::TickOut lost = Tick({}, f, false, &n); const int nLost = n; n = 0;
             pm::step::TickState r2; r2.r.ctl.pos.rung2On = true; f.statsOk = true; f.r2Avail = false;
@@ -1064,9 +1066,9 @@ LOGIC_MODULE(step_gates)
                 && lost.dropped && !lost.held && nLost == 1 && lost.s.p.changes == 0 && lost.grace == -1 && lost.feed == -1 && std::string_view(lost.why) == "rate change step dropped: a new graph came in"
                 && nPoll == 2 && poll.lost.kind == pm::step::Move::None && poll.exit == Exit::Flush && poll.dropped
                 && n == 0 && keep.exit == Exit::Flush && !keep.held && !keep.dropped
-                && Tick({}, [] { pm::step::TickFacts g; g.judged = g.lock = true; g.w.running = true; g.w.grace = 2; g.w.w.pres = 10; g.w.w.late = 1; return g; }()).grace == 1; }(), true },
+                && Tick({}, [] { pm::step::TickFacts g = VisFacts(); g.judged = g.lock = true; g.w.running = true; g.w.grace = 2; g.w.w.pres = 10; g.w.w.late = 1; return g; }()).grace == 1; }(), true },
         { "tick: a Held move never reaches the store, on each way to Held (post-land, pending step, pending cost ask; after a held poll store only the poll's); without a hold the same bad window stores once (S4c)", [] {
-            using pm::step::Move; pm::step::TickFacts f; f.judged = f.lock = true; f.w.running = true; f.w.w.pres = f.w.w.late = 10;   // with hist[0] late too: two bad windows
+            using pm::step::Move; pm::step::TickFacts f = VisFacts(); f.judged = f.lock = true; f.w.running = true; f.w.w.pres = f.w.w.late = 10;   // with hist[0] late too: two bad windows
             const auto run = [&](auto set, int& n) { pm::step::TickState s; s.e.histN = 1; s.e.hist[0] = { 10, 10 }; pm::step::TickFacts g = f; set(s, g); n = 0; return Tick(s, g, true, &n); };
             const auto held = [&](auto set) { int n; const pm::step::TickOut o = run(set, n); return n == 0 && o.exit == Exit::Judged && o.mv.kind == Move::Held && !o.why && !o.held && !o.dropped; };
             int nc, np; const pm::step::TickOut c = run([](auto&, auto&) {}, nc), p = run([](auto& s, auto& g) { s.r.ctl.pending = s.r.ctl.pos.rung2On = true; g.statsOk = true; g.r2Avail = false; }, np);

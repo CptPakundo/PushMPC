@@ -17,10 +17,10 @@ struct Rungs { LadderCtl ctl; Retrip rung2, lower; int64_t rung2Change = 0; };
 
 // Facts of one move. level and rung2On are the atomics as read (the copier's writes win); the ctl's own position can differ
 struct MoveFacts {
+    WalkPreset preset;                                                           // a15: Auto's preset as its tick last published (the rungs' order); no default
     int64_t q = 0; double freq = 1.0;
     int level = 0; bool rung2On = false;
     bool fast = false; int halfPub = 0, halfFor = 0, graphK = 0, costNext = 0;   // what the rungs' availability is made from
-    AutoPreset preset = AutoPreset::Visuals;                                     // a15: Auto's preset as its tick last published (the rungs' order)
     bool anySwapOpen = false;
     uint32_t landSerial = 0, pubFor = 0; double sinceLandMs = kPostLandHoldMs;     // the last landing and the one Auto republished for
     bool liftFits = false, fullFits = false, rateChanged = false;
@@ -30,9 +30,7 @@ struct MoveFacts {
 inline double SinceMs(const MoveFacts& f, int64_t stamp, double never) { return stamp ? TickMs(f.q - stamp, f.freq) : never; }
 inline RungAvail Avail(const LadderCtl& c, const MoveFacts& f)
 {
-    RungAvail a = LadderAvailLive(c, f.fast, f.halfPub, f.halfFor, f.graphK, LadderCostDeliverCode(kLadderCostLive, f.costNext, f.anySwapOpen));
-    a.preset = f.preset;
-    return a;
+    return LadderAvailLive(c, f.preset, f.fast, f.halfPub, f.halfFor, f.graphK, LadderCostDeliverCode(kLadderCostLive, f.costNext, f.anySwapOpen));
 }
 
 enum class Move : uint8_t { None, Held, Withdrawn, CostAsk, Rung2, Down, HalfUp, Rung2Up, AskLowered, Up, RateRung2, RateDown, FlushUp, GiveUp, HalfLanded, CostLanded, Rung2Lost };
