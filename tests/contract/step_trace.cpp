@@ -1000,6 +1000,10 @@ LOGIC_MODULE(step_gates)
         { "upgrade watch: a late take-over of another graph does not", late(100, 200, false), false },
         { "upgrade watch: a take-over before the upgrade does not", late(200, 100, true), false },
         { "upgrade watch: no upgrade, nothing to restart", late(0, 200, true), false },
+        { "upgrade watch: an upgrade arms it", pm::UpgradeWatchArms(true, false, false), true },
+        { "upgrade watch: not with an input change", pm::UpgradeWatchArms(true, true, false), false },
+        { "upgrade watch: not at the held ask's end", pm::UpgradeWatchArms(true, false, true), false },
+        { "upgrade watch: no upgrade, no watch", pm::UpgradeWatchArms(false, false, false), false },
     };
     for (const YesNoRow& w : yn) { if (!YesNoOk(w)) std::printf("  step gates: %s\n", w.id); CHECK(YesNoOk(w)); }
     CHECK(!YesNoOk({ "planted", in(3, true, 60.0, false, CapChange::Apart), true }) && !YesNoOk({ "planted", pm::step::RouteReadValid(true, true, { true, false, false, true }), true }));

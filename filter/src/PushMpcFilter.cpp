@@ -1458,7 +1458,7 @@ void CPushMpcFilter::AutoLoop()
         const pm::AutoWhy rec = pm::AutoWhyOf(whyIn);
         const char* why = rec.dyn == pm::AutoWhyDyn::Route ? routeWhy.c_str() : rec.dyn == pm::AutoWhyDyn::Nr ? nrWhy.c_str() : rec.dyn == pm::AutoWhyDyn::Ladder ? ladWhy.c_str() : rec.log;
         OsdWhyIs(rec.osd, rec.what);
-        if (up && !inputs && !heldEnd) { beforeUpgrade = cur; beforeUpgrade.nr = pm::NrRevertNr(nr.hold.state, cur.nr != 0) ? cur.nr : 0; m_lastUpgradeQpc = q; m_lastUpgradeKey = GraphKey(next); } else m_lastUpgradeQpc = 0;   // W3c-3: a revert never turns NR back on after the cut
+        if (pm::UpgradeWatchArms(up, inputs, heldEnd)) { beforeUpgrade = cur; beforeUpgrade.nr = pm::NrRevertNr(nr.hold.state, cur.nr != 0) ? cur.nr : 0; m_lastUpgradeQpc = q; m_lastUpgradeKey = GraphKey(next); } else m_lastUpgradeQpc = 0;   // W3c-3: a revert never turns NR back on after the cut
         { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); }
         LogChoice(why, c); recTag(pm::kActApply, why);
         Log(std::format("Auto: applying {} (was {})", Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
