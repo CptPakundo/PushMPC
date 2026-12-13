@@ -103,18 +103,15 @@ inline LiveAccum LiveRungAccum(LiveAccum a, bool liveOn, double dtMs, bool newGr
 // plan this tick; trial(k) = Decide under Running.ladderUpCap k with the multiplier capped at the running one: an edge saves what
 // its code's plan saves when it keeps the multiplier, the FG method and quality (else nothing: passed through, P809 0 -> 5).
 // 0 = no cheaper graph at this multiplier (pinned values ignore the cap, so a pinned upscaler gives the same plan -> 0)
+// S15: the walk is the order's state table (../ladder.h): its next states down from the taken one, in order
 template <class Trial> inline int LadderCostNext(const LadderOrder& o, const Choice& base, int taken, Trial&& trial)
 {
     if (base.multiplier < 2 || !o.ok) return 0;
-    policy::State s; s.facts = { { o.half, 0, 0 } }; for (auto& t : o.facts) s.facts.push_back({ t, 0, 0 });
-    for (auto& c : o.rungs) s.tier[c.type] = CostTier(o, c.type, taken);
-    const policy::Answer a = policy::nextDown(o.types, o.policy, s, [&](const policy::Edge& e) {
-        const Choice t = trial(CostCodeOf(o, e.type, e.to));
-        const bool cheaper = t.multiplier == base.multiplier && t.fgMethod == base.fgMethod && t.fgQuality == base.fgQuality && t.predictedMs < base.predictedMs - 1e-6;
-        const double saves = cheaper ? base.predictedMs - t.predictedMs : 0.0;
-        return costs::Estimate{ saves, saves, costs::Confidence::Measured };
-    });
-    return a.edge.set() ? CostCodeOf(o, a.edge.type, a.edge.to) : 0;
+    for (int k = LadderDown(o, taken); k > 0; k = LadderDown(o, k)) {
+        const Choice t = trial(k);
+        if (t.multiplier == base.multiplier && t.fgMethod == base.fgMethod && t.fgQuality == base.fgQuality && t.predictedMs < base.predictedMs - 1e-6) return k;
+    }
+    return 0;
 }
 
 }  // namespace pm

@@ -81,7 +81,7 @@ inline Plan PlanUp(const Evidence& e, const Pace& p, Rungs& r, const MoveFacts& 
     if (kLadderCostLive && f.level == 0 && !held && !f.rung2On && !f.anySwapOpen && LadderCostLowerOk(r.ctl) && e.good >= LadderCostLowerWins(r.ctl, r.lower.count)) {
         m.kind = Move::AskLowered; m.takenWas = r.ctl.costTaken;
         r.lower.at = f.q;   // before the store: stays when it is lost
-        m.ctl = LadderCostLower(r.ctl);
+        m.ctl = LadderCostLower(r.ctl, f.preset);
         return m;
     }
     if (f.level > 0 && e.good >= P.upCleanWins && !held && !r.ctl.costPending) {

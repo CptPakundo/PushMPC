@@ -761,7 +761,7 @@ LOGIC_MODULE(step_plan)
     for (const auto preset : { "visuals", "smoothness" }) {
         const pm::LadderOrder& o = pm::policy::OrderOf(preset);
         int bad = 0;
-        const int top = pm::LadderCodes(o);
+        const int top = int(o.states.size()) - 1;   // the built-ins' down chain (mirror up: no other state)
         for (int mask = 0; mask < 1 << top; ++mask) for (int taken = 0; taken <= top; ++taken) {
             pm::Choice base; base.multiplier = 4; base.predictedMs = 10.0;
             int want = 0; for (int k = taken + 1; k <= top && !want; ++k) if (mask >> (k - 1) & 1) want = k;
@@ -825,6 +825,44 @@ LOGIC_MODULE(step_plan)
     }
     if (got14 != "12345600") std::printf("  step plan: S14 loader: got %s (want 12345600; stored preset %s)\n", got14.c_str(), u14.preset.c_str());
     CHECK(got14 == "12345600");
+    // S15 (DR-P2 P2a): the cost walk is the policy's state table, built from the data. X: Prefer visuals + a guard.flow block after
+    // nr.size (one more rung: 9 states, parsed). U: Prefer visuals with its own up list (level, anime, deband, nr.size taken back in
+    // that order): down to the bottom by the order's next down, then up by LadderCostLower to the top, each state named by the tiers
+    // Decide's CostTier reads. S: U without nr.size's up block (it would strand nr.size: a parse error naming it). L: U + guard.flow in
+    // both lists (past the ladder word's 32 states: a parse error naming the limit). Pack: asks 0..7 pack where they always did
+    {
+        const auto nStates = [](const pm::LadderOrder& o) { return int(o.states.size()); };
+        const auto tiers = [](const pm::LadderOrder& o, int code) { std::string t; for (auto& r : o.rungs) t += std::to_string(pm::CostTier(o, r.type, code)); return t; };
+        const std::string nr = "    {\"block\": \"nr.size\"},\n", gf = "    {\"block\": \"guard.flow\"},\n";
+        const std::string upS = "[{\"block\": \"fg.on\"}, {\"block\": \"fg.multiplier\"}, {\"block\": \"upscale.level\"}, {\"block\": \"upscale.anime\"}, {\"block\": \"deband\"}";
+        const std::string upU = upS + ", {\"block\": \"nr.size\"}]", upL = upS + ", {\"block\": \"nr.size\"}, {\"block\": \"guard.flow\"}]";
+        std::string x = bytes("visuals"); x.insert(x.rfind(nr) + nr.size(), gf);
+        const auto file = [&](const std::string& id, std::string body, const std::string& up) {
+            for (const auto& [a, z] : { std::pair<std::string, std::string>{ "\"id\": \"visuals\"", "\"id\": \"" + id + "\"" }, { "\"readOnly\": true", "\"readOnly\": false" }, { "\"up\": \"mirror\"", "\"up\": " + up } }) body.replace(body.find(a), a.size(), z);
+            std::ofstream(root / "policy" / "user" / (id + ".json"), std::ios::binary) << body;
+        };
+        file("s15u", bytes("visuals"), upU); file("s15s", bytes("visuals"), upS + "]"); file("s15l", x, upL);
+        pm::policy_files::Load(pm::DataPath(L"policy"));
+        pm::Choice b; b.multiplier = 4; b.predictedMs = 10.0;
+        const auto cheaper = [&](int) { pm::Choice t = b; t.predictedMs = 9.0; return t; };
+        const pm::LadderOrder ox = pm::LadderOrderParse(bytes("types"), x, pm::policy::builtin::kBinaryVersion);
+        std::string xw; for (int k = 0, n = 0; n < 40; ++n) { k = pm::LadderCostNext(ox, b, k, cheaper); xw += std::to_string(k) + " "; if (!k) break; }
+        std::printf("  S15 X: ok %d, states %d, err %s, down %s\n", int(ox.ok), nStates(ox), ox.err.c_str(), xw.c_str());
+        const pm::WalkPolicy pu(pm::policy::Resolve("s15u")); const pm::LadderOrder& ou = pm::policy::OrderOf(pu.v);
+        int bottom = 0; for (int n = 0; n < 40; ++n) { const int k = pm::LadderCostNext(ou, b, bottom, cheaper); if (!k) break; bottom = k; }
+        pm::LadderCtl c; c.costTaken = c.costAsk = bottom; std::string uw = tiers(ou, bottom);
+        for (int n = 0; n < 40; ++n) { c = pm::LadderCostLower(c, pu); if (!c.costPending) { uw += " top"; break; } uw += " " + tiers(ou, c.costAsk); c.costTaken = c.costAsk; c.costPending = false; }
+        std::printf("  S15 U up: %s (id %s)\n", uw.c_str(), pm::policy::IdOf(pu.v).c_str());
+        const pm::policy::Entry* es = pm::policy::Find(pm::policy::Current(), "s15s"); const pm::policy::Entry* el = pm::policy::Find(pm::policy::Current(), "s15l");
+        std::printf("  S15 S: ok %d, err %s\n  S15 L: ok %d, err %s\n", es ? int(es->order.ok) : -1, es ? es->order.err.c_str() : "none", el ? int(el->order.ok) : -1, el ? el->order.err.c_str() : "none");
+        std::string counts; for (const auto& e : pm::policy::Current().entries) counts += " " + e.id + " " + std::to_string(nStates(e.order));
+        std::printf("  S15 states:%s\n", counts.c_str());
+        bool packOk = true;
+        for (int a = 0; a < 8; ++a) for (int p = 0; p < 2; ++p) { pm::LadderWord w; w.costAsk = a; w.costPending = p != 0; packOk = packOk && pm::LadderPack(w) == ((uint64_t(a) << 2) | (uint64_t(p) << 5)) && pm::LadderUnpack(pm::LadderPack(w)).costAsk == a; }
+        const bool xOk = ox.ok && nStates(ox) == 9 && xw == "1 2 3 4 5 6 7 8 0 ", uOk = pm::policy::IdOf(pu.v) == "s15u" && uw == "1312 1212 1112 1012 0012 0002 0001 top";
+        const bool sOk = es && !es->order.ok && es->order.err.find("nr.size") != std::string::npos, lOk = el && !el->order.ok && el->order.err.find("holds 32") != std::string::npos;
+        CHECK(packOk); CHECK(xOk); CHECK(uOk); CHECK(sOk); CHECK(lOk);
+    }   // S15
     _wputenv_s(L"PUSHMPC_DATA_DIR", dataWas.c_str()); pm::policy_files::Load(pm::DataPath(L"policy")); fs::remove_all(root, ec);
     if (got != "1234560012345670") std::printf("  step plan: S12 file policy: selected by id, then edited: got %s (want 1234560012345670; loads %s)\n", got.c_str(), report.c_str());
     CHECK(got == "1234560012345670");

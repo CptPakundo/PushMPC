@@ -223,7 +223,7 @@ struct LadderCtl { LadderPos pos; int cap = 0; bool pending = false; double pend
                    // P673: the per-frame-cost rung (a GATE in front of the frame-rate steps, no rank of its own): asked = pending (pos
                    // unchanged, rate held), the ask code; taken = landed (no re-ask); dead = gave up (the next down step is the half)
                    // P676: taken is the landed CODE (0 = none): a tighter (larger) code published later re-arms the rung, bounded by
-                   // the policy's last code (LadderCodes); after landed the ask (the cap) stays in force, after a give-up it falls back to the last landed code (0 = withdrawn)
+                   // the policy's state table (../ladder.h); after landed the ask (the cap) stays in force, after a give-up it falls back to the last landed code (0 = withdrawn)
                    bool costPending = false; double costPendingMs = 0.0; int costAsk = 0; int costTaken = 0; bool costDead = false;
                    // P764 (orchestrator 12-06): a failed LOWERING (the recovery's dearer ask gave up) blocks only further lowering;
                    // the down ask (a cheaper code under load) stays alive, so the upscaler step stays the first rung
@@ -341,8 +341,11 @@ inline std::string LadderWalk(const LadderCtl& c, const RungAvail& a, bool down)
     policy::State s; for (auto& t : o.facts) s.facts.push_back({ t, 0, 0 });
     const int n = a.half >= 2 || c.pos.halfOn ? 2 : 1; s.levels[o.half] = n; s.tier[o.half] = off ? n - 1 : 0;
     for (auto& k : o.rungs) { const int t = CostTier(o, k.type, c.costTaken); s.tier[k.type] = t; if (off || c.costPending) s.facts.push_back({ k.type, t, t }); }
+    int at = c.costTaken;   // S15: the walk's state; a cost edge is the order's next state down from it (the walker passes through)
     const auto eff = [&](const policy::Edge& e) {
-        const bool cost = LadderRungOf(o, e.type) != nullptr, saves = cost && a.cost > 0 && CostCodeOf(o, e.type, e.to) >= a.cost;
+        const CostState* want = LadderAt(o, a.cost); const int to = LadderDown(o, at); const CostState* reach = LadderAt(o, to);
+        const bool cost = LadderRungIndex(o, e.type) >= 0, saves = cost && a.cost > 0 && want && reach && reach->depth >= want->depth;
+        if (cost && !saves) at = to;
         return costs::Estimate{ double(saves), double(saves), cost ? costs::Confidence::Measured : costs::Confidence::None };
     };
     return (down ? policy::nextDown(o.types, o.policy, s, eff) : policy::nextUp(o.types, o.policy, s, eff)).edge.type;
@@ -368,7 +371,7 @@ inline LadderCtl LadderCtlDown(LadderCtl c, RungAvail a, bool backstop, bool cos
     const int r = LadderRank(c.pos);
     if (r == 0 && a.fast) { c.pos = { 0, true, false }; return c; }   // rung 2: the live bridge, before the walk (a15d)
     const std::string e = LadderWalk(c, a, true); const LadderOrder& o = policy::OrderOf(a.preset.v);
-    if (LadderRungOf(o, e)) { c.costPending = true; c.costPendingMs = 0.0; c.costAsk = a.cost; return c; }   // P673: the cheaper per-frame graph (pos unchanged, rate held)
+    if (LadderRungIndex(o, e) >= 0) { c.costPending = true; c.costPendingMs = 0.0; c.costAsk = a.cost; return c; }   // P673: the cheaper per-frame graph (pos unchanged, rate held)
     if (!e.empty() && e == o.half) {   // the half: the cap and the pending state; rung 2 kept as it was
         c.pos = { 0, c.pos.rung2On, true }; c.cap = a.half; c.pending = true; c.pendingMs = 0.0;
         if (c.halfRetrips == 0) c.halfRetrips = Rung2RetripsAfterEntry(0, c.msSinceHalfUp);   // P629: a down entry soon after leaving it upward; CAD-21: sticky
@@ -472,11 +475,14 @@ inline bool LadderCostEndHolds(const LadderCostEnd& e) { return e.gaveUp || e.wi
 // the clean time a lowering needs: the half's rule, damped (P508-style 16, 64, 120 windows) by down asks soon after a lowering (critic: else
 // lower -> land -> re-ask -> land -> lower loops with two rebuilds per cycle)
 inline int LadderCostLowerWins(const LadderCtl& c, int lowerRetrips) { const int a = LadderHalfUpWins(c), b = Rung2UpCleanWinsFor(lowerRetrips); return a > b ? a : b; }
-inline LadderCtl LadderCostLower(LadderCtl c)
+// S15: the ask is the order's next state UP from the taken one (an own up list walks its own states); up at the top (or none: a code
+// this order does not hold) clears
+inline LadderCtl LadderCostLower(LadderCtl c, WalkPolicy p)
 {
     if (!LadderCostLowerOk(c)) return c;
-    if (c.costTaken <= 1) { c.costAsk = 0; c.costTaken = 0; c.costPendingMs = 0.0; return c; }
-    c.costAsk = c.costTaken - 1; c.costPending = true; c.costPendingMs = 0.0;
+    const int up = LadderUp(policy::OrderOf(p.v), c.costTaken);
+    if (up <= 0) { c.costAsk = 0; c.costTaken = 0; c.costPendingMs = 0.0; return c; }
+    c.costAsk = up; c.costPending = true; c.costPendingMs = 0.0;
     return c;
 }
 // a new graph (swap retire, quick start, handover, reload, a non-ladder live change: NewGraph): everything clears
@@ -529,8 +535,6 @@ inline bool LadderCostAppliedNow(uint32_t epoch, int code, int64_t appliedEpoch,
 // P694: a fresh ask (pending false -> true against the memory): the delivery side zeroes the seen word before publishing it (a seen from an
 // earlier ask, e.g. before a source change, cannot answer it)
 inline bool LadderCostFreshAsk(const LadderCtl& c, const LadderCostMem& m) { return c.costPending && !m.pending; }
-// P690: only a RAISED ask is an Auto input (acted = the ask last taken; the filter lets it follow a lower ask down without an input)
-inline bool LadderAskRaised(int ask, int acted) { return ask > acted; }
 // P756 (C1): the Auto input from the ladder's cost ask: only while it is PENDING and differs from the ask acted on (a fresh down ask, or the
 // recovery's lowered ask: its dearer graph applies at once, else the measured-cost path's 10 s / 20 s gates outlast the 10 s pending timer).
 // A move with nothing pending (a give-up's fall back, a landing, a source change, taken 1 -> 0) follows silently: no new swap at once
@@ -583,20 +587,22 @@ inline bool LadderRung2Returned(const LadderPos& was, const LadderPos& now) { re
 // P659 (review p653 finding 1): the ladder's published state is ONE atomic word {graph epoch, cap, level, half, rung 2}, so a
 // step judged on an old graph's windows can never land on a new graph (the copier's new graph bumps the epoch, the tick's store
 // compare-exchanges the whole word it read) and rung 2 / the level / the half / the cap are never published apart
-// P681 (B2a): + the per-frame-cost rung's ask (costAsk, 0..7 in bits 2-4: kLadderCostAskBits, ../ladder.h, bounds the data's codes) and
-// whether it is pending (bit 5); those bits were free, so a word with no cost packs to the same value as before
+// P681 (B2a): + the per-frame-cost rung's ask and whether it is pending (bit 5); those bits were free, so a word with no cost packs to
+// the same value as before. S15: the ask is a state code of the policy's table (kLadderWordStates, ../ladder.h, checked at parse): its
+// low three bits in bits 2-4 (where asks 0..7 always were), its high two in the free bits 6-7
 struct LadderWord { uint32_t epoch = 0; LadderPos pos; int cap = 0; int costAsk = 0; bool costPending = false; };
-inline uint64_t LadderPack(const LadderWord& w)
+constexpr uint64_t LadderPack(const LadderWord& w)
 {
     return (uint64_t(w.epoch) << 32) | (uint64_t(uint16_t(w.cap)) << 16) | (uint64_t(uint8_t(w.pos.level)) << 8) | (w.costPending ? 0x20u : 0u)
-         | (uint64_t(w.costAsk & kLadderCostAskBits) << 2) | (w.pos.halfOn ? 2u : 0u) | (w.pos.rung2On ? 1u : 0u);
+         | (uint64_t(w.costAsk & 0x7) << 2) | (uint64_t(w.costAsk & 0x18) << 3) | (w.pos.halfOn ? 2u : 0u) | (w.pos.rung2On ? 1u : 0u);
 }
-inline LadderWord LadderUnpack(uint64_t v)
+constexpr LadderWord LadderUnpack(uint64_t v)
 {
     LadderWord w; w.epoch = uint32_t(v >> 32); w.cap = int(uint16_t(v >> 16)); w.pos.level = int(uint8_t(v >> 8));
-    w.costAsk = int((v >> 2) & kLadderCostAskBits); w.costPending = (v & 0x20u) != 0;
+    w.costAsk = int(((v >> 2) & 0x7u) | ((v >> 3) & 0x18u)); w.costPending = (v & 0x20u) != 0;
     w.pos.halfOn = (v & 2u) != 0; w.pos.rung2On = (v & 1u) != 0; return w;
 }
+static_assert(kLadderWordStates == 0x20 && LadderUnpack(LadderPack(LadderWord{ 0, {}, 0, kLadderWordStates - 1, true })).costAsk == kLadderWordStates - 1);
 // a new graph since the word a tick read (the record's flag)
 inline bool LadderNewGraphSince(uint64_t seen, uint64_t now) { return LadderUnpack(now).epoch != LadderUnpack(seen).epoch; }
 // the copier's new graph: epoch + 1, rung 2 / half / cap cleared, the level set (level < 0 keeps the current one); one atomic step.
