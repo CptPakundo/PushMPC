@@ -76,7 +76,9 @@
     "option parsing by hand": {"owner": ["logic/settings/", "platform/store/"], "marker": "\\b(getopt(_long)?|strtok(_r|_s)?|sscanf(_s)?)\\s*\\(", "plan": "b03-b06"},
     "frame pacing timer": {"owner": ["platform/"], "marker": "\\b(timeBeginPeriod|CreateWaitableTimer(Ex)?W?|clock_nanosleep|DwmFlush)\\b", "plan": "m04"},
     "second Auto": {"owner": ["logic/auto/"], "marker": "\\bDecidePortableK\\b|\\bpmml::choose\\b|\\bnvl::Plan\\b", "plan": "f03, f04, f07"},
-    "UTF-8 conversion": {"owner": ["base/"], "marker": "\\b(WideCharToMultiByte|MultiByteToWideChar)\\s*\\(\\s*CP_UTF8\\b", "plan": "no row (design-read-2 #2: base/utf8.h is the one conversion; C files need the map's answer)"}
+    "UTF-8 conversion": {"owner": ["base/"], "marker": "\\b(WideCharToMultiByte|MultiByteToWideChar)\\s*\\(\\s*CP_UTF8\\b", "plan": "no row (design-read-2 #2: base/utf8.h is the one conversion; C files need the map's answer)"},
+    "installed core load": {"owner": ["platform/core/"], "marker": "\\bPushCoreGetApiFn\\s*>|\\(\\s*PushCoreGetApiFn\\s*\\)", "plan": "no row (design-read-1 answer: one platform core module; needs the map decision on pushcore_abi.h first)"},
+    "stored setting read by name": {"owner": ["logic/settings/stored.h", "platform/store/"], "marker": "\\b(ReadSetting|ReadUnlockSetting|RegFilterStr|ReadDw|ReadB|ReadS)\\s*\\(", "plan": "b03-b06, b08 (design-read-2 #2c, #5)"}
   },
   "copies": {"tokens": 100, "skip": "^$", "report": 40}
 }

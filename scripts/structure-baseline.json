@@ -42,8 +42,10 @@
     "owner: UTF-8 conversion": 70,
     "owner: display mode query": 13,
     "owner: frame pacing timer": 5,
+    "owner: installed core load": 5,
     "owner: option parsing by hand": 10,
     "owner: registry access": 90,
-    "owner: second Auto": 31
+    "owner: second Auto": 31,
+    "owner: stored setting read by name": 55
   }
 }
