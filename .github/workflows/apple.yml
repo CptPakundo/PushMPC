@@ -573,8 +573,11 @@ jobs:
       # Homebrew kegs (matrix.kegs): the kegs brew builds from source are cached as tar files, keyed by the versions brew
       # resolves (name, version, keg-only of the install set's closure, build dependencies included); a cached keg goes
       # back only at the version brew resolves now, so only changed formulae build again. Saved keys:
-      # <key>-done-<content> after a green install, <key>-part-<content> after a failed or timed-out one (a partial
-      # hit helps; only a "done" hit of the same key counts as warm for the install's limit)
+      # <key>-done-<content> after a green install, <key>-part-<content> after a failed or timed-out one; the newest save
+      # of the key comes back (the primary key matches no save, so it cannot prefer an older done one; a save holds what its
+      # run restored, less the kegs it dropped, plus what it built); <content> hashes the built kegs and every keg ever
+      # dropped (kegs-dropped-ever.txt, in the cache), so no save after a drop reuses the bad save's key; only a "done" hit
+      # counts as warm for the limit
       - name: Homebrew kegs, the versions brew resolves
         id: kegkey
         if: matrix.kegs
@@ -591,10 +594,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/kegs
-          key: ${{ steps.kegkey.outputs.key }}-done
+          key: ${{ steps.kegkey.outputs.key }}-restore
           restore-keys: |
-            ${{ steps.kegkey.outputs.key }}-done-
-            ${{ steps.kegkey.outputs.key }}-part-
+            ${{ steps.kegkey.outputs.key }}-
             brew-kegs-${{ runner.os }}-${{ runner.arch }}-
       - name: Homebrew kegs, put back at the versions brew resolves
         id: putback
@@ -605,7 +607,7 @@ jobs:
           K="$RUNNER_TEMP/kegs"; P=$(brew --prefix); N="$RUNNER_TEMP/kegs-names.txt"; mkdir -p "$K"; echo "cache: ${{ steps.kegs.outputs.cache-matched-key || 'none' }}"
           # every cached keg by the cache's own tar names, also those built after the install step (the formula's, the
           # Plex scripts'); a name brew no longer knows is left out; a keg that fails to come back is dropped: what its tar wrote
-          # goes, brew builds it again, and its name (kegs-dropped.txt) changes the saved key, so the bad tar is not restored again
+          # goes, brew builds it again, and its name (kegs-dropped-ever.txt) changes every later saved key
           for t in "$K"/*.tar; do [ -f "$t" ] || continue; f=${t##*/}; echo "${f%%--*}"; done | sort -u | comm -12 - <(brew formulae | sort) > "$N"
           [ -s "$N" ] || exit 0
           brew info --json=v2 --formula $(cat "$N") | python3 -c "$BREW_RESOLVE" > "$N.v"
@@ -614,7 +616,7 @@ jobs:
             if [ -d "$P/Cellar/$n/$v" ]; then echo "$n $v: in the image already"; continue; fi
             if tar -xf "$K/$n--$v.tar" -C "$P" && { [ "$ko" = true ] || brew link --overwrite "$n" > /dev/null < /dev/null; }; then echo "$n $v: put back"
             else echo "::warning::$n $v: put-back failed, dropped (built again)"; [ "$(readlink "$P/opt/$n")" != "../Cellar/$n/$v" ] || rm -f "$P/opt/$n"
-              rm -rf "$P/Cellar/$n/$v" "$K/$n--$v.tar"; echo "$n $v" >> "$RUNNER_TEMP/kegs-dropped.txt"; fi
+              rm -rf "$P/Cellar/$n/$v" "$K/$n--$v.tar"; echo "$n $v" | tee -a "$K/kegs-dropped-ever.txt" >> "$RUNNER_TEMP/kegs-dropped.txt"; fi
           done < "$N.v"
           [ ! -s "$RUNNER_TEMP/kegs-dropped.txt" ] || echo "dropped=1" >> "$GITHUB_OUTPUT"   # the install then gets the cold limit
 
@@ -625,6 +627,11 @@ jobs:
         run: |
           set -euo pipefail
           brew --version
+          # the image's python.org Python links its own commands into Homebrew's bin (Intel: /usr/local/bin/python3.15 and
+          # four more): brew then leaves its python@3.15 unlinked, and its pip, reached only through that link, is missing for
+          # every formula that installs Python parts (apple run 48954246838: gobject-introspection, sphinx-doc, vapoursynth,
+          # and through them mpv and ffmpeg@4, @6, @7). Those links go first; Homebrew's own links stay.
+          for f in "$(brew --prefix)"/bin/*; do case "$(readlink "$f" || true)" in */Library/Frameworks/Python.framework/*) rm -f "$f"; echo "removed the image's $f";; esac; done
           brew install ${{ steps.formulae.outputs.set }}
           brew deps mpv | grep -x vapoursynth
           brew info --json=v2 vapoursynth | python3 -c "import json,sys; f=json.load(sys.stdin)['formulae'][0]; print('vapoursynth', f['versions']['stable'], 'deps', f['dependencies'])"
@@ -1018,7 +1025,7 @@ jobs:
           DONE: ${{ steps.install.outcome == 'success' && 'done' || 'part' }}
         run: |
           set -euo pipefail
-          K="$RUNNER_TEMP/kegs"; P=$(brew --prefix); B="$RUNNER_TEMP/kegs-built.txt"; D="$RUNNER_TEMP/kegs-dropped.txt"; mkdir -p "$K"; touch "$D"
+          K="$RUNNER_TEMP/kegs"; P=$(brew --prefix); B="$RUNNER_TEMP/kegs-built.txt"; D="$K/kegs-dropped-ever.txt"; mkdir -p "$K"; touch "$D"
           python3 -c 'import glob, json, os, sys
           for r in sorted(glob.glob(os.path.join(sys.argv[1], "*", "*", "INSTALL_RECEIPT.json"))):
               t, d = json.load(open(r)), os.path.dirname(r)
