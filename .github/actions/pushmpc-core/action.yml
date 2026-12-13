@@ -415,7 +415,7 @@ runs:
         if ($LASTEXITCODE -ne 0) { Write-Host '::error::the pmml path does not match PushFlow on DirectML'; exit 1 }
 
     # the filter, the updater and the plugin go through sccache as well (same cache, saved after the last of them)
-    - name: Filter (PushMpcFilter.ax, PushMpcExit.dll) and the updater (release build)
+    - name: Filter (PushMpcFilter.ax, PushMpcExit.dll)
       shell: pwsh
       id: filterbuild
       env:
@@ -431,8 +431,9 @@ runs:
         # core's ZLUDA VSR worker round trip (G11, stub worker on WARP)
         & repo/scripts/run-tests.ps1 (@('held_test', 'content_test', 'reload_test', 'logs_test', 'pass_convert_test' | ForEach-Object { "$env:RUNNER_TEMP\filter-build\$_.exe" }) + "$env:BUILD\pushmpc\zluda_vsr_test.exe")
         if ($LASTEXITCODE -ne 0) { exit 1 }
-        $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\updater-build"; $env:PUSHMPC_UPDATER_CMAKE_ARGS = '-DPUSHMPC_UPDATER_DEV=OFF'
-        cmd /c "repo\scripts\build-pushmpc.cmd updater"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    - name: The updater (release build, the shared action; same deps and compiler cache)
+      uses: ./repo/.github/actions/pushmpc-updater
+      with: { repo: repo, deps: '${{ env.DEPS }}', cache: '${{ env.SCCACHE_EXE }}' }
 
     # the mpv route's plugin (optional preview component): built with the VapourSynth SDK headers in the repository
     - name: VapourSynth plugin (pushmpc_vs.dll, mpv preview)
