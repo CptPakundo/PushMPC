@@ -55,7 +55,7 @@ const std::wstring PN = names::kProductName;   // the one product name (names ta
 struct Options {
     std::wstring command;
     std::wstring installDir, regKey = UpdateKeyDefault(), feed, channel, releasesApi = kRepoApiReleases;
-    std::wstring arg1, arg2, gpu, package, unlocksOff, user, op, id, pins;   // gpu .. user: --components plan; op .. pins: --components run
+    std::wstring arg1, arg2, gpu, package, unlocksOff, user, op, id;   // gpu .. user: --components plan; op, id: --components run
     bool save = false, withDependants = false;   // --components plan --save: the --user choices are written into --install-dir's state
     bool machine = false, noRegister = false, allowUnsigned = false, force = false, fromTask = false, testLoopback = false, quiet = false, setup = false;   // setup: Setup's own install (--setup: nothing staged = check all)
     std::string supersededBy;   // Setup's own units (id=version|...): --apply drops a waiting unit not newer; --kept names the kept ones (logic/update)
@@ -1079,19 +1079,21 @@ struct WinFetch : pm::components::Fetch {
         return pm::Download(u, W(to), p.sha256, {}, err) == DlResult::Ok;
     }
 };
-// --components run --op <op> --id <id> --json --install-dir <dir> --pins <file> [--with-dependants]: the operation engine's executor
-// (logic/components/operations.h) on --install-dir, by the user: one JSON line per file step, then the result line. --pins holds the
-// rows' files in the one pinned shape (until a row's own source resolves to it). Under the store's lock; a process holding a module of
-// --install-dir refuses it (the update loop's holder check). 64: bad arguments, 1: refused or failed, 2: in use.
+// --components run --op <op> --id <id> --json --install-dir <dir> [--with-dependants]: the operation engine's executor
+// (logic/components/operations.h) on --install-dir, by the user: one JSON line per file step, then the result line. The rows' pins:
+// the generated pin data <install-dir>/<kPinsFolder>/pins.json (signed with that release row). Under the store's lock; a process
+// holding a module of --install-dir refuses it (the update loop's holder check). 64: bad arguments, 1: refused or failed, 2: in use.
 int ComponentsRun() {
     namespace pc = pm::components;
     pc::Request rq; rq.id = Narrow(g.id); rq.withDependants = g.withDependants;
     int op = -1;
     for (int i = 0; i < int(std::size(pc::kOps)); i++) if (Narrow(g.op) == pc::kOps[i]) op = i;
-    std::string text; pc::Files files;
-    if (op < 0 || rq.id.empty() || g.installDir.empty() || !ReadFileBytes(g.pins, text) || !pc::PinsFrom(text, files)) {
-        Out(L"--components run --op install|repair|uninstall|reinstall|fresh --id <id> --json --install-dir <dir> --pins <file> [--with-dependants]"); return 64;
+    if (op < 0 || rq.id.empty() || g.installDir.empty()) {
+        Out(L"--components run --op install|repair|uninstall|reinstall|fresh --id <id> --json --install-dir <dir> [--with-dependants]"); return 64;
     }
+    std::string text;
+    const std::wstring pinsFile = g.installDir + L"\\" + Widen(pc::kPinsFolder) + L"\\pins.json";
+    if (!ReadFileBytes(pinsFile, text)) { Out(L"no pin data: " + pinsFile); return 1; }
     rq.op = pc::Op(op);
     const StoreLock lock(g.installDir);
     if (!lock) { Out(L"components-state.lock in " + g.installDir + L" could not be locked"); return 1; }
@@ -1099,7 +1101,7 @@ int ComponentsRun() {
     for (auto& h : FindHolders({ g.installDir })) who += (who.empty() ? L"" : L", ") + h.name + Format(L" (pid %lu)", h.pid);
     if (!who.empty()) { pc::Result in; in.why = "in use by " + Narrow(who); Out(Widen(pc::ResultJson(rq, in))); return 2; }
     WinFs fsys; WinFetch fetch;
-    const pc::Result r = pc::Execute(g.installDir, rq, files, fsys, fetch, [](const char* step, const std::string& id, const std::string& rel) { Out(Widen(pc::ProgressJson(step, id, rel))); });
+    const pc::Result r = pc::Execute(g.installDir, rq, pc::kCatalogue, text, fsys, fetch, [](const char* step, const std::string& id, const std::string& rel) { Out(Widen(pc::ProgressJson(step, id, rel))); });
     Out(Widen(pc::ResultJson(rq, r)));
     return r.ok ? 0 : 1;
 }
@@ -1112,7 +1114,7 @@ void Usage() {
         L"           --install-dir <dir>, --no-register, --allow-unsigned, --machine, --parent-pid <pid>\r\n"
         L"  --components plan --json --gpu <vendor hex:device hex:name> [--package NVIDIA|AMD] [--unlocks-off a,b] [--install-dir <dir>]\r\n"
         L"           [--user id=removed|wanted,...] [--save]\r\n"
-        L"  --components run --op install|repair|uninstall|reinstall|fresh --id <id> --json --install-dir <dir> --pins <file> [--with-dependants]\r\n"
+        L"  --components run --op install|repair|uninstall|reinstall|fresh --id <id> --json --install-dir <dir> [--with-dependants]\r\n"
         L"  status:  HKCU\\" + RegKey(names::kRegSubUpdate) + L" (LastCheck, Status, AvailableVersion, Message)");
 }
 bool Parse(int argc, wchar_t** argv) {
@@ -1132,7 +1134,6 @@ bool Parse(int argc, wchar_t** argv) {
         else if (a == L"--save") g.save = true;
         else if (a == L"--op") next(g.op);
         else if (a == L"--id") next(g.id);
-        else if (a == L"--pins") next(g.pins);
         else if (a == L"--with-dependants") g.withDependants = true;
         else if (a == L"--install-dir") next(g.installDir);
         else if (a == L"--feed") next(g.feed);

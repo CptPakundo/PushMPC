@@ -79,22 +79,34 @@ LOGIC_MODULE(components)
     } net;
     const fs::path inst = root / "install", fix = root / "fixture";
     fs::create_directories(fix);
-    std::vector<std::string> rels = { "../outside.dll" };
+    // a fixture catalogue span: one release row and one pin row whose folder lies outside every release folder (the real engine rows all
+    // lie inside runtime's and meet the gap rule, last row); the pin data in the generated shape, written from rels
+    const Item fx[] = { { "runtime", Type::Core, Provision::Required, "", "", "", "", "release", false, "runtime", "" },
+                        { "xess", Type::Engine, Provision::Auto, "runtime", "", "", "", "pin:fixture", false, "addons/xess", "" } };
+    std::vector<std::string> rels = { "addons/xess/../../outside.dll" };
     const auto pin = [&](const std::string& rel) { const std::string body = "pinned " + rel; std::ofstream(fix / fs::path(rel).filename(), std::ios::binary) << body; return Pinned{ rel, "file:///" + (fix / fs::path(rel).filename()).generic_string(), body, body.size() }; };
-    const Files files = [&](const Item& it, std::vector<Pinned>& ps) { if (std::string_view(it.id) != "xess") return false; for (const auto& r : rels) ps.push_back(pin(r)); return true; };
-    const auto run = [&](Op o, const char* id, By by = By::User) { return Execute(inst, { o, id, by }, files, disk, net, [](const char*, const std::string&, const std::string&) {}); };
+    const auto data = [&](const char* id) { std::string t = std::string("{\"") + id + "\": {\"files\": [";
+        for (const auto& r : rels) { const Pinned p = pin(r); t += (t.back() == '[' ? "" : ", ") + std::string("{\"rel\": \"") + p.rel + "\", \"url\": \"" + p.url + "\", \"sha256\": \"" + p.sha256 + "\", \"size\": " + std::to_string(p.size) + "}"; }
+        return t + "]}}"; };
+    const auto run = [&](Op o, const char* id, By by = By::User) { return Execute(inst, { o, id, by }, fx, data("xess"), disk, net, [](const char*, const std::string&, const std::string&) {}); };
     const auto rec = [&](const char* id) { const State s = Load(inst); const auto f = s.find(id); return f == s.end() ? std::string("none") : std::string(kStatus[int(f->second.status)]) + "/" + kBy[int(f->second.by)]; };
-    CHECK(!run(Op::Install, "xess").ok && !fs::exists(root / "outside.dll"));   // a rel outside the install folder is refused
-    rels = { "runtime/xess/a.dll", "runtime/xess/b.dll" };
+    const Result dd = run(Op::Install, "xess");
+    CHECK_EQ(!dd.ok && dd.why.rfind("a pinned file outside", 0) == 0 && !fs::exists(inst / "outside.dll") ? std::string() : "dotdot pin refused: got " + dd.why, std::string());
+    rels = { "addons/xess2/a.dll" };
+    const Result sib = run(Op::Install, "xess");
+    CHECK_EQ(!sib.ok && sib.why.rfind("a pinned file outside", 0) == 0 && !fs::exists(inst / "addons/xess2") ? std::string() : "sibling folder refused: got " + sib.why, std::string());
+    const Result relrow = Execute(inst, { Op::Install, "runtime", By::User }, fx, data("runtime"), disk, net, [](const char*, const std::string&, const std::string&) {});
+    CHECK_EQ(!relrow.ok && relrow.why == "release rows come through the update loop" && relrow.fetched.empty() ? std::string() : "release row refused: got " + relrow.why, std::string());
+    rels = { "addons/xess/a.dll", "addons/xess/b.dll" };
     CHECK(run(Op::Install, "xess").fetched.size() == 2);
-    std::ofstream(inst / "runtime/xess/b.dll", std::ios::binary | std::ios::trunc) << "corrupted";
+    std::ofstream(inst / "addons/xess/b.dll", std::ios::binary | std::ios::trunc) << "corrupted";
     const Result rep = run(Op::Repair, "xess");
-    CHECK_EQ(rep.ok && rep.fetched == std::vector<std::string>{ "runtime/xess/b.dll" } && ReadFile(inst / "runtime/xess/b.dll") == "pinned runtime/xess/b.dll" ? std::string() : std::string("repair re-fetches only the corrupted file"), std::string());
+    CHECK_EQ(rep.ok && rep.fetched == std::vector<std::string>{ "addons/xess/b.dll" } && ReadFile(inst / "addons/xess/b.dll") == "pinned addons/xess/b.dll" ? std::string() : std::string("repair re-fetches only the corrupted file"), std::string());
     const Result core = run(Op::Uninstall, "runtime");   // a core row: refused, its installed dependants listed
     CHECK_EQ(!core.ok && core.why == "required: repair only" && core.dependants == std::vector<std::string>{ "xess" } && rec("runtime") == "none" ? std::string() : "core row refuses uninstall: got " + core.why, std::string());
     // the way back from a removal: uninstall then an explicit install of XeSS on an Intel stand-in (its plan skips, then wants it)
     const Facts a770 = Adapter(L"8086:56A0:Intel(R) Arc(TM) A770 Graphics", "AMD", "");
-    const bool un = run(Op::Uninstall, "xess").ok && !fs::exists(inst / "runtime/xess/a.dll") && Ids(PlanProvision(a770, Load(inst)).want).find("xess") == std::string::npos;
+    const bool un = run(Op::Uninstall, "xess").ok && !fs::exists(inst / "addons/xess/a.dll") && Ids(PlanProvision(a770, Load(inst)).want).find("xess") == std::string::npos;
     const std::string removed = rec("xess");
     const bool in = run(Op::Install, "xess").ok && Ids(PlanProvision(a770, Load(inst)).want).find("xess") != std::string::npos;
     CHECK_EQ(un && in && removed + " -> " + rec("xess") == "removed/user -> installed/user" ? std::string() : "uninstall then install flips removed -> installed: got " + removed + " -> " + rec("xess"), std::string());
@@ -109,18 +121,24 @@ LOGIC_MODULE(components)
     // a pin can only name a file: a "." pin is refused, a folder pin removes nothing and the record stays installed
     rels = { "." };
     const Result dot = run(Op::Uninstall, "xess");
-    CHECK_EQ(!dot.ok && dot.why.rfind("a pinned file outside", 0) == 0 && fs::exists(inst / "runtime/xess/a.dll") ? std::string() : "a dot pin is refused: got " + dot.why, std::string());
-    rels = { "runtime/xess" };
+    CHECK_EQ(!dot.ok && dot.why.rfind("a pinned file outside", 0) == 0 && fs::exists(inst / "addons/xess/a.dll") ? std::string() : "a dot pin is refused: got " + dot.why, std::string());
+    rels = { "addons/xess/sub" }; fs::create_directories(inst / "addons/xess/sub");
     const Result dir = run(Op::Uninstall, "xess");
-    CHECK_EQ(!dir.ok && fs::exists(inst / "runtime/xess/a.dll") && rec("xess") == "installed/user" ? std::string() : "a folder pin is not removed: got " + rec("xess"), std::string());
+    CHECK_EQ(!dir.ok && fs::exists(inst / "addons/xess/a.dll") && rec("xess") == "installed/user" ? std::string() : "a folder pin is not removed: got " + rec("xess"), std::string());
     // Repair never installs a row with no record; an Auto uninstall of a row the user wants is refused
-    rels = { "runtime/xess/a.dll", "runtime/xess/b.dll" };
+    rels = { "addons/xess/a.dll", "addons/xess/b.dll" };
     CHECK(Save(inst, {}));
     const Result norec = run(Op::Repair, "xess");
     CHECK_EQ(!norec.ok && rec("xess") == "none" ? std::string() : "repair without a record: got " + rec("xess"), std::string());
     CHECK(Save(inst, w));
     const Result autoUn = run(Op::Uninstall, "xess", By::Auto);
-    CHECK_EQ(!autoUn.ok && rec("xess") == "wanted/user" && fs::exists(inst / "runtime/xess/a.dll") ? std::string() : "auto uninstall of a user's row: got " + rec("xess"), std::string());
+    CHECK_EQ(!autoUn.ok && rec("xess") == "wanted/user" && fs::exists(inst / "addons/xess/a.dll") ? std::string() : "auto uninstall of a user's row: got " + rec("xess"), std::string());
+    // the real catalogue: fsr-sdk's three pins (bound = the runtime row it overrides) resolve, and the gap rule refuses it by name, unchanged
+    const fs::path real = root / "real";
+    std::string fsr = "{\"fsr-sdk\": {\"files\": [";
+    for (const char* n : { "upscaler", "framegeneration", "loader" }) fsr += std::string(fsr.back() == '[' ? "" : ", ") + "{\"rel\": \"runtime/runtime_local/amd/fidelityfx/amd_fidelityfx_" + n + "_dx12.dll\", \"url\": \"file:///none\", \"sha256\": \"x\", \"size\": 1}";
+    const Result gap = Execute(real, { Op::Install, "fsr-sdk", By::User }, kCatalogue, fsr + "]}}", disk, net, [](const char*, const std::string&, const std::string&) {});
+    CHECK_EQ(!gap.ok && gap.why == "fsr-sdk: the runtime manifest is not updated yet" && gap.fetched.empty() && !fs::exists(real) ? std::string() : "fsr-sdk meets the gap rule: got " + gap.why, std::string());
     std::error_code ec; fs::remove_all(root, ec);
 
     // the plan Setup reads: a GTX 1660 (TU116) on the NVIDIA package wants the DLSS-G port under its chip's unlock; a malformed --gpu is refused
