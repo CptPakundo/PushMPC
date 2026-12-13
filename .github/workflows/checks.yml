@@ -13,7 +13,7 @@
 name: checks
 on:
   push:
-    paths: ['pushmpc/tools/vsr_gate_probe*', 'engine/tools/vsr_gate_probe*', 'pushmpc/include/**', 'engine/include/**', 'pushmpc/src/pm_data_root.cpp', 'cmake/pm_data_root.cmake', 'cmake/**', 'filter/src/**', 'routes/dshow/src/**', 'logic/**', 'platform/**', 'tests/contract/**', 'pmml/src/autobench.cpp', 'pmml/include/**', 'vsplugin/src/backend.h', 'vsplugin/engines/nvidia-linux/**', 'schema/**', 'scripts/check-size.ps1', 'scripts/size-baseline.json', 'scripts/check-numbers.py', 'scripts/numbers-baseline.json', 'scripts/check-structure.py', 'scripts/structure.json', 'scripts/structure-baseline.json', 'filter/tools/auto_test.cpp', 'scripts/run-tests.ps1', 'scripts/build-pushmpc.cmd', 'scripts/engine-pin.json', 'scripts/engine-tree.ps1', 'patches/engine/engine.patch', 'pushmpc/src/PushCoreHdrResolve.h', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/nvidia-vfx-wheel.py', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', 'engine/src/**', '.github/workflows/checks.yml']
+    paths: ['pushmpc/tools/vsr_gate_probe*', 'engine/tools/vsr_gate_probe*', 'pushmpc/include/**', 'engine/include/**', 'pushmpc/src/pm_data_root.cpp', 'cmake/pm_data_root.cmake', 'cmake/**', 'filter/src/**', 'routes/dshow/src/**', 'logic/**', 'platform/**', 'tests/contract/**', 'pmml/src/autobench.cpp', 'pmml/include/**', 'vsplugin/src/backend.h', 'vsplugin/engines/nvidia-linux/**', 'schema/**', 'scripts/check-size.ps1', 'scripts/size-baseline.json', 'scripts/check-numbers.py', 'scripts/numbers-baseline.json', 'scripts/check-structure.py', 'scripts/structure.json', 'scripts/structure-baseline.json', 'filter/tools/auto_test.cpp', 'scripts/run-tests.ps1', 'scripts/build-pushmpc.cmd', 'scripts/engine-pin.json', 'scripts/engine-tree.ps1', 'patches/engine/engine.patch', 'pushmpc/src/PushCoreHdrResolve.h', 'tests/gtx16-vsr-manual.ps1', 'tests/zluda-vsr-manual.ps1', 'scripts/nvidia-vfx-fetch.ps1', 'scripts/nvidia-vfx-pin.json', 'scripts/nvidia-vfx-wheel.py', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/runtime-pins.json', 'pushmpc/src/PushCoreGpu.cpp', 'engine/src/**', 'updater/**', '.github/actions/pushmpc-updater/**', '.github/workflows/checks.yml']
   workflow_dispatch:
 
 concurrency:
@@ -95,6 +95,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { path: repo }
+      - name: The component engine Setup plans with (PushMpcUpdater.exe --components plan)
+        uses: ./repo/.github/actions/pushmpc-updater
+        with: { repo: repo }
       - name: FSR SDK 2.4.0 (Setup's pinned step, its own functions) - pins, AMD signature
         timeout-minutes: 10
         shell: pwsh
@@ -104,7 +107,9 @@ jobs:
           $err = Save-PinnedMembers (Get-PinnedRow $x $x.files) "$env:RUNNER_TEMP\ffx240" "$env:RUNNER_TEMP\ffx240-cache"; if ($err) { Write-Host "::error::$err"; exit 1 }
           Get-ChildItem "$env:RUNNER_TEMP\ffx240" | ForEach-Object { "{0} {1} {2}" -f $_.Name, $_.VersionInfo.FileVersion, $_.Length }
           Remove-Item "$env:RUNNER_TEMP\ffx240", "$env:RUNNER_TEMP\ffx240-cache" -Recurse -Force
-          ./repo/scripts/pushmpc-install.ps1 install -DryRun -Gpu AMD -NoMpv 2>&1 | Select-String 'FSR SDK|fidelityfx' | ForEach-Object { $_.Line }
+          # the decision Setup takes it from (a bare checkout has no staged filter, so Setup's own install -DryRun stops before it)
+          $p = & $env:UPD --components plan --json --gpu '1002:744C:AMD Radeon RX 7900 XTX' --package AMD | ConvertFrom-Json
+          @($p.want) + @($p.skipped) | Where-Object id -eq 'fsr-sdk' | ForEach-Object { "fsr-sdk on an AMD package: $(if (@($p.want) -contains $_) { 'fetched' } else { 'skipped' }) ($($_.why))" }
           exit 0
 
   vfx-wheel:

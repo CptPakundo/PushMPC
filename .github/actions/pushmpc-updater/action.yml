@@ -1,0 +1,16 @@
+# The component engine's host alone (PushMpcUpdater.exe, release build as pushmpc-core's: -DPUSHMPC_UPDATER_DEV=OFF), for the jobs that
+# run Setup's scripts from the repository without a staged package (Setup plans its components through this exe: --components plan).
+# Sets UPD (the exe's path) for the job's later steps. The core build (pushmpc-core) builds the same target beside the filter.
+name: pushmpc-updater
+description: Build PushMpcUpdater.exe (release build) and set UPD to its path
+inputs:
+  repo: { description: 'the repository folder in the workspace', default: '.' }
+runs:
+  using: composite
+  steps:
+    - name: PushMpcUpdater.exe (release build)
+      shell: pwsh
+      run: |
+        $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\updater-build"; $env:PUSHMPC_UPDATER_CMAKE_ARGS = '-DPUSHMPC_UPDATER_DEV=OFF'
+        cmd /c "${{ inputs.repo }}\scripts\build-pushmpc.cmd updater"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        "UPD=$env:RUNNER_TEMP\updater-build\bin\PushMpcUpdater.exe" >> $env:GITHUB_ENV
