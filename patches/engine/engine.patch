@@ -1,70 +1,18 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index f321e851..c85b7ed3 100644
+index f321e851..9ac61916 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -528,15 +528,26 @@ veyra_add_compute_shader(veyra_shader_present_motion PresentMotion)
- veyra_add_pixel_shader_variant(veyra_shader_adaptive_blit PresentBlit PresentAdaptive_ps VEYRA_ADAPTIVE_WIDTH)
- veyra_add_compute_shader_variant(veyra_shader_adaptive_motion PresentMotion PresentAdaptiveMotion VEYRA_ADAPTIVE_WIDTH)
- veyra_add_compute_shader(veyra_shader_hdr_coverage HdrCurveCoverage)
-+# HdrCurveApply: the static HDR curve (HdrCurve.hlsli) as a source -> destination compute pass (PushMPC egress).
-+veyra_add_compute_shader(veyra_shader_hdr_curve_apply HdrCurveApply)
- veyra_add_compute_shader(veyra_shader_console_aim_luma ConsoleAimLuma)
- # NvofDensify: SHORT2 S10.5 raw flow -> workingExtent float2 + confidence.
- veyra_add_compute_shader(veyra_shader_nvof_densify NvofDensify)
- veyra_add_compute_shader(veyra_shader_nr_downsample NrDownsample)
-+# PushMPC G6 P196: the separate NR downsample (no fused encode: AMD NR path, fused-load fallback) with the SDR clamp;
-+# NrDownsample.dxil itself stays unclamped in SDR for the SR prescale and the work reduce.
-+veyra_add_compute_shader_variant(veyra_shader_nr_downsample_nr NrDownsample NrDownsampleNr PUSHMPC_NR_SDR_CLAMP)
-+# NrDownsampleLegacy: the old exact area-box NR downsample, TEST ONLY A/B arm (PUSHMPC_TEST_NR_DOWNSAMPLE_LEGACY).
-+veyra_add_compute_shader(veyra_shader_nr_downsample_legacy NrDownsampleLegacy)
- veyra_add_compute_shader(veyra_shader_nr_downsample_encode NrDownsampleEncode)
- veyra_add_compute_shader(veyra_shader_nr_downsample_encode_2x NrDownsampleEncode2x)
- veyra_add_compute_shader_variant(veyra_shader_nr_downsample_encode_3_to_2 NrDownsampleEncode NrDownsampleEncode3To2 VEYRA_REDUCE_3_TO_2)
-+# PushMPC G6 P191 TEST ONLY: NR downsample A/B arms (PUSHMPC_TEST_NR_DOWNSAMPLE=box|l2|l2clamp|l2max0); the default blobs above are unchanged.
-+veyra_add_compute_shader_variant(veyra_shader_nr_downsample_encode_test NrDownsampleEncode NrDownsampleEncodeTest PUSHMPC_NR_TEST)
-+veyra_add_compute_shader_variant(veyra_shader_nr_downsample_encode_2x_test NrDownsampleEncode2x NrDownsampleEncode2xTest PUSHMPC_NR_TEST)
- veyra_add_compute_shader(veyra_shader_nr_residual NrResidualComposite)
- veyra_add_compute_shader(veyra_shader_nr_temporal NrTemporal)
-+# NrTemporalPass loads NrTemporalReduce.dxil for the low-frequency anti-flicker tier.
- veyra_add_compute_shader(veyra_shader_nr_temporal_reduce NrTemporalReduce)
- # Stage-5 output stabiliser (anti-flicker, default off).
- veyra_add_compute_shader(veyra_shader_nr_hold NrHold)
-@@ -996,7 +1007,7 @@ if(VEYRA_FFMPEG_ROOT AND EXISTS "${VEYRA_FFMPEG_ROOT}/include/libavformat/avform
- 
-   # veyra_sources: product input sources (Playbook R3/R7). MediaFileSource
-   # composes veyra_media; no second decode implementation exists.
--  add_dependencies(veyra_pipeline veyra_shader_subtitle_hold veyra_shader_subtitle_hold_fill veyra_shader_subtitle_hold_compose veyra_shader_effect_exclusion veyra_shader_hud_lock_update veyra_shader_hud_lock_mask veyra_shader_hud_lock_inpaint veyra_shader_hud_lock_dynamic veyra_shader_hud_lock_fill veyra_shader_hud_lock_compose veyra_shader_hud_protect_motion veyra_shader_hud_protect_detect veyra_shader_hud_protect_repair veyra_shader_hud_protect_flow veyra_shader_hud_protect_compose veyra_shader_border_guard_history veyra_shader_border_guard_fast_luma veyra_shader_border_guard_fast_flow veyra_shader_border_guard_edge_vel veyra_shader_border_guard_splat veyra_shader_border_guard_resolve veyra_shader_fg_anti_flicker_reduce_real veyra_shader_fg_anti_flicker_usm_reduce veyra_shader_fg_anti_flicker_conserve veyra_shader_sr_resolve veyra_shader_sr_resolve_2x veyra_shader_nr_downsample veyra_shader_nr_downsample_encode veyra_shader_nr_downsample_encode_2x veyra_shader_nr_residual veyra_shader_nr_temporal veyra_shader_nr_temporal_reduce veyra_shader_nr_hold veyra_shader_nr_reuse_compose veyra_shader_nr_reuse_warp veyra_shader_flow_adapt veyra_shader_flow_refine veyra_shader_flow_fill veyra_shader_flow_claim veyra_shader_flow_subpixel veyra_shader_nr_motion_median veyra_shader_vfg_shot_change veyra_shader_vfg_amd_preprocess veyra_shader_vfg_amd_window_cross_attn veyra_shader_vfg_amd_flow_mid_warp veyra_shader_vfg_amd_final_merge veyra_shader_vfg_amd_shot_change veyra_shader_vfg_amd_med_preprocess veyra_shader_vfg_amd_med_mid_warp veyra_shader_vfg_amd_med_final_warp veyra_shader_vfg_amd_med_window_attn veyra_shader_vfg_amd_med_exact_gelu veyra_shader_rife_pack veyra_shader_rife_unpack veyra_shader_rife_shot_change)
-+  add_dependencies(veyra_pipeline veyra_shader_subtitle_hold veyra_shader_subtitle_hold_fill veyra_shader_subtitle_hold_compose veyra_shader_effect_exclusion veyra_shader_hud_lock_update veyra_shader_hud_lock_mask veyra_shader_hud_lock_inpaint veyra_shader_hud_lock_dynamic veyra_shader_hud_lock_fill veyra_shader_hud_lock_compose veyra_shader_hud_protect_motion veyra_shader_hud_protect_detect veyra_shader_hud_protect_repair veyra_shader_hud_protect_flow veyra_shader_hud_protect_compose veyra_shader_border_guard_history veyra_shader_border_guard_fast_luma veyra_shader_border_guard_fast_flow veyra_shader_border_guard_edge_vel veyra_shader_border_guard_splat veyra_shader_border_guard_resolve veyra_shader_fg_anti_flicker_reduce_real veyra_shader_fg_anti_flicker_usm_reduce veyra_shader_fg_anti_flicker_conserve veyra_shader_sr_resolve veyra_shader_sr_resolve_2x veyra_shader_nr_downsample veyra_shader_nr_downsample_nr veyra_shader_nr_downsample_legacy veyra_shader_nr_downsample_encode veyra_shader_nr_downsample_encode_2x veyra_shader_nr_residual veyra_shader_nr_temporal veyra_shader_nr_temporal_reduce veyra_shader_nr_hold veyra_shader_nr_reuse_compose veyra_shader_nr_reuse_warp veyra_shader_flow_adapt veyra_shader_flow_refine veyra_shader_flow_fill veyra_shader_flow_claim veyra_shader_flow_subpixel veyra_shader_nr_motion_median veyra_shader_vfg_shot_change veyra_shader_vfg_amd_preprocess veyra_shader_vfg_amd_window_cross_attn veyra_shader_vfg_amd_flow_mid_warp veyra_shader_vfg_amd_final_merge veyra_shader_vfg_amd_shot_change veyra_shader_vfg_amd_med_preprocess veyra_shader_vfg_amd_med_mid_warp veyra_shader_vfg_amd_med_final_warp veyra_shader_vfg_amd_med_window_attn veyra_shader_vfg_amd_med_exact_gelu veyra_shader_rife_pack veyra_shader_rife_unpack veyra_shader_rife_shot_change)
-   add_dependencies(veyra_pipeline veyra_shader_nr_downsample_encode_3_to_2)
-   add_library(veyra_sources STATIC
-     src/source/NativeCaptureSink.cpp
-@@ -1162,6 +1173,13 @@ if(VEYRA_FFMPEG_ROOT AND EXISTS "${VEYRA_FFMPEG_ROOT}/include/libavformat/avform
-   target_compile_definitions(veyra_hud_lock_gpu_tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-   target_link_libraries(veyra_hud_lock_gpu_tests PRIVATE veyra_pipeline d3d12 dxgi)
-   add_dependencies(veyra_hud_lock_gpu_tests veyra_shader_hud_lock_update veyra_shader_hud_lock_mask veyra_shader_hud_lock_inpaint veyra_shader_hud_lock_dynamic veyra_shader_hud_lock_fill veyra_shader_hud_lock_compose)
-+  # PushFPS Crosshair/Subtitle Hold shaders vs the rule in plain C++ (PushOverlay.h), pixel by pixel (ported from PushFPS).
-+  add_executable(veyra_push_overlay_gpu_tests tests/integration/PushOverlayGpuTests.cpp)
-+  target_compile_features(veyra_push_overlay_gpu_tests PRIVATE cxx_std_20)
-+  target_compile_options(veyra_push_overlay_gpu_tests PRIVATE /utf-8)
-+  target_compile_definitions(veyra_push_overlay_gpu_tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-+  target_link_libraries(veyra_push_overlay_gpu_tests PRIVATE veyra_pipeline d3d12 dxgi)
-+  add_dependencies(veyra_push_overlay_gpu_tests veyra_shader_subtitle_hold veyra_shader_subtitle_hold_fill veyra_shader_subtitle_hold_compose)
-   # NVENC recording tuning (two-pass, psycho-visual AQ; options from PushFPS).
-   add_executable(veyra_nvenc_tuning_tests tests/integration/NvencTuningTests.cpp)
-   target_compile_features(veyra_nvenc_tuning_tests PRIVATE cxx_std_20)
-@@ -2523,3 +2541,6 @@ foreach(engine_test veyra_audio_track_output_tests veyra_capture_latency_tests v
+@@ -2523,3 +2523,4 @@ foreach(engine_test veyra_audio_track_output_tests veyra_capture_latency_tests v
      target_link_options(${engine_test} PRIVATE /STACK:8388608)
    endif()
  endforeach()
-+
-+# PushFPS engine layer (route C): Push* sources, shaders and the PushMPC hook.
-+include(cmake/pushfps-layer.cmake)
++include(cmake/pushfps-layer.cmake)   # PushFPS engine layer (route C) + PushMPC: everything our patch adds to the build
 diff --git a/cmake/pushfps-layer-tests.cmake b/cmake/pushfps-layer-tests.cmake
 new file mode 100644
-index 00000000..b8e3a889
+index 00000000..10512e24
 --- /dev/null
 +++ b/cmake/pushfps-layer-tests.cmake
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,35 @@
 +# PushFPS engine layer (route C, layer 1): the kept unit tests of the layer's pure rules, as PushFPS 4.5.8 builds them
 +# (pure headers, also build with g++). Included from cmake/pushfps-layer.cmake; Veyra's own tests stay as upstream.
 +set(_pushfps_layer_tests
@@ -90,6 +38,16 @@ index 00000000..b8e3a889
 +add_custom_target(pushfps_layer_tests DEPENDS
 +  veyra_push_overlay_tests veyra_push_hud_still_tests veyra_push_flow_motion_tests
 +  veyra_push_flow_predict_tests veyra_push_flow_guard_tests veyra_push_flow2_tests)
++# GPU: PushFPS Crosshair/Subtitle Hold shaders vs the rule in plain C++ (PushOverlay.h), pixel by pixel (ported from PushFPS);
++# beside Veyra's HUD-lock GPU tests, where its media block builds them.
++if(TARGET veyra_hud_lock_gpu_tests)
++  add_executable(veyra_push_overlay_gpu_tests tests/integration/PushOverlayGpuTests.cpp)
++  target_compile_features(veyra_push_overlay_gpu_tests PRIVATE cxx_std_20)
++  target_compile_options(veyra_push_overlay_gpu_tests PRIVATE /utf-8)
++  target_compile_definitions(veyra_push_overlay_gpu_tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
++  target_link_libraries(veyra_push_overlay_gpu_tests PRIVATE veyra_pipeline d3d12 dxgi)
++  add_dependencies(veyra_push_overlay_gpu_tests veyra_shader_subtitle_hold veyra_shader_subtitle_hold_fill veyra_shader_subtitle_hold_compose)
++endif()
 diff --git a/cmake/pushfps-layer.cmake b/cmake/pushfps-layer.cmake
 new file mode 100644
 index 00000000..ed370670
@@ -167,10 +125,10 @@ index 00000000..ed370670
 +include(${CMAKE_CURRENT_LIST_DIR}/pushfps-layer-tests.cmake)
 diff --git a/cmake/pushmpc-layer.cmake b/cmake/pushmpc-layer.cmake
 new file mode 100644
-index 00000000..cc6a3553
+index 00000000..83a9fc29
 --- /dev/null
 +++ b/cmake/pushmpc-layer.cmake
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,67 @@
 +# PushMPC engine additions on Veyra + the PushFPS layer (route C, layer 2): everything our patch adds to the build.
 +# Included from cmake/pushfps-layer.cmake before the pushmpc hook, because pushmpc/CMakeLists.txt asks for TARGET pmml.
 +
@@ -181,12 +139,24 @@ index 00000000..cc6a3553
 +veyra_add_compute_shader(veyra_shader_pushmpc_line_depth PushMpcLineDepth)
 +# The cut guard's global scale/rotation (pipeline/PushMpcCutGuard.h).
 +veyra_add_compute_shader(veyra_shader_vfg_fourier_mellin VfgFourierMellin)
++# HdrCurveApply: the static HDR curve (HdrCurve.hlsli) as a source -> destination compute pass (PushMPC egress).
++veyra_add_compute_shader(veyra_shader_hdr_curve_apply HdrCurveApply)
++# PushMPC G6 P196: the separate NR downsample (no fused encode: AMD NR path, fused-load fallback) with the SDR clamp;
++# NrDownsample.dxil itself stays unclamped in SDR for the SR prescale and the work reduce.
++veyra_add_compute_shader_variant(veyra_shader_nr_downsample_nr NrDownsample NrDownsampleNr PUSHMPC_NR_SDR_CLAMP)
++# NrDownsampleLegacy: the old exact area-box NR downsample, TEST ONLY A/B arm (PUSHMPC_TEST_NR_DOWNSAMPLE_LEGACY).
++veyra_add_compute_shader(veyra_shader_nr_downsample_legacy NrDownsampleLegacy)
++# PushMPC G6 P191 TEST ONLY: NR downsample A/B arms (PUSHMPC_TEST_NR_DOWNSAMPLE=box|l2|l2clamp|l2max0); the default blobs are unchanged.
++veyra_add_compute_shader_variant(veyra_shader_nr_downsample_encode_test NrDownsampleEncode NrDownsampleEncodeTest PUSHMPC_NR_TEST)
++veyra_add_compute_shader_variant(veyra_shader_nr_downsample_encode_2x_test NrDownsampleEncode2x NrDownsampleEncode2xTest PUSHMPC_NR_TEST)
++# (Veyra's veyra_shader_nr_temporal_reduce: NrTemporalPass loads NrTemporalReduce.dxil for the low-frequency anti-flicker tier.)
 +
 +target_sources(veyra_pipeline PRIVATE
 +  src/pipeline/PushMpcLinePass.cpp
 +  src/pipeline/PushMpcCutGuard.cpp)
 +add_dependencies(veyra_pipeline
-+  veyra_shader_pushmpc_hud_count veyra_shader_pushmpc_line veyra_shader_pushmpc_line_depth veyra_shader_vfg_fourier_mellin)
++  veyra_shader_pushmpc_hud_count veyra_shader_pushmpc_line veyra_shader_pushmpc_line_depth veyra_shader_vfg_fourier_mellin
++  veyra_shader_nr_downsample_nr veyra_shader_nr_downsample_legacy)
 +# Our half of EnhanceGraph (src/pipeline/PushMpcGraph.h), where the top-level CMakeLists.txt builds EnhanceGraph.cpp.
 +if(TARGET veyra_ngx AND TARGET veyra_nvof AND VEYRA_FFMPEG_ROOT)
 +  target_sources(veyra_pipeline PRIVATE
