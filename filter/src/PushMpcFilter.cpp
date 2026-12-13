@@ -825,25 +825,15 @@ void CPushMpcFilter::AutoLoop()
             const uint64_t excused = m_lateExcused.load(), late = pm::step::Unexcused(m_dropGen + m_lateDelivered, excused), gen = m_delGen;
             int64_t gq; PushCoreSettings ap; { std::lock_guard<std::mutex> lk(m_autoLock); gq = m_graphQpc; ap = m_applied; }
             const bool settle = pm::step::CapSettling({ QpcMs(nq - std::max({ gq, m_flushStartQpc, m_activeQpc })), m_fgRun, m_eosSeen });
-            // P376: the old count (late by the old stamp) for the counterfactual cap line; the excused frames are taken off
-            // it too (they are counted in the rule in use, so the old figure is if anything a little high)
-            const uint64_t lateOld = pm::step::Unexcused(m_dropGen + m_lateDeliveredRaw, excused);
             // P460: the screen evidence (delivery thread, cumulative) at this tick
             const uint64_t scrValid = m_capScrValidA.load(), scrConf = m_capScrConfA.load(), scrExp = m_capScrExpA.load(), scrMiss = m_capScrMissA.load();
-            const pm::step::CapOut co = pm::step::CapTick(m_cap, { nq, QpcFreq(), { late, gen, lateOld, scrValid, scrConf, scrExp, scrMiss }, settle, int(ap.multiplier), HoldExempt() && !m_heldNetOn.load() });
+            const pm::step::CapOut co = pm::step::CapTick(m_cap, { nq, QpcFreq(), { late, gen, scrValid, scrConf, scrExp, scrMiss }, settle, int(ap.multiplier) });
             const uint64_t dl = co.d.late, dg = co.d.gen;
             if (co.unconfirmed) {
                 ++m_capUnconfirmed;
                 if (m_capUnconfGate.Allow(QpcMs(nq), 30000.0))
                     recTag(pm::kActNoCap), Log(std::format("Auto: {} of {} generated frames came late in 10 s at {}x, but the screen was full ({} of {} shown): no cap [P459/P460: screen windows {}, confirming 0; not confirmed so far {}, lines held back since the last {}]",
                         dl, dg, ap.multiplier, co.d.scrExp - std::min(co.d.scrMiss, co.d.scrExp), co.d.scrExp, co.d.scrValid, m_capUnconfirmed, m_capUnconfGate.TakeHeld()));
-            }
-            if (co.oldWould) {
-                // P376 (P375 critic a): log only, nothing changes: the old rule would have capped Auto here
-                ++m_oldWouldCap;
-                if (m_oldCapGate.Allow(QpcMs(nq), 30000.0))
-                    recTag(pm::kActNoCap), Log(std::format("Auto: the old rule would have capped here: {} of {} generated frames late by the old stamp or dropped in 10 s at {}x ({} by the rule in use) -> it would allow at most {}x; no cap (held-on-time rule) [P376: would-be caps {}, lines held back since the last {}]",
-                        co.d.lateOld, dg, ap.multiplier, dl, ap.multiplier - 1, m_oldWouldCap, m_oldCapGate.TakeHeld()));
             }
             if (co.changed) {
                 if (co.over) recTag(pm::kActCapSet), Log(std::format("Auto: {} of {} generated frames came late or were dropped in 10 s at {}x although the GPU timings fit: at most {}x for now [P370: totals late by the old stamp {}, held on time {}; exemption {}]", dl, dg, ap.multiplier, m_cap.cap.cap,

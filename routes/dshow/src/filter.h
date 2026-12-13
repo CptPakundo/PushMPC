@@ -583,9 +583,6 @@ private:
     uint64_t m_admRawAtLast = 0, m_admHeldAtLast = 0;   // P370: both counts at the last admission window
     // P376: the held-on-time rule's safety net (delivery thread; m_heldNetOn mirrors it for the counting and the Auto thread)
     pm::HeldShareNet m_heldNet; std::atomic<bool> m_heldNetOn = false; int64_t m_heldNetQpc = 0; uint64_t m_heldNetRawAt = 0, m_heldNetHeldAt = 0;
-    // P376 (P375 critic a): the old rule's counterfactual Auto cap (log only)
-    uint64_t m_oldWouldCap = 0;
-    pm::LogGate m_oldCapGate;
     std::atomic<bool> m_qpPollReq = false;   // P370: read the renderer's IQualProp now (an arm / disarm, log-only)
     // a05: the admission tick's grace windows (delivery thread only). Other threads post (pm::step::Posted: a new graph, a grace at least n);
     // the tick top takes the posts

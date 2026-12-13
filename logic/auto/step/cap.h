@@ -48,23 +48,23 @@ struct DeliveryCap {
 namespace pm::step {
 
 inline constexpr double kCapWindowMs = 10000.0;   // one window of the delivery check (the 10 s of DeliveryOverloaded's rule)
-// cumulative counts: generated frames late or dropped (the excused taken off), generated, late by the old stamp (P376), and the
-// screen's evidence (P460: trusted windows, confirming windows, frames expected, frames missing)
-struct CapCounts { uint64_t late = 0, gen = 0, lateOld = 0, scrValid = 0, scrConf = 0, scrExp = 0, scrMiss = 0; };
-// A late count with the excused taken off, never below 0 (the host reads the two counters apart): CapCounts' late and lateOld
+// cumulative counts: generated frames late or dropped (the excused taken off), generated, and the screen's evidence (P460:
+// trusted windows, confirming windows, frames expected, frames missing)
+struct CapCounts { uint64_t late = 0, gen = 0, scrValid = 0, scrConf = 0, scrExp = 0, scrMiss = 0; };
+// A late count with the excused taken off, never below 0 (the host reads the two counters apart): CapCounts' late
 inline uint64_t Unexcused(uint64_t all, uint64_t excused) { return all - std::min(excused, all); }
 struct CapState { DeliveryCap cap; int64_t winQ = 0; CapCounts at; };   // the cap; the open window's start and the counts there
 // settle: within 5 s of a start, rebuild or seek, a method above optical flow, or the end drain: the window starts over.
-// applied: the applied multiplier. exemptNoNet: the held-on-time rule is on without its safety net (P376's counterfactual line)
-struct CapFacts { int64_t q; double freq; CapCounts now; bool settle; int applied; bool exemptNoNet; };
+// applied: the applied multiplier
+struct CapFacts { int64_t q; double freq; CapCounts now; bool settle; int applied; };
 // the settle of CapFacts. sinceMs: since the last start, rebuild or seek; fgRun: the running method's core id (above optical flow =
 // a method whose late frames are not this check's); eos: the end drain after the stream's end (the last frames, not steady delivery)
 inline constexpr double kCapSettleMs = 5000.0;   // the 5 s above
 struct CapSettleFacts { double sinceMs; uint32_t fgRun; bool eos; };
 inline bool CapSettling(const CapSettleFacts& f) { return f.sinceMs < kCapSettleMs || f.fgRun > PUSHCORE_FG_NVOF || f.eos; }
 // closed: a window ended this tick (d = its deltas; the host stores the cap). unconfirmed: late, but the screen was full (no cap).
-// oldWould: the old rule would have capped here (log only). changed: the cap moved (over: set, else lifted from capWas)
-struct CapOut { bool closed = false, unconfirmed = false, oldWould = false, changed = false, over = false; int capWas = 0; CapCounts d; };
+// changed: the cap moved (over: set, else lifted from capWas)
+struct CapOut { bool closed = false, unconfirmed = false, changed = false, over = false; int capWas = 0; CapCounts d; };
 
 inline CapOut CapTick(CapState& st, const CapFacts& f)
 {
@@ -73,15 +73,14 @@ inline CapOut CapTick(CapState& st, const CapFacts& f)
     const double winMs = TickMs(f.q - st.winQ, f.freq);
     if (winMs < kCapWindowMs) return o;
     o.closed = true;
-    o.d = { f.now.late - st.at.late, f.now.gen - st.at.gen, f.now.lateOld >= st.at.lateOld ? f.now.lateOld - st.at.lateOld : 0,
-            f.now.scrValid - st.at.scrValid, f.now.scrConf - st.at.scrConf, f.now.scrExp - st.at.scrExp, f.now.scrMiss - st.at.scrMiss };
+    o.d = { f.now.late - st.at.late, f.now.gen - st.at.gen, f.now.scrValid - st.at.scrValid,
+            f.now.scrConf - st.at.scrConf, f.now.scrExp - st.at.scrExp, f.now.scrMiss - st.at.scrMiss };
     const bool lateNow = DeliveryOverloaded(o.d.late, o.d.gen);
     // P460: late frames cap only when the screen confirms them (P455 threshold over this window); no screen evidence -> the counts alone
     const bool lateConf = DeliveryCapConfirmed(lateNow, o.d.scrValid, o.d.scrConf);
     const bool canLower = f.applied > 2 && (!st.cap.cap || f.applied <= st.cap.cap);
     o.unconfirmed = lateNow && !lateConf && canLower;
     o.over = lateConf && canLower;
-    o.oldWould = f.exemptNoNet && !lateNow && DeliveryOverloaded(o.d.lateOld, o.d.gen) && canLower;
     o.capWas = st.cap.cap;
     if (lateConf && !o.over) st.cap.cleanMs = 0;   // late, but nothing to lower: not a clean stretch either
     else o.changed = st.cap.Update(o.over, f.applied, winMs);
