@@ -811,10 +811,10 @@ function gpuTable() {
     if (g.names.some((r) => r.keys.length > 3)) fail('gpu.json: a names row holds at most 3 keys');
     const first = [...Array(10).keys()].map((d) => (g.rx.first[d] ? fam(g.rx.first[d]) : 'kFamUnknown'));
     const h = [`// ${GHEAD}`, '// The one GPU family table: adapter PCI vendor id + name -> family (rules in schema/gpu.json). Included by caps.h after',
-        '// its GpuFamily enum (= PUSHCORE_FAMILY_*): FamilyOf, FamilyName, HlxFsr4Of and HardwareGpu read it; Setup reads scripts/pm_gpu.ps1.',
+        '// its GpuFamily enum (= PUSHCORE_FAMILY_*): FamilyOf, FamilyRow (name, HLX FSR 4, XeSS) and HardwareGpu read it; Setup reads scripts/pm_gpu.ps1.',
         '#pragma once', '', 'namespace gpu {', ...ids.map((id, i) => `static_assert(${id} == ${i});`),
-        'struct Family { const wchar_t* name; int hlxFsr4; };', 'inline constexpr Family kFamilies[] = {   // index = GpuFamily',
-        ...g.families.map((f) => `    { L"${cEsc(f.name)}", ${f.hlxFsr4 || 0} },`), '};',
+        'struct Family { const wchar_t* name; int hlxFsr4; bool xess; };', 'inline constexpr Family kFamilies[] = {   // index = GpuFamily',
+        ...g.families.map((f) => `    { L"${cEsc(f.name)}", ${f.hlxFsr4 || 0}, ${!!f.xess} },`), '};',
         'struct NameRow { uint32_t vendor, family; const wchar_t* keys[3]; };   // the first row whose vendor matches and whose name holds a key',
         'inline constexpr NameRow kNames[] = {', ...g.names.map((r) => `    { ${r.vendor}, ${fam(r.family)}, { ${r.keys.map((k) => `L"${cEsc(k)}"`).join(', ')} } },`), '};',
         'struct VendorRow { uint32_t vendor, family; };   // else the vendor\'s family', 'inline constexpr VendorRow kVendors[] = {',
@@ -823,8 +823,9 @@ function gpuTable() {
         `inline constexpr uint32_t kRxFirst[10] = { ${first.join(', ')} };`,
         `inline constexpr bool Hardware(uint32_t vendor) { return ${g.software.map((v) => `vendor != ${v}`).join(' && ')}; }`, '}', ''];
     const ps = [`# ${GHEAD}`, '# Dot-source: . "$PSScriptRoot\\pm_gpu.ps1"; then Get-GpuFamily $gpu (.Name, .Vendor): the core\'s family name, \'none\' without a',
-        '# hardware GPU; $PmGpuFamilies[<name>].hlxFsr4: the HLX FSR 4 network the core\'s self-test tries there (2 Full, 1 Lite, 0 none).',
-        '$PmGpuFamilies = [ordered]@{', ...g.families.map((f) => `    ${psEsc(f.name)} = @{ hlxFsr4 = ${f.hlxFsr4 || 0} }`), '}',
+        '# hardware GPU; $PmGpuFamilies[<name>].hlxFsr4: the HLX FSR 4 network the core\'s self-test tries there (2 Full, 1 Lite, 0 none);',
+        '# .xess: the core\'s Auto tries XeSS SR there.',
+        '$PmGpuFamilies = [ordered]@{', ...g.families.map((f) => `    ${psEsc(f.name)} = @{ hlxFsr4 = ${f.hlxFsr4 || 0}; xess = $${!!f.xess} }`), '}',
         '$PmGpuNames = @(', ...g.names.map((r) => `    @{ Vendor = ${r.vendor}; Family = ${psEsc(name(r.family))}; Keys = @(${r.keys.map(psEsc).join(', ')}) }`), ')',
         `$PmGpuRx = @{ Vendor = ${g.rx.vendor}; Digits = ${g.rx.digits}; First = @{ ${Object.entries(g.rx.first).map(([d, f]) => `'${d}' = ${psEsc(name(f))}`).join('; ')} } }`,
         `$PmGpuVendors = @{ ${Object.entries(g.vendors).map(([v, f]) => `${v} = ${psEsc(name(f))}`).join('; ')} }`,

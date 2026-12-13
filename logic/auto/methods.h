@@ -36,8 +36,8 @@ inline constexpr const UpRow& UpRowOf(Upscaler u) { for (const UpRow& r : kUpRow
 inline Upscaler UpscalerThatRuns(const Gpu& g, Upscaler asked) { return asked != Upscaler::Auto && g.has(UpRowOf(asked).cap) ? asked : g.has(kCapRtxVsr) ? Upscaler::Rtx : g.has(kCapFsrSr) ? Upscaler::Fsr : Upscaler::Nis; }
 // Auto's upscalers, the best picture first. visuals: the multiplier up to which Prefer visuals lets this one give way while its plan fits: 2 = only to have
 // frame generation at all, 0 = never (the user, 12-05: not even from none to 2x). levels: it gives way by its own levels inside its plan, so nothing is tried after it. only: just on the families with this flag
-struct UpRank { Upscaler v; int visuals = 2; bool levels = false; bool FamilyFacts::*only = nullptr; };
-inline constexpr UpRank kUpRanks[] = { { Upscaler::Anime, 0 }, { Upscaler::Rtx, 2, true }, { Upscaler::Xess, 2, false, &FamilyFacts::xess },
+struct UpRank { Upscaler v; int visuals = 2; bool levels = false; bool gpu::Family::*only = nullptr; };   // only: a flag of the family table (schema/gpu.json)
+inline constexpr UpRank kUpRanks[] = { { Upscaler::Anime, 0 }, { Upscaler::Rtx, 2, true }, { Upscaler::Xess, 2, false, &gpu::Family::xess },
                                        { Upscaler::IntelVsr }, { Upscaler::Fsr }, { Upscaler::Nis } };
 // the cut guard's hysteresis (P324): how far over the budget a running guard with optical flow may stay
 constexpr double kGuardFlowHoldMs = 1.0;

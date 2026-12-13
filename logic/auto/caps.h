@@ -31,30 +31,31 @@ struct FamilyFacts {
     double card;                 // CardFactor of a card its name table does not know
     double vsr = 1, dlssg = 1, fsrSr = 1, hlxSr = 1, nr = 4, nrMs = 0;
     bool nrMeasured = false;     // NRS6: the NR prior is a measurement (RTX 50: 4.0 ms at 1080p, x3.0 at 4K = 12.0 >= the 11.59 ms measured, NRS4)
-    bool turing = false, weak = false, xess = false;   // Costs.nvofTuring; IsWeakGpu; Auto tries XeSS SR (no better upscaler here)
+    bool turing = false, weak = false;   // Costs.nvofTuring; IsWeakGpu
 };
-inline constexpr FamilyFacts kRx5000 = { .card = 5.0, .hlxSr = 4, .weak = true, .xess = true };
+inline constexpr FamilyFacts kRx5000 = { .card = 5.0, .hlxSr = 4, .weak = true };
 inline constexpr FamilyFacts kFamilies[] = {   // index = GpuFamily (names: gpu_table.h)
     { .card = 5.0 },   // unknown
     { .card = 2.0, .nr = 1, .nrMeasured = true },   // RTX 50
     { .card = 2.0, .nr = 1.5 },   // RTX 40
     { .card = 3.5 },   // RTX 30
     { .card = 5.0, .dlssg = 1.5, .turing = true },   // RTX 20
-    { .card = 5.0, .vsr = 4, .dlssg = 4, .hlxSr = 4, .turing = true, .weak = true, .xess = true },   // GTX
+    { .card = 5.0, .vsr = 4, .dlssg = 4, .hlxSr = 4, .turing = true, .weak = true },   // GTX
     { .card = 5.0, .nrMs = 6.0 * 1.2 },   // RX 9000
     { .card = 5.0, .fsrSr = 2, .nrMs = 30.0 },   // RX 7000
     { .card = 5.0, .fsrSr = 2 },   // RX 6000
     kRx5000,
     kRx5000,   // Radeon (RX 500 / 640, Vega...): tried as RX 5000, with its prior
-    { .card = 5.0, .weak = true, .xess = true },   // Intel; weak: integrated only (IsWeakGpu)
-    { .card = 5.0, .weak = true, .xess = true },   // other
+    { .card = 5.0, .weak = true },   // Intel; weak: integrated only (IsWeakGpu)
+    { .card = 5.0, .weak = true },   // other
 };
 static_assert(std::size(kFamilies) == kOtherGpu + 1);
 inline constexpr const FamilyFacts& FactsOf(uint32_t family) { return kFamilies[family < std::size(kFamilies) ? family : uint32_t(kFamUnknown)]; }
-#include "gpu_table.h"   // the one GPU family table (schema/gpu.json, generated): shown names, HLX FSR 4 network, the name rule
+#include "gpu_table.h"   // the one GPU family table (schema/gpu.json, generated): shown names, HLX FSR 4 network, XeSS, the name rule
 static_assert(std::size(gpu::kFamilies) == std::size(kFamilies));
-inline const wchar_t* FamilyName(uint32_t f) { return gpu::kFamilies[&FactsOf(f) - kFamilies].name; }
-inline constexpr int HlxFsr4Of(uint32_t f) { return gpu::kFamilies[&FactsOf(f) - kFamilies].hlxFsr4; }   // what its self-test tries: 2 Full, 1 Lite, 0 never
+inline constexpr const gpu::Family& FamilyRow(uint32_t f) { return gpu::kFamilies[&FactsOf(f) - kFamilies]; }   // Setup reads the same row
+inline const wchar_t* FamilyName(uint32_t f) { return FamilyRow(f).name; }
+inline constexpr int HlxFsr4Of(uint32_t f) { return FamilyRow(f).hlxFsr4; }   // what its self-test tries: 2 Full, 1 Lite, 0 never
 // a card name holds key (upper case), whatever the name's case
 inline bool NameHas(std::wstring name, const wchar_t* key)
 {
