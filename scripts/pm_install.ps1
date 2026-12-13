@@ -1339,7 +1339,6 @@ function Write-SetupPayload([string]$releaseFolder, [string]$dest, [string]$vers
     } finally { $fs.Dispose() }
     Info ("Setup payload: {0} files, {1:N1} MB" -f $files.Count, ((Get-Item $dest).Length / 1MB))
 }
-# ------------------------------------------------------------------------------------------------ MPC-HC
 # players' running processes by the players table's names for a role: identity (detect.proc), hold (load our files) or
 # close (Setup closes them: they rewrite their settings); no player = every Windows row's
 function Get-PlayerProcesses([string[]]$player, [ValidateSet('identity', 'hold', 'close')][string]$role = 'identity') {
