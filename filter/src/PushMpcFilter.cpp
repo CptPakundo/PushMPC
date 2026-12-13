@@ -83,9 +83,6 @@ CPushMpcFilter::~CPushMpcFilter()
     if (m_csv) fclose(m_csv);
     if (m_admCsv) fclose(m_admCsv);
     if (m_gpuCsv) fclose(m_gpuCsv);
-    for (const auto& [name, t] : { std::pair{ "FG admission shadow (a10)", &m_tickShadow } })   // a10: the beside-call's account (a11 reads them)
-        if (t->ticks || t->lost) Log(std::format("{}: {} ticks compared with the tick's one entry, {} mismatched, {} not comparable (a store lost to a new graph); entry {:.1f} us mean, {:.1f} us max",
-            name, t->ticks, t->mism, t->lost, t->ticks ? t->sumUs / double(t->ticks) : 0.0, t->maxUs));
     Log(std::format("filter destroyed: teardown {:.1f} ms (threads {:.1f}, watcher + Auto {:.1f}, pushcore {:.1f}, files {:.1f}); the D3D11 objects are released next",
         QpcMs(Qpc() - q0), QpcMs(q1 - q0), QpcMs(q2 - q1), QpcMs(q3 - q2), QpcMs(Qpc() - q3)));
     ExitMark("filter destroyed");
@@ -281,7 +278,7 @@ void CPushMpcFilter::AdmissionTick()
         m_scrLastLevel = row.level; m_scrLastMult = row.mult;
     }
     const char* admAction = nullptr;   // P455: the CSV line's action (set where the tick steps; else derived from the exit)
-    using Entry = pm::step::Entry; Entry entry = Entry::NotJudged;   // R22: the tick's entry exit (pm::step::TickEntry, below)
+    using Entry = pm::step::Entry; Entry entry = Entry::NotJudged;   // R22: the tick's entry exit (pm::step::TickDecide's, below)
     auto admCsv = [&](const char* exitWhy, int feed) {
         if (!m_admCsv) return;
         row.grace = m_admGrace; row.histN = m_ev.histN; row.goodRun = m_ev.good; row.backoffS = m_pace.backoffS;
@@ -323,27 +320,14 @@ void CPushMpcFilter::AdmissionTick()
     }
     bool trExcused = false, trSevere = false;
     std::string trBusyNote;   // P343: the busy-lock fallback's figures, appended to the trace's reason (trace only)
-    // a10: the tick's one entry (pm::step::TickDecide) runs beside this composition at every exit, from the facts this tick read and the
-    // state before its entry (refreshed before the rung-2 poll, which it decides too); this composition decides, a differing reason or feed is logged with the
-    // entry's time (the 1st, 2nd, 4th, ... mismatch); a store lost to a new graph is not comparable
+    // a12: the tick's one decision (pm::step::TickDecide, logic/auto/step/move.h) decides. This side reads the facts when the step asks for
+    // them (the entry's try-lock and facts gate first, the stats at Poll, the window's and the move's facts at Move), stores through
+    // LadderStore, applies the output (the state, the grace, the landing clock) and writes the counters, lines and rows keyed on the exit
     pm::step::TickFacts tf; tf.flushed = flushed;
-    pm::step::TickState sh; sh.busyRun = m_admBusyRun;
-    // S2b: the entry's state and the record's entry state in one place (after the tick top's Commits; again before the rung-2 poll, where
-    // m_admGrace is the grace the window step reads): a replay of the record feeds the entry what the beside-call fed it
-    const auto snap = [&] { sh.e = m_ev; sh.p = m_pace; sh.r = m_rungs; rec.graceIn = m_admGrace; rec.histIn = m_ev.histN; rec.goodIn = m_ev.good; };
-    snap();
-    bool storeLost = false, r2Lost = false;   // S3c: r2Lost = the host's rung-2 poll committed its plan
-    auto shadow = [&](const char* why, int feed) {
-        if (storeLost) { ++m_tickShadow.lost; return; }
-        const int64_t t0 = Qpc(); const pm::step::TickOut o = pm::step::TickDecide(sh, tf, [](pm::step::TickStage, const pm::step::TickOut&) {}, [](const pm::step::Plan&) { return true; }); const double us = QpcMs(Qpc() - t0) * 1000.0;
-        if (m_tickShadow.Count(o.feed == feed && std::string_view(o.why ? o.why : "") == (why ? why : "") && (o.lost.kind == pm::step::Move::Rung2Lost) == r2Lost, us))
-            Log(std::format("FG admission shadow (a10): the tick's one entry says '{}' (feed {}, rung 2 lost {}), the tick did '{}' (feed {}, rung 2 lost {}); entry {:.1f} us; mismatch {} of {} ticks",
-                o.why ? o.why : "no row (held)", o.feed, o.lost.kind == pm::step::Move::Rung2Lost, why ? why : "no row (held)", feed, r2Lost, us, m_tickShadow.mism, m_tickShadow.ticks));
-    };
+    rec.graceIn = m_admGrace; rec.histIn = m_ev.histN; rec.goodIn = m_ev.good;   // S2b: the record's entry state (a replay feeds it to the entry)
     // feed: 2 = a judged window (both shadows), 1 = a window the real tick lost (as designed only), 0 = left out by the
     // normal rules too (hold excuse), -1 = the history reset (both)
     auto trace = [&](const char* exitWhy, int feed) {
-        shadow(exitWhy, feed);
         admCsv(exitWhy, feed);   // P455: every exit of the tick, traced or not
         if (!trOn) return;
         std::string built, designed;
@@ -371,14 +355,16 @@ void CPushMpcFilter::AdmissionTick()
     bool swapOpen = false; double swapMs = -1;   // P278: the swap's overlap (m_facts->swap, m_swapQpc: under m_coreLock)
     bool oldAttached = false;                    // P289: an old graph still attached after a handover (m_facts->old, under m_coreLock)
     bool busyJudged = false; pm::BusySwapPath busyPath = pm::BusySwapPath::NoLiveSwap;   // P351: the busy-lock fallback's swap-excuse path
-    {
-        // R22: the exits before the step, pm::step::TickEntry (order and R9's facts gate there); a try-lock: the delivery thread never waits for pushcore
-        std::unique_lock<std::mutex> lk(m_coreLock, std::defer_lock);
-        entry = pm::step::TickEntry(tf.judged = m_cfg.admission && m_facts->mult >= 2 && !m_facts->reloading && m_facts->mode == Mode::Active,
-            [&] { rec.lock = lk.try_lock(); return tf.lock = rec.lock != 0; }, [&] { rec.factsSeen = m_factsSeen; rec.factsNow = m_facts.Seen(); return tf.moved = pm::step::FactsMoved(m_factsSeen, uint32_t(rec.factsNow)); }, m_admBusyRun);
-        if (entry == Entry::NotJudged) { pm::step::NotJudged(m_ev); trace("not judged: admission off, single multiplier, reloading or not active (history reset)", -1); return; }
-        if (entry == Entry::FactsMoved) { if (lk.owns_lock()) lk.unlock(); trace("skipped: the graph's facts moved since this tick's top (this window is lost)", 1); return; }
-        if (entry == Entry::Locked) {
+    double budget = 0, ratio = 2.2, routeMs = 0, predictedFull = -1, msSinceHandover = -1; bool fullFits = false, screenOn = false;   // Move's facts the lines read
+    // R22: the entry's facts (its exits are pm::step::TickEntry's, in the step): a try-lock (the delivery thread never waits for pushcore), then R9's facts gate
+    std::unique_lock<std::mutex> lk(m_coreLock, std::defer_lock);
+    if ((tf.judged = m_cfg.admission && m_facts->mult >= 2 && !m_facts->reloading && m_facts->mode == Mode::Active)) {
+        rec.lock = lk.try_lock(); tf.lock = rec.lock != 0; rec.factsSeen = m_factsSeen; rec.factsNow = m_facts.Seen(); tf.moved = pm::step::FactsMoved(m_factsSeen, uint32_t(rec.factsNow));
+    }
+    pm::step::MoveFacts& mf = tf.m; mf.q = q; mf.freq = QpcFreq();
+    const auto gather = [&](pm::step::TickStage stage, const pm::step::TickOut& o) {   // the facts each stage reads, read when it is reached
+      if (stage == pm::step::TickStage::Poll) {
+        if (o.entry == Entry::Locked) {
             m_admBusyPathLogged = -1;
             swapOpen = m_facts->swap; swapMs = m_facts->swap ? QpcMs(q - m_swapQpc) : -1; rec.swapAgeMs = swapMs;
             oldAttached = m_facts->old != nullptr;
@@ -393,8 +379,6 @@ void CPushMpcFilter::AdmissionTick()
             m_halfStatsOk = statsOk; m_halfHandover = oldAttached; m_halfStatsEpoch = pm::LadderUnpack(m_ladSeen).epoch;
             m_halfLiveMax = pm::LadderLiveMultMax(statsOk, st.structSize, PUSHCORE_STATS_SIZE_LIVE_MULT, st.liveMultiplierMax);
             m_halfGraphK = int(m_runSettings.multiplier); m_halfPlanK = int(m_runSettings.plan);   // CAD-18: the running graph k + its plan (the rung's source)
-        } else if (entry == Entry::Busy) {
-            trace("skipped: the core lock was busy (this window is lost)", 1); return;
         } else {
             // P324: the lock stayed busy for pm::step::kBusyJudgeAfter windows in a row (a graph thread blocked in a stage):
             // judged from this thread's own counts (late, dropped) without pushcore's costs, with the swap state from
@@ -402,7 +386,7 @@ void CPushMpcFilter::AdmissionTick()
             swapOpen = m_admLastSwapOpen; swapMs = swapOpen && m_admLastSwapQpc ? QpcMs(q - m_admLastSwapQpc) : -1;
             oldAttached = m_admLastOldAttached;
             st.fullCostRecentMs = st.reducedCostRecentMs = st.fullCostWindowMs = st.reducedCostWindowMs = -1; statsOk = false;
-            if (m_admBusyRun == pm::step::kBusyJudgeAfter) Log(std::format("FG admission: the core lock was busy for {} windows in a row; judging from the delivery counts (no cost figures) until it frees", m_admBusyRun));
+            if (o.s.busyRun == pm::step::kBusyJudgeAfter) Log(std::format("FG admission: the core lock was busy for {} windows in a row; judging from the delivery counts (no cost figures) until it frees", o.s.busyRun));
             // P351 (orchestrator decision; PushMpcAdmission.h BusyLockSwapExcuse): the swap excuse may apply only when the
             // swap's live flags (trace atomics, set without the lock) say a swap is open now, before its handover, with the
             // last locked cost figures at most 1 s old; otherwise unchanged (no excuse: real lateness keeps counting). Only
@@ -414,7 +398,7 @@ void CPushMpcFilter::AdmissionTick()
             if (m_admBusyPathLogged != int(busyPath)) {   // the first judged busy window and every change of path
                 m_admBusyPathLogged = int(busyPath);
                 Log(std::format("FG admission: lock busy {} windows: {} (live swap open {}{}{}; last locked full groups {} against budget {}, {} old; {} of {} late)",
-                    m_admBusyRun, pm::BusySwapPathText(busyPath), trOpen ? "yes" : "no", trOpen && trStart ? std::format(", +{:.0f} ms since start", QpcMs(q - trStart)) : std::string(),
+                    o.s.busyRun, pm::BusySwapPathText(busyPath), trOpen ? "yes" : "no", trOpen && trStart ? std::format(", +{:.0f} ms since start", QpcMs(q - trStart)) : std::string(),
                     trOpen && trHo ? ", handed over" : "",
                     m_admLastPredictedFull > 0 ? std::format("{:.1f} ms", m_admLastPredictedFull) : std::string("none"),
                     m_admLastBudget > 0 ? std::format("{:.1f} ms", m_admLastBudget) : std::string("none"),
@@ -427,7 +411,7 @@ void CPushMpcFilter::AdmissionTick()
                 const bool liveOpen = m_trSwapOpen.load(); const int64_t liveStart = m_trSwapQpc.load(), liveHo = m_trHandoverQpc.load();
                 trBusyNote = std::format(" [lock busy {} windows: judged with the swap state of the last locked window {:.0f} ms ago (swap open {}{}), no live cost figures; swap excuse path: {}; "
                                          "the swap's own flags now: open {}{}{}; last locked full groups predicted {} against budget {}]",
-                    m_admBusyRun, m_admLastLockedQpc ? QpcMs(q - m_admLastLockedQpc) : -1.0, swapOpen ? "yes" : "no", swapOpen && swapMs >= 0 ? std::format(", +{:.0f} ms", swapMs) : std::string(),
+                    o.s.busyRun, m_admLastLockedQpc ? QpcMs(q - m_admLastLockedQpc) : -1.0, swapOpen ? "yes" : "no", swapOpen && swapMs >= 0 ? std::format(", +{:.0f} ms", swapMs) : std::string(),
                     pm::BusySwapPathText(busyPath),
                     liveOpen ? "yes" : "no", liveOpen && liveStart ? std::format(", +{:.0f} ms since start", QpcMs(q - liveStart)) : std::string(),
                     liveOpen && liveHo ? std::format(", handover +{:.0f} ms ago", QpcMs(q - liveHo)) : std::string(),
@@ -435,14 +419,15 @@ void CPushMpcFilter::AdmissionTick()
                     m_admLastBudget > 0 ? std::format("{:.1f} ms", m_admLastBudget) : std::string("none"));
             }
         }
-    }
-    snap(); tf.m.q = q; tf.m.freq = QpcFreq();   // a10: the entry's state before the rung-2 poll (S3c: TickDecide decides the poll too)
-    if ((tf.statsOk = statsOk)) {   // P497: rung 2 polled from every locked window's stats; a busy-lock window keeps the last value
-        const bool avail = tf.r2Avail = pm::Rung2Available(st, true);
-        if (avail != m_rung2Avail.load()) Log(std::format("FG ladder: rung 2 (VFG fast model, rate held) {} [P497]", avail ? "available" : "not available on this graph"));
-        m_rung2Avail = avail;
-        if (!avail && m_rungs.ctl.pos.rung2On) if (const pm::step::Plan lost = pm::step::PlanRung2Lost(m_rungs); LadderStore(lost.ctl)) { pm::step::Commit(m_ev, m_pace, m_rungs, lost, q, QpcFreq()); r2Lost = true; Log("FG ladder: rung 2 -> normal model (the fast model is not loaded on this graph; level 0 was already sent) [P497]"); } else storeLost = true;
-    }
+        if (lk.owns_lock()) lk.unlock();
+        if ((tf.statsOk = statsOk)) {   // P497: rung 2 polled from every locked window's stats; a busy-lock window keeps the last value
+            const bool avail = tf.r2Avail = pm::Rung2Available(st, true);
+            if (avail != m_rung2Avail.load()) Log(std::format("FG ladder: rung 2 (VFG fast model, rate held) {} [P497]", avail ? "available" : "not available on this graph"));
+            m_rung2Avail = avail;
+        }
+        return;
+      }
+    if (o.lost.kind == pm::step::Move::Rung2Lost) Log("FG ladder: rung 2 -> normal model (the fast model is not loaded on this graph; level 0 was already sent) [P497]");
     {
         // P663: the half-step from its sources (k = the running graph k, one load; a busy-lock window uses the last locked
         // stats while the ladder epoch is the same). P667: the half is on (LadderAvailRoundA reads m_ladHalfPub with m_ladHalfFor)
@@ -454,21 +439,20 @@ void CPushMpcFilter::AdmissionTick()
                                                   hs.autoOwnsMult ? "yes" : "no", hs.evenFor));
         m_ladHalfPub = half; m_ladHalfFor = hs.appliedMult;
     }
-    const double budget = (m_planStepMs > 0 ? m_planStepMs.load() : double(m_atpf) / 1e4) * pm::step::kParams.budgetFrac;
-    double ratio = 2.2;
+    budget = (m_planStepMs > 0 ? m_planStepMs.load() : double(m_atpf) / 1e4) * pm::step::kParams.budgetFrac;
     if (st.fullCostWindowMs > 0 && st.reducedCostWindowMs > 0) ratio = std::clamp(st.fullCostWindowMs / st.reducedCostWindowMs, 1.6, 3.0);
     // round 6: the armed held-frame route's measured work (source repair, hold compose, the test) is GPU time the graph's
     // stage costs do not contain; it is added to every prediction as its own term (it does not scale with the group)
-    const double routeMs = pm::RouteMeanMs(RouteCostOf(st, statsOk));
+    routeMs = pm::RouteMeanMs(RouteCostOf(st, statsOk));
     m_admRouteMs = routeMs;
     double groupFull = -1;
     if (st.fullCostRecentN >= 8 && st.fullCostRecentMs > 0) groupFull = st.fullCostRecentMs;
     else if (st.reducedCostRecentN >= 8 && st.reducedCostRecentMs > 0) groupFull = st.reducedCostRecentMs * ratio;
-    const double predictedFull = groupFull > 0 ? groupFull + routeMs : -1;
-    const bool fullFits = predictedFull > 0 && predictedFull <= budget;
+    predictedFull = groupFull > 0 ? groupFull + routeMs : -1;
+    fullFits = predictedFull > 0 && predictedFull <= budget;
     if (statsOk) { m_admLastPredictedFull = predictedFull; m_admLastBudget = budget; m_admLastCostQpc = q; }   // P343: trace; P351: the busy-lock swap excuse
     {   // P455: the cost inputs of the screen gate and the CSV line; a busy-lock window uses the last locked figures when <= 1 s old
-        row.statsOk = statsOk; row.busyRun = m_admBusyRun; row.fullRecentMs = st.fullCostRecentMs; row.fullRecentN = int(st.fullCostRecentN);
+        row.statsOk = statsOk; row.busyRun = o.s.busyRun; row.fullRecentMs = st.fullCostRecentMs; row.fullRecentN = int(st.fullCostRecentN);
         row.reducedRecentMs = st.reducedCostRecentMs; row.reducedRecentN = int(st.reducedCostRecentN); row.ratio = ratio; row.routeMs = routeMs;
         row.predictedFull = predictedFull; row.budget = budget;
         row.costAgeMs = m_admLastCostQpc ? QpcMs(q - m_admLastCostQpc) : -1.0;
@@ -488,90 +472,72 @@ void CPushMpcFilter::AdmissionTick()
     const int64_t wholeHolds = statsOk && (g_coreFeatures & PUSHCORE_FEATURE_ANIME_HOLD) && st.structSize >= offsetof(PushCoreStats, hudLockState) ? int64_t(st.holdFlashes) : -1;
     const bool holdExcused = m_holdExcuse.Window(wholeHolds, fullFits);
     row.holdExcused = holdExcused;   // P455: the CSV line
-    // a06 / a07: the moves through the pure steps (pm::step, logic/auto/step/move.h): Plan, the one store, then Commit. This side fills the
-    // facts, stores, sets the grace and the landing clock (other threads read both) and writes the lines
-    pm::step::MoveFacts& mf = tf.m;
-    {
+    {   // the move's facts (a06 / a07: Plan, the one store, then Commit, in the step)
         const uint32_t landSer = m_ladWakeSerial.load(); const int64_t landQ = m_ladLandQpc.load();   // P749: serial first, then the clock
-        mf.q = q; mf.freq = QpcFreq(); mf.level = level; mf.rung2On = m_rung2On.load(); mf.fast = m_rung2Avail.load();
+        mf.level = level; mf.rung2On = m_rung2On.load(); mf.fast = m_rung2Avail.load();
         mf.halfPub = m_ladHalfPub; mf.halfFor = m_ladHalfFor; mf.graphK = m_halfGraphK.load(); mf.costNext = m_ladderCostNext.load(); mf.anySwapOpen = trOpen || swapOpen;
         mf.landSerial = landSer; mf.pubFor = m_ladCostPubFor.load(); mf.sinceLandMs = landQ ? QpcMs(q - landQ) : pm::kPostLandHoldMs;
         mf.liftFits = m_ladLiftFits.load(); mf.fullFits = fullFits; mf.rateChanged = rateChanged; mf.pres = pres; mf.late = late;
         mf.predictedFull = predictedFull; mf.budget = budget; mf.reducedWindowMs = st.reducedCostWindowMs; mf.routeMs = routeMs;
         mf.reducedPredicted = ((st.reducedCostRecentN >= 8 && st.reducedCostRecentMs > 0) ? st.reducedCostRecentMs : groupFull / ratio) + routeMs;
     }
-    using pm::step::Move;
-    // P498 (d) / P659: the whole step in one store; false = the store lost to a new graph: no bookkeeping, hold, count or line
-    auto carry = [&](const pm::step::Plan& mv, const char* dropped) {
-        if (!LadderStore(mv.ctl)) { storeLost = true; if (dropped) trace(dropped, -1); return false; }
-        const pm::step::Done d = pm::step::Commit(m_ev, m_pace, m_rungs, mv, q, QpcFreq());
-        if (d.grace >= 0) m_admGrace = d.grace;
-        if (d.landBump) { m_ladLandQpc = Qpc(); m_ladWakeSerial++; }   // P795: the clock first, then the serial (as NewGraph): Auto republishes for the taken ask, no rung until then or 1 s
-        level = mv.level;
-        return true;
-    };
-    if (flushed) {
-        const pm::step::Plan mv = pm::step::PlanFlush(m_ev, m_rungs, mf);
-        const pm::LadderCtl& nc = mv.ctl;
-        if (mv.kind == Move::RateRung2) {   // P498 (b): the lower per-frame cost first; a further confirmed bad window takes the FG step-down as usual
-            if (!carry(mv, "rate change rung 2 dropped: a new graph came in")) return;
-            admAction = "down (rate change, rung 2)";
-            Log(std::format("FG ladder: playback rate change; full groups measured {:.1f} ms against the new budget {:.1f} ms -> rung 2: the VFG fast model, every generated frame kept (level 3 sent) [P498]",
-                predictedFull, budget));
-            trace("playback rate change: rung 2 (history reset)", -1);
-            return;
-        }
-        if (mv.kind == Move::RateDown) {   // P645 (P630 decision 1): backstop-class, one backstop step per level up to the cost-sized target
-            if (!carry(mv, "rate change step dropped: a new graph came in")) return;
-            admAction = "down (rate change)";
-            Log(std::format("FG admission: playback rate change; full groups measured {:.1f} ms against the new budget {:.1f} ms -> {} (reduced predicted {:.1f} ms)",
-                predictedFull, budget, level == 1 ? "2X midpoints only (PushFPS reduced groups)" : "no generated frames", mv.reduced));
-            trace("playback rate change: stepped down (history reset)", -1);
-            return;
-        }
-        if (mv.kind == Move::FlushUp) {   // P645 (P630 decision 2): a held cap lands on the half (cap kept); none: full groups as before
-            if (carry(mv, nullptr))
-                Log(std::format("FG admission: flush; full groups predicted to fit ({:.1f} of {:.1f} ms) -> {}", predictedFull, budget, nc.pos.halfOn ? "the half-step (cap kept)" : "full groups"));
-        } else if (level > 0) {
-            Log(std::format("FG admission: flush; keeping {} (full groups predicted {:.1f} ms, budget {:.1f} ms)", level == 1 ? "2X midpoints" : "no generated frames", predictedFull, budget));
-        }
-        trace("flush or rate change (history reset)", -1);
-        return;
-    }
-    // a06: the window through the pure step (pm::step::Classify, logic/auto/step/window.h): the exits in their order, the histories, the
-    // suspicion and the screen gate; this side fills the facts, counts and writes the lines
-    const bool screenOn = m_admQpState == 1 && !m_scrCnt.fallback;   // P456: the screen gate decides (not fallen back)
-    const double msSinceHandover = trHo ? QpcMs(q - trHo) : -1.0;
+    // a06: the window's facts (pm::step::Classify, logic/auto/step/window.h: the exits in their order, the histories, the suspicion, the screen gate)
+    screenOn = m_admQpState == 1 && !m_scrCnt.fallback;   // P456: the screen gate decides (not fallen back)
+    msSinceHandover = trHo ? QpcMs(q - trHo) : -1.0;
     pm::step::WindowFacts& wf = tf.w;
     wf.q = q; wf.freq = QpcFreq(); wf.running = m_State == State_Running; wf.w.level = level; wf.grace = m_admGrace;
     wf.w.pres = pres; wf.w.late = late; wf.w.dropped = dropped; wf.w.lateRaw = rawW; wf.scr = row.scr; wf.screenOn = screenOn; wf.lateLoadHit = lateLoadHit;
     wf.w.holdExcused = holdExcused; wf.holdExempt = HoldExempt(); wf.heldNet = m_heldNet.active;
     wf.swap.open = swapOpen; wf.swap.oldAttached = oldAttached; wf.swap.traceOpen = trOpen; wf.swap.coreMs = swapMs; wf.swap.msSinceStart = trOpen && trStart ? QpcMs(q - trStart) : -1.0; wf.swap.msSinceHandover = msSinceHandover;
     wf.fullFits = fullFits; wf.busyJudged = busyJudged; wf.busyPath = busyPath;
-    const pm::step::Window win = pm::step::Classify(m_ev, m_pace, wf);
-    using pm::step::WinClass;
-    if (win.cls == WinClass::NotRunning) { trace("not judged: not running (history reset)", -1); return; }
+    };
+    // P498 (d) / P659: the whole step in one store; a store lost to a new graph: no bookkeeping, hold, count or line (the step's dropped row)
+    const pm::step::TickOut o = pm::step::TickDecide(pm::step::TickState{ m_ev, m_pace, m_rungs, m_admBusyRun }, tf, gather, [&](const pm::step::Plan& p) { return LadderStore(p.ctl); });
+    if (lk.owns_lock()) lk.unlock();   // FactsMoved: before its row (Locked: at Poll)
+    entry = o.entry; m_ev = o.s.e; m_pace = o.s.p; m_rungs = o.s.r; m_admBusyRun = o.s.busyRun;
+    if (o.grace >= 0) m_admGrace = o.grace;
+    if (o.done.landBump) { m_ladLandQpc = Qpc(); m_ladWakeSerial++; }   // P795: the clock first, then the serial (as NewGraph): Auto republishes for the taken ask, no rung until then or 1 s
+    if (o.held) level = o.mv.level;
+    using pm::step::Move; using pm::step::Exit;
+    const pm::step::Plan& mv = o.mv; const pm::step::Window& win = o.win; const pm::LadderCtl& nc = mv.ctl;
+    if (o.exit <= Exit::Busy || o.exit == Exit::NotRunning) { trace(o.why, o.feed); return; }   // the entry's exits; not running
+    if (o.exit == Exit::Flush) {
+        if (o.held && mv.kind == Move::RateRung2) {   // P498 (b): the lower per-frame cost first; a further confirmed bad window takes the FG step-down as usual
+            admAction = "down (rate change, rung 2)";
+            Log(std::format("FG ladder: playback rate change; full groups measured {:.1f} ms against the new budget {:.1f} ms -> rung 2: the VFG fast model, every generated frame kept (level 3 sent) [P498]",
+                predictedFull, budget));
+        } else if (o.held && mv.kind == Move::RateDown) {   // P645 (P630 decision 1): backstop-class, one backstop step per level up to the cost-sized target
+            admAction = "down (rate change)";
+            Log(std::format("FG admission: playback rate change; full groups measured {:.1f} ms against the new budget {:.1f} ms -> {} (reduced predicted {:.1f} ms)",
+                predictedFull, budget, level == 1 ? "2X midpoints only (PushFPS reduced groups)" : "no generated frames", mv.reduced));
+        } else if (o.held) {   // FlushUp, P645 (P630 decision 2): a held cap lands on the half (cap kept); none: full groups as before
+            Log(std::format("FG admission: flush; full groups predicted to fit ({:.1f} of {:.1f} ms) -> {}", predictedFull, budget, nc.pos.halfOn ? "the half-step (cap kept)" : "full groups"));
+        } else if (!o.dropped && level > 0) {
+            Log(std::format("FG admission: flush; keeping {} (full groups predicted {:.1f} ms, budget {:.1f} ms)", level == 1 ? "2X midpoints" : "no generated frames", predictedFull, budget));
+        }
+        trace(o.why, o.feed);
+        return;
+    }
     // P460: the same window into the delivery check's own screen history (Auto loop reads the atomics)
     if (m_admQpState == 1 && !m_scrCnt.fallback) {
         m_capScr.Push(row.scr);
         m_capScrValidA = m_capScr.valid; m_capScrConfA = m_capScr.confirmed; m_capScrExpA = m_capScr.expected; m_capScrMissA = m_capScr.missing;
     }
-    // the step down (P455: one place for every rule): the plan decided, this side stores and writes the line
-    auto stepDown = [&](const pm::step::Plan& mv, const char* rule) {
+    // the step down (P455: one place for every rule): the step decided and stored, this side writes the line
+    auto stepDown = [&](const char* rule) {
         if (mv.kind == Move::Held) {   // P648 / P681 / P749: no step, reset, count or trace row
             if (mv.postLand && m_ladHoldLogged != mf.landSerial) { m_ladHoldLogged = mf.landSerial; Log("FG ladder: a landing or an upscaler give-up came in and Auto has not republished the upscaler step yet -> no rung for up to 1 s [P749/P773]"); }
-            shadow(nullptr, 2);   // a10: the entry's move is Held too
             // S2b: the record's row (a locked window: a replay carries the busy count through it); not trace(): no swap-trace window
             admAction = "held"; admCsv(mv.postLand ? "held: a landing Auto has not republished yet (no step)" : "held: a ladder step is pending (no step)", 2);
             return;
         }
-        if (!carry(mv, "step down dropped: a new graph came in")) return;
-        const uint32_t p = mv.pres, l = mv.late; const int nWin = mv.wins; const pm::LadderCtl& nc = mv.ctl;
+        if (o.dropped) { trace(o.why, o.feed); return; }
+        const uint32_t p = mv.pres, l = mv.late; const int nWin = mv.wins;
         if (mv.kind == Move::Withdrawn) {   // P795: a bad window withdrew a held lowering: no step; the P773 end path
             Log(std::format("FG ladder: {} of {} generated frames late in {:.2f} s -> the held {} ask lowering is withdrawn (cap code {} keeps running, no failure); the next bad window asks the upscaler step first [P795]",
                 l, p + l, 0.25 * nWin, pm::LadderStepName(nc.costTaken), nc.costTaken));
             admAction = "down (held lowering withdrawn)";
-            trace("held upscaler lowering withdrawn (rate held)", 2);
+            trace(o.why, o.feed);
             return;
         }
         if (mv.costReleased)
@@ -581,14 +547,14 @@ void CPushMpcFilter::AdmissionTick()
             Log(std::format("FG ladder: {} of {} generated frames late in {:.2f} s -> {} step asked (cap code {}: a cheaper per-frame graph at the same frame rate; no frame-rate step while it is pending except a severe window past the swap hold [P738], give-up after {:.0f} s) [P681: {}]",
                 l, p + l, 0.25 * nWin, pm::LadderStepName(nc.costAsk), nc.costAsk, pm::kCostPendingMaxMs / 1000.0, rule));
             admAction = "down (upscaler step)";
-            trace("upscaler step asked (rate held)", 2);
+            trace(o.why, o.feed);
             return;
         }
         if (mv.kind == Move::Rung2) {   // P497: rung 2 first where available, the FG step-down last
             Log(std::format("FG ladder: {} of {} generated frames late in {:.2f} s -> rung 2: the VFG fast model, every generated frame kept (level 3 sent; back to the normal model after {:.0f} s clean, re-trips {} [P508]; full groups measured {:.1f} ms, budget {:.1f} ms) [P497: {}]",
                 l, p + l, 0.25 * nWin, pm::Rung2UpCleanWinsFor(m_rungs.rung2.count) * 0.25, m_rungs.rung2.count, predictedFull, budget, rule));
             admAction = "down (rung 2)";
-            trace("stepped down to rung 2 (fast model, rate held)", 2);
+            trace(o.why, o.feed);
             return;
         }
         Log(std::format("FG admission: {} of {} generated frames late in {:.2f} s -> {} (next predicted step up after {:.0f} s; full groups measured {:.1f} ms{}, budget {:.1f} ms) [P370: last window late by the old stamp {}, held on time {}; totals {} / {}; exemption {}] [P455: {}; screen this window {} of {} expected frames missing (drawn +{}, dropped in renderer +{}); suspicions held back so far {}]",
@@ -596,7 +562,7 @@ void CPushMpcFilter::AdmissionTick()
             rawW, heldW, m_lateDeliveredRaw, m_heldOnTime, HoldExempt() ? (m_heldNetOn.load() ? "on, safety net ON (held frames count)" : "on") : "off (old rule)",
             rule, row.scr.qpOk ? int64_t(row.scr.expected) - int64_t(row.scr.drawn) + int64_t(row.scr.rdrop) : -1, row.scr.expected, row.scr.drawn, row.scr.rdrop, m_scrSuspicionsHeld));
         admAction = "down";
-        trace("stepped down", 2);
+        trace(o.why, o.feed);
     };
     const double swapOpenMs = win.swapOpenMs; const pm::LadderWinPath winPath = win.path;
     if ((trOpen || swapOpen) && winPath == pm::LadderWinPath::Judge && m_admHoldCapLoggedId != trId) {
@@ -606,9 +572,9 @@ void CPushMpcFilter::AdmissionTick()
                   trQuick ? "quick start" : "swap", swapOpenMs, pm::kSwapHoldMaxMs)
             : std::string("FG admission: a swap is open but its age is unknown: no swap hold, windows judged by the P289 / P302 rules [P729]"));
     }
-    if (win.cls == WinClass::Backstop) {
+    if (o.exit == Exit::Backstop) {
         row.gate = pm::ScrWhy::Catastrophic; ++m_scrCatastrophic;
-        stepDown(pm::step::PlanDown(m_ev, m_rungs, mf, true, false), "catastrophic backstop: more than half the frames missing on screen for 2 s (steps even inside a swap)");
+        stepDown("catastrophic backstop: more than half the frames missing on screen for 2 s (steps even inside a swap)");
         return;
     }
     if (pm::AdmissionOverlapPastCap(oldAttached, msSinceHandover) && m_admOverlapCapLoggedId != trId) {
@@ -618,21 +584,20 @@ void CPushMpcFilter::AdmissionTick()
             trQuick ? "quick start" : "swap", pm::kOverlapLeftOutCapMs, msSinceHandover, pm::kSwapHoldMaxMs));
         if (trOn) Log(std::format("FG admission trace: overlap cap {:.0f} ms reached, judged normally from here", pm::kOverlapLeftOutCapMs));
     }
-    if (win.cls == WinClass::Overlap) { trace(pm::AdmissionOverlapLeftOut(oldAttached, swapOpen, msSinceHandover), 2); return; }   // P289
-    if (win.cls == WinClass::HoldExcuse) {
+    if (o.exit == Exit::Overlap || o.exit == Exit::Grace) { trace(o.why, o.feed); return; }   // P289; a grace window (not severe)
+    if (o.exit == Exit::HoldExcuse) {
         // a pair held whole, not a group over the GPU budget: this window is left out (the ones before it are kept); its
         // late frames are counted apart, and it is no clean window for a step up either
         m_lateExcused += late;
         if (m_admExcuseLogs++ < 8)
             Log(std::format("FG admission: {} of {} generated frames late ({} dropped) after a pair held whole (a flash / impact hold) while full groups measured {:.1f} ms fit the budget {:.1f} ms: not counted",
                 late, pres + late, dropped, predictedFull, budget));
-        trace("left out: hold excuse", 0);
+        trace(o.why, o.feed);
         return;
     }
-    if (win.graceUsed) --m_admGrace;
-    if (win.cls == WinClass::Grace) { trace("grace window, left out (not severe)", 2); return; }
     if (win.severe) trSevere = true;   // P282: trace only
-    if (win.cls == WinClass::SwapExcuse) {   // P289: start..handover, <= 3.5 s (P351: a busy-lock window takes the fallback's path)
+    if (o.exit == Exit::SwapHold) { trace(o.why, o.feed); return; }   // P726/P729: a swap is open, the ladder takes no step, the window not counted
+    if (o.exit == Exit::SwapExcuse) {   // P289: start..handover, <= 3.5 s (P351: a busy-lock window takes the fallback's path)
         trExcused = true;
         // P278 (PushMpcAdmission.h SwapExcused): a new graph opens beside this one (the idle quick graph closes first): its
         // creation work makes a few generated frames late while the measured cost fits; the window is left out (the ones
@@ -643,14 +608,7 @@ void CPushMpcFilter::AdmissionTick()
             Log(std::format("FG admission: {} of {} generated frames late ({} dropped) while the swap's new graph opens, full groups measured {:.1f} ms fit the budget {:.1f} ms: not counted ({} late in {} window(s) of this swap so far){}",
                 late, pres + late, dropped, busyJudged ? m_admLastPredictedFull : predictedFull, busyJudged ? m_admLastBudget : budget, m_admSwapLate, m_admSwapWins,
                 busyJudged ? " [core lock busy: live swap flags, last locked cost figures]" : ""));
-        trace(busyJudged ? "left out: swap excuse (lock busy: live swap flags, last locked costs)" : "left out: swap excuse", 2);
-        return;
-    }
-    if (win.cls == WinClass::SwapHold) {
-        // P726 (orchestrator 12-06): a swap is open (any: start..retire or abandon, the quick start included): the ladder takes no step at all
-        // (no cost rung, half, 2X, rung 2, frame-rate rung or up-step) and this window is not counted (it measures the swap transient);
-        // supersedes the P289 3.5 s / severe and P302 past-cap rules while the swap stays open, for at most kSwapHoldMaxMs (P729). The backstop above stays armed
-        trace("left out: a swap is open, the ladder takes no step [P726]", 2);
+        trace(o.why, o.feed);
         return;
     }
     const bool probing = win.probing, suspicion = win.suspicion, bad = win.bad; const pm::ScrWhy gate = win.gate;
@@ -663,44 +621,29 @@ void CPushMpcFilter::AdmissionTick()
             Log(std::format("FG admission: the old rule would have stepped down here: {} of {} generated frames late by the old stamp in {:.2f} s ({} by the rule in use); no step down (held-on-time rule) [P376: would-be step-downs {}, lines held back since the last {}]",
                 win.oldLate, win.oldPres + win.oldLate, 0.25 * win.oldN, win.oldHeld, m_oldWouldStep, m_oldStepGate.TakeHeld()));
     }
-    const pm::step::Plan mv = pm::step::PlanJudged(m_ev, m_pace, m_rungs, win, mf);
     if (pm::step::IsDown(mv.kind)) {
-        stepDown(mv, lateLoadHit ? "TEST ONLY PUSHMPC_TEST_LATE_LOAD window: the delivery counts decide (screen gate bypassed) [P504]" : screenOn ? pm::ScrWhyText(gate) : m_admQpState == 1 ? "delivery counts (the renderer's counters stood still: fell back for this stream)" : "delivery counts (the renderer has no IQualProp counters)");
+        stepDown(lateLoadHit ? "TEST ONLY PUSHMPC_TEST_LATE_LOAD window: the delivery counts decide (screen gate bypassed) [P504]" : screenOn ? pm::ScrWhyText(gate) : m_admQpState == 1 ? "delivery counts (the renderer's counters stood still: fell back for this stream)" : "delivery counts (the renderer has no IQualProp counters)");
         return;
     }
-    const pm::LadderCtl& nc = mv.ctl; const int goodWas = mv.good, takenWas = mv.takenWas, rung2Need = mv.need; const char* why = mv.why;
+    const int goodWas = mv.good, takenWas = mv.takenWas, rung2Need = mv.need; const char* why = mv.why;
+    if (o.dropped) { trace(o.why, o.feed); return; }
     if (mv.kind == Move::HalfUp) {   // P645: half -> up (damped, after a re-trip only on Auto's measured fit; lifts the cap)
-        if (!carry(mv, "half up dropped: a new graph came in")) return;
         admAction = "up (half off)";
         Log(std::format("FG ladder: {:.2f} s clean on the half-step -> {} (the cap lifted) [P645]", goodWas * 0.25, nc.pos.rung2On ? "full groups on rung 2 (VFG fast model)" : "full groups"));
-        trace("stepped up from the half", 2);
-        return;
-    }
-    if (mv.kind == Move::Rung2Up) {   // P497: rung 2 back to the normal model (its cost is not measurable while the fast model runs)
-        if (!carry(mv, "rung 2 return dropped: a new graph came in")) return;
+    } else if (mv.kind == Move::Rung2Up) {   // P497: rung 2 back to the normal model (its cost is not measurable while the fast model runs)
         admAction = "up (rung 2 off)";
         Log(std::format("FG ladder: {:.2f} s clean on rung 2{} -> the normal model, full groups (predicted {:.1f} ms on the fast model, budget {:.1f} ms) [P497]",
             goodWas * 0.25, goodWas >= rung2Need ? "" : " (30 s probe) [P498]", predictedFull, budget));
-        trace("stepped up from rung 2", 2);
-        return;
-    }
-    if (mv.kind == Move::AskLowered) {   // P756 (C1): last in the recovery: the upscaler ask comes down one code; code 1 -> the memory clears
-        if (!carry(mv, "upscaler ask lower dropped: a new graph came in")) return;
+    } else if (mv.kind == Move::AskLowered) {   // P756 (C1): last in the recovery: the upscaler ask comes down one code; code 1 -> the memory clears
         admAction = "up (upscaler ask lowered)";
         if (nc.costPending) Log(std::format("FG ladder: {:.2f} s clean at full groups -> {} ask lowered one code ({} -> {}: the dearer per-frame graph is asked; a give-up keeps the cheaper graph) [P756]", goodWas * 0.25, pm::LadderStepName(takenWas), takenWas, nc.costAsk));
         else Log(std::format("FG ladder: {:.2f} s clean at full groups -> {} ask cleared (code {} -> none: Auto plans without the cap) [P756]", goodWas * 0.25, pm::LadderStepName(takenWas), takenWas));
-        trace("upscaler ask lowered", 2);
-        return;
-    }
-    if (mv.kind == Move::Up) {   // P640: a frame-rate level up through the ladder controller
-        if (!carry(mv, "step up dropped: a new graph came in")) return;
+    } else if (mv.kind == Move::Up) {   // P640: a frame-rate level up through the ladder controller
         admAction = "up";
         Log(std::format("FG admission: {} -> {} (full groups predicted {:.1f} ms{}, budget {:.1f} ms, ratio {:.2f})", why, level == 0 ? (nc.pos.rung2On ? "full groups on rung 2 (VFG fast model) [P497]" : "full groups") : "2X midpoints", predictedFull,
                 routeMs > 0 ? std::format(" with the held-frame route's {:.1f} ms", routeMs) : std::string(), budget, ratio));
-        trace("stepped up", 2);
-        return;
     }
-    trace("history pushed, keep", 2);
+    trace(o.why, o.feed);   // a step up's row, or "history pushed, keep"
 }
 pm::Choice CPushMpcFilter::DecideNow(const pm::Settings& s, const pm::Display& d)
 {
