@@ -6,7 +6,9 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <atomic>
 #include <chrono>
+#include <memory>
 #include <string>
 
 namespace pm {
@@ -51,13 +53,30 @@ inline bool AutoUpdateJob(const std::wstring& key, UpdaterStart start, double& m
     RegCloseKey(k);
     return launched;
 }
-// The Auto tick's ask for the automatic check; done (plain function pointer: keeps nothing of its caller) after the attempt.
+// The Auto tick's ask for the automatic check: it only posts the job. The rule and the launch run on the updater's one worker,
+// the process thread pool (no thread of its own; nothing stays running once the job returns), never on the asking thread. The
+// pool holds this module loaded until the job returns (a player may close meanwhile). done (plain function pointer: keeps
+// nothing of its caller) runs on the worker after the attempt. false = not asked: a launch is in flight (one at a time) or the
+// pool refused.
 inline bool RequestAutoUpdate(const std::wstring& key, UpdaterDone done, UpdaterStart start)
 {
-    double ms = 0;
-    const bool on = AutoUpdateJob(key, start, ms);
-    if (done) done(on, ms);
-    return true;
+    static std::atomic<bool> s_busy{ false };
+    struct Job { std::wstring key; UpdaterDone done; UpdaterStart start; };
+    if (s_busy.exchange(true)) return false;
+    TP_CALLBACK_ENVIRON env; InitializeThreadpoolEnvironment(&env); SetThreadpoolCallbackRunsLong(&env);
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&AutoUpdateJob, &self);
+    SetThreadpoolCallbackLibrary(&env, self);
+    Job* j = new Job{ key, done, start };
+    const bool ok = TrySubmitThreadpoolCallback([](PTP_CALLBACK_INSTANCE, void* p) {
+        std::unique_ptr<Job> j(static_cast<Job*>(p)); double ms = 0; bool on = false;
+        try { on = AutoUpdateJob(j->key, j->start, ms); } catch (...) {}
+        s_busy = false;   // before done: a later ask may come at once
+        try { if (j->done) j->done(on, ms); } catch (...) {}
+    }, j, &env);
+    DestroyThreadpoolEnvironment(&env);
+    if (!ok) { delete j; s_busy = false; }
+    return ok;
 }
 
 }  // namespace pm
