@@ -17,9 +17,10 @@
    against the value's old path and are re-made relative to its new one when x left it. Quoted parts given to join(...)
    that name a tracked path ("vsplugin", "tools") become the new path's parts.
 6. Every tracked text file is scanned unless a map "skip <glob> <reason>" names it; a $NAME/<old folder> token behind an unlisted
-   variable is listed (a map anchor makes it a path).
---check: change nothing; print what would be rewritten (0 after a complete move), the review list, the unlisted variables and
-every tracked file not scanned with its reason. Exit 1 if not 0.
+   variable is listed (a map anchor makes it a path). A "bare" context ending in a space is an argument, so it also matches
+   quoted (-S "old") and in a quoted argument list ("-S", "old"); every quoted whole old top name left as it is gets listed.
+--check: change nothing; print what would be rewritten (0 after a complete move) with each bare-context rewrite's line, the
+review list, the unlisted variables, the quoted old names and every tracked file not scanned with its reason. Exit 1 if not 0.
 """
 import fnmatch, os, posixpath, re, subprocess, sys
 
@@ -205,6 +206,8 @@ def rewrite_token(tok, f_old, f_new, is_loose, glob=False, anchor=None, psep="/"
 
 
 skipped, unlisted = [], []  # every tracked file not scanned, with its reason; unlisted $NAME/<old folder> tokens
+NL, bare_rows, quoted = b"\n", [], []  # bare-context rewrites (file:line); quoted whole-string old top names left as they are
+QUOTED = re.compile(rb"([\"'])(" + b"|".join(re.escape(t.encode()) for t in sorted(TOP)) + rb")\1")
 for f in files:
     why = "the tool" if f in SELF else next((f"map skip {g}" for g in skips if fnmatch.fnmatch(f, g)), None)
     path = os.path.join(REPO, f)
@@ -275,14 +278,20 @@ for f in files:
     defs = [(d.end(k + 1), d.group(k)) for d in VARDEF.finditer(new) for k in (1, 3, 5) if d.group(k)]
     vals = {}
     new = TOKEN.sub(sub, new)
+    def bare_hit(m, nn):  # the name's own span is replaced; every rewrite is listed with its line
+        bare_rows.append(f"{f}:{m.string.count(NL, 0, m.start()) + 1}: {m.group('old').decode()} -> {nn}")
+        return m.group(0)[: m.start("old") - m.start()] + nn.encode()
     for ctx in bares:  # a bare top-level folder name after a known context (cmake -S, working-directory:, cd)
+        c = ctx.encode()  # a context ending in a space is an argument: also quoted (-S "old") or in a quoted list ("-S", "old")
+        c = rb"(?:" + re.escape(c) + rb"[\"']?|(?P<q>[\"'])" + re.escape(c.rstrip()) + rb"(?P=q)\s*,\s*(?P=q))" if c.endswith(b" ") else re.escape(c)
         for o, n in moves:
             if "/" in o:
                 continue
-            rx = re.compile(re.escape(ctx.encode()) + rb"(" + re.escape(o.encode()) + rb")(?![A-Za-z0-9_.\-/\\])")
+            rx = re.compile(c + rb"(?P<old>" + re.escape(o.encode()) + rb")(?![A-Za-z0-9_.\-/\\])")
             nn = n.replace("/", "\\") if f.endswith((".cmd", ".bat")) else n
-            new, k = rx.subn(lambda m: m.group(0)[: -len(o)] + nn.encode(), new)
+            new, k = rx.subn(lambda m: bare_hit(m, nn), new)
             hits += k
+    quoted += [(f, new.count(b"\n", 0, q.start()) + 1, q.group(2).decode()) for q in QUOTED.finditer(new)]
     for g, o, n in literal:
         if fnmatch.fnmatch(f, g) and o.encode() in new:
             hits += new.count(o.encode())
@@ -295,12 +304,17 @@ for f in files:
 print(f"arc-move: {len(changed)} files, {hits} path tokens {'to rewrite' if CHECK else 'rewritten'}")
 for f in changed if CHECK else []:
     print("  would change", f)
+for r in bare_rows:
+    print("  bare", r)
 print(f"review (old folder names that resolve to no tracked path, left as they are): {len(review)}")
 for f, t in sorted(set(review)):
     print(f"  {f}: {t}")
 print(f"unlisted variables ($NAME/<old folder>, not rewritten; a map anchor makes one a path): {len(unlisted)}")
 for f, t in unlisted:
     print(f"  {f}: ${t}")
+print(f"quoted old names (a whole quoted old top folder name, left as a product, install or stage name; read them): {len(quoted)}")
+for f, ln, t in quoted:
+    print(f"  {f}:{ln}: \"{t}\"")
 print(f"not scanned (tracked files left as they are): {len(skipped)}")
 for f, why in skipped:
     print(f"  {f}: {why}")

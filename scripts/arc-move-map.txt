@@ -61,7 +61,8 @@ skip */CHANGELOG.md history names the folders as they were then
 out */bin
 out */bin/*
 out */build*
-# a bare folder name (no separator) is rewritten only after these contexts (the "|" ends a context with a trailing space)
+# a bare folder name (no separator) is rewritten only after these contexts (the "|" ends a context with a trailing space; such
+# an argument context also matches quoted, -S "old", and in a quoted argument list, "-S", "old" as in Formula's system calls)
 bare -S |
 bare working-directory: |
 bare cd |
