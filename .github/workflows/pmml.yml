@@ -27,7 +27,7 @@ name: pmml
 
 on:
   push:
-    paths: ['pmml/**', 'logic/**', 'scripts/ml-runtime-pin.json', '.github/workflows/pmml.yml', 'vsplugin/engines/ml/**', 'engines/ml/**', 'vsplugin/src/ml_vs.cpp', 'vsplugin/src/backend.h',
+    paths: ['.github/actions/test-clips/**', 'pmml/**', 'logic/**', 'scripts/ml-runtime-pin.json', '.github/workflows/pmml.yml', 'vsplugin/engines/ml/**', 'engines/ml/**', 'vsplugin/src/ml_vs.cpp', 'vsplugin/src/backend.h',
             'vsplugin/src/vrr_probe.h', 'filter/src/PushMpc*.h', 'routes/dshow/src/PushMpc*.h', 'platform/**', 'pushmpc/include/pushmpc/content_detect.h', 'vsplugin/engines/portable/hud_planes.h', 'vsplugin/tools/hud_harness.cpp', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h', 'tests/hud-lock-*', '.github/actions/apt/**']
   # called by mpv.yml (arm64-* jobs) with part = qdq (the int8 networks travel in the ARM64 mpv build)
   workflow_call:
@@ -116,24 +116,24 @@ jobs:
       - name: pmml graphs
         if: steps.data.outputs.cache-hit != 'true'
         run: ~/pf/bin/python -I pmml/scripts/make_graphs.py --out pmml-data/graphs
-      - name: Public clips (Xiph derf 720p50, the first frames by an HTTP range)
+      - id: clips
         if: steps.data.outputs.cache-hit != 'true'
-        timeout-minutes: 10
+        timeout-minutes: 20
+        uses: ./.github/actions/test-clips
+      - name: Public clips (pmml's names of the test clip set)
+        if: steps.data.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          mkdir -p pmml-data/clips
-          for n in $(jq -r '.clips.names[]' "$PIN"); do
-            f=pmml-data/clips/$n.y4m
-            [ -s "$f" ] || curl -fsSL --retry 3 -r 0-$((FRAMES * 1382406 + 200)) -o "$f" "https://media.xiph.org/video/derf/y4m/${n}_420_720p50.y4m"
-            echo "$(sha256sum "$f")"
-          done
+          mkdir -p pmml-data/clips; [ "$FRAMES" -le "$(jq .clips.frames "$PIN")" ] || { echo "::error::frames $FRAMES: the clip set holds $(jq .clips.frames "$PIN")"; exit 1; }
+          for n in $(jq -r '.clips.pmml[]' "$PIN"); do cp "${{ steps.clips.outputs.dir }}/$n.y4m" pmml-data/clips/; done
+          sha256sum pmml-data/clips/*.y4m
       - name: CPU reference and quality (per t / flow once)
         if: steps.data.outputs.cache-hit != 'true'
         timeout-minutes: 15
         run: |
           set -euo pipefail
           mkdir -p pmml-data/ref
-          for n in $(jq -r '.clips.names[]' "$PIN"); do
+          for n in $(jq -r '.clips.pmml[]' "$PIN"); do
             for tier in fast balanced; do
               ~/pf/bin/python -I pmml/scripts/reference.py --models pmml-data/models --graphs pmml-data/graphs --clip pmml-data/clips/$n.y4m --frames "$FRAMES" --tier $tier \
                 --dump pmml-data/ref/$n-$tier --json pmml-data/ref/$n-$tier.json | tee -a pmml-data/ref/quality.log
@@ -213,7 +213,7 @@ jobs:
       - name: CPU EP against the reference
         run: |
           set -euo pipefail
-          for n in $(jq -r '.clips.names[]' "$PIN"); do
+          for n in $(jq -r '.clips.pmml[]' "$PIN"); do
             for tier in fast balanced; do
               for once in "" --flow-once; do
                 build/pmml_cli run --runtime rt --models pmml-data/models --graphs pmml-data/graphs --backend ort:core:cpu:0 --tier $tier --clip pmml-data/clips/$n.y4m \
@@ -226,7 +226,7 @@ jobs:
         timeout-minutes: 15
         run: |
           set -euo pipefail
-          n=$(jq -r '.clips.names[0]' "$PIN")
+          n=$(jq -r '.clips.pmml[0]' "$PIN")
           # the ncnn models are another export of the same RIFE releases (30-31 dB from the ONNX reference on CI, the same
           # PSNR-Y against the truth): checked at a looser bound
           for b in ncnn:ncnn:vulkan:0 ncnn:ncnn:cpu:0; do
@@ -239,7 +239,7 @@ jobs:
         timeout-minutes: 15
         run: |
           set -euo pipefail
-          n=$(jq -r '.clips.names[0]' "$PIN")
+          n=$(jq -r '.clips.pmml[0]' "$PIN")
           common="--runtime rt --models pmml-data/models --graphs pmml-data/graphs --ncnn-models rt/ncnn-models --backend ncnn:ncnn:vulkan:0 --tier fast --clip pmml-data/clips/$n.y4m --frames 9 --mult 4"
           for once in "" --flow-once; do
             d=$RUNNER_TEMP/ncnn-cpu-rebuild$once; mkdir -p $d
@@ -306,7 +306,7 @@ jobs:
           build/pmml_cli list --runtime rt --flavor core || true
       - name: CPU EP against the reference
         run: |
-          n=$(jq -r '.clips.names[0]' "$PIN")
+          n=$(jq -r '.clips.pmml[0]' "$PIN")
           build/pmml_cli run --runtime rt --models pmml-data/models --graphs pmml-data/graphs --backend ort:core:cpu:0 --tier fast --clip pmml-data/clips/$n.y4m --frames 9 --mult 4 --compare pmml-data/ref/$n-fast --min-db 45
 
   windows:
@@ -413,7 +413,7 @@ jobs:
         env: { PMML_DML_WARP: '1' }
         run: |
           set -euo pipefail
-          n=$(python -c "import json; print(json.load(open('$PIN'))['clips']['names'][0])")
+          n=$(python -c "import json; print(json.load(open('$PIN'))['clips']['pmml'][0])")
           for tier in fast balanced; do
             for once in "" --flow-once; do
               build/pmml_cli.exe run --runtime rt --models pmml-data/models --graphs pmml-data/graphs --backend ort:core:cpu:0 --tier $tier --clip pmml-data/clips/$n.y4m --frames 9 --mult 4 $once --compare pmml-data/ref/$n-$tier --min-db 45 | tee -a run.log
@@ -463,7 +463,7 @@ jobs:
           cmake --build build --parallel
           build/pmml_unit
           build/pmml_cli list --runtime rt --flavor core
-          n=$(jq -r '.clips.names[0]' "$PIN")
+          n=$(jq -r '.clips.pmml[0]' "$PIN")
           build/pmml_cli run --runtime rt --models pmml-data/models --graphs pmml-data/graphs --backend ort:core:cpu:0 --tier fast --clip pmml-data/clips/$n.y4m --frames 9 --mult 4 --compare pmml-data/ref/$n-fast --min-db 45
           build/pmml_cli run --runtime rt --models pmml-data/models --graphs pmml-data/graphs --backend ort:core:coreml:0 --tier fast --clip pmml-data/clips/$n.y4m --frames 9 --mult 4 --compare pmml-data/ref/$n-fast --min-db 35
 
@@ -520,16 +520,17 @@ jobs:
             [ "$got" = "$want" ] || { echo "::error::$file SHA-256 $got, pinned $want"; exit 1; }
           done
           ~/pf/bin/python -I pmml/scripts/make_graphs.py --out qdq-data/graphs
-      - name: Public clips (Xiph derf 720p50, the first frames by an HTTP range)
+      - id: clips
         if: steps.data.outputs.cache-hit != 'true'
-        timeout-minutes: 10
+        timeout-minutes: 20
+        uses: ./.github/actions/test-clips
+      - name: Public clips (pmml's names of the test clip set)
+        if: steps.data.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p qdq-data/clips
-          for n in $(jq -r '.clips.names[]' "$PIN"); do
-            curl -fsSL --retry 3 -r 0-$((FRAMES * 1382406 + 200)) -o qdq-data/clips/$n.y4m "https://media.xiph.org/video/derf/y4m/${n}_420_720p50.y4m"
-            echo "$(sha256sum qdq-data/clips/$n.y4m)"
-          done
+          for n in $(jq -r '.clips.pmml[]' "$PIN"); do cp "${{ steps.clips.outputs.dir }}/$n.y4m" qdq-data/clips/; done
+          sha256sum qdq-data/clips/*.y4m
       - name: Quantise and gate (per model role)
         timeout-minutes: 80
         run: |
@@ -538,7 +539,7 @@ jobs:
           # status is taken with || so a 1 does not end the step before the next role (run 45951778480 stopped after "fast")
           set -uo pipefail
           mkdir -p out
-          clips=$(for n in $(jq -r '.clips.names[]' "$PIN"); do printf '%s ' qdq-data/clips/$n.y4m; done)
+          clips=$(for n in $(jq -r '.clips.pmml[]' "$PIN"); do printf '%s ' qdq-data/clips/$n.y4m; done)
           # the first passing variant per role ends that role (each costs about 2.3 minutes); extra_variants adds the
           # record-only A16W16 (never the percentile one: it took the runner down after a pass, runs 45960732290 and 47679741917)
           extra='${{ inputs.extra_variants && '--extra-variants' || '' }}'

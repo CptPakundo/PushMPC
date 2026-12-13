@@ -41,7 +41,7 @@ name: mpv
 on:
   push:
     branches: ['track/mpv-native', 'track/mpv-native-*', 'track/linuxgpu', 'track/vendor-arm64', 'track/vendor-arm64-*']
-    paths: ['mpvnative/**', 'routes/mpv/**', 'logic/**', 'vsplugin/engines/**', 'engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h', 'pushmpc/include/pushmpc/pm_names_c.h', 'vsplugin/src/**', 'routes/vapoursynth/src/**', 'vsplugin/stub/**', 'routes/vapoursynth/stub/**', 'pmml/**', 'scripts/pmml-fetch.ps1', 'scripts/ml-runtime-pin.json', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/runtime-pins.json', 'scripts/nvidia-vfx-*', '.github/workflows/mpv.yml', '.github/workflows/pmml.yml', '.github/actions/apt/**']
+    paths: ['.github/actions/test-clips/**', 'mpvnative/**', 'routes/mpv/**', 'logic/**', 'vsplugin/engines/**', 'engines/**', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h', 'pushmpc/include/pushmpc/pm_names_c.h', 'vsplugin/src/**', 'routes/vapoursynth/src/**', 'vsplugin/stub/**', 'routes/vapoursynth/stub/**', 'pmml/**', 'scripts/pmml-fetch.ps1', 'scripts/ml-runtime-pin.json', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/runtime-pins.json', 'scripts/nvidia-vfx-*', '.github/workflows/mpv.yml', '.github/workflows/pmml.yml', '.github/actions/apt/**']
   # release.yml builds the release's native hook, mpv and the Plex proxy through this workflow (artifacts
   # mpvnative-hook-<runner>, mpvnative-windows, plexnative)
   workflow_call:
@@ -171,9 +171,15 @@ jobs:
           if [ "$sha" = TODO ]; then echo "::notice::clip not pinned yet (sha256 $got): not used"; exit 0; fi
           [ "$got" = "$(echo "$sha" | tr a-f A-F)" ] || { echo "::error::clip SHA-256 mismatch: $got"; exit 1; }
           cp "$RUNNER_TEMP/clip.mp4" "$RUNNER_TEMP/t/public.mp4"
+      - id: clips
+        if: ${{ format('{0}', inputs.tests) != 'false' }}
+        continue-on-error: true   # run-tests.sh skips a missing clip
+        timeout-minutes: 20
+        uses: ./.github/actions/test-clips
       - name: Headless checks
         if: ${{ format('{0}', inputs.tests) != 'false' }}   # release.yml: build + the AppImage smoke test
         timeout-minutes: 15
+        env: { PM_TEST_CLIPS: '${{ steps.clips.outputs.dir }}' }
         run: |
           ls /usr/share/vulkan/icd.d/ || true
           lvp=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -1); [ -n "$lvp" ] && export VK_DRIVER_FILES="$lvp" VK_ICD_FILENAMES="$lvp"
@@ -332,10 +338,16 @@ jobs:
           cp mpvnative/mpv/pushmpc-native.lua "$d/"
           cp mpvnative/ci/SOURCES.txt LICENSE "$d/"
           ls "$d" | head -100; du -sh "$d"
+      - id: clips
+        if: ${{ format('{0}', inputs.tests) != 'false' }}
+        continue-on-error: true   # run-tests.sh skips a missing clip
+        timeout-minutes: 20
+        uses: ./.github/actions/test-clips
       - name: Headless checks
         if: ${{ format('{0}', inputs.tests) != 'false' }}
         shell: msys2 {0}
         timeout-minutes: 20
+        env: { PM_TEST_CLIPS: '${{ steps.clips.outputs.dir }}' }
         run: |
           R=$(cygpath -u "$RUNNER_TEMP")
           t="$(cygpath -u "$RUNNER_TEMP")/t"; mkdir -p "$t"
@@ -483,8 +495,13 @@ jobs:
       - name: Build
         timeout-minutes: 60
         run: bash mpvnative/ci/build-unix.sh "$PREFIX" "$SRC" macos
+      - id: clips
+        continue-on-error: true   # run-tests.sh skips a missing clip
+        timeout-minutes: 20
+        uses: ./.github/actions/test-clips
       - name: Engine and checks
         timeout-minutes: 15
+        env: { PM_TEST_CLIPS: '${{ steps.clips.outputs.dir }}' }
         run: |
           ort=""; python3 -I pmml/scripts/fetch_runtime.py --pin scripts/ml-runtime-pin.json --platform osx-arm64 --out "$RUNNER_TEMP/cd-ort" --cache "$RUNNER_TEMP/cd-ort-dl" --flavors core --headers >/dev/null 2>&1 && ort="-DPMML_ORT_INCLUDE=$RUNNER_TEMP/cd-ort/ort/core/include" || echo "::warning::ONNX Runtime headers not fetched: the engine builds without the ml engine and the image model"
           cmake -S mpvnative/engine -B build-engine -DCMAKE_BUILD_TYPE=Release -DPME_FETCH_GPU_DEPS=ON $ort && cmake --build build-engine --parallel
@@ -1684,9 +1701,14 @@ jobs:
           }
           if ($bad) { throw "not ARM64: $($bad -join ', ')" }
           Write-Host "all binaries of the portable folder are ARM64"
+      - id: clips
+        continue-on-error: true   # run-tests.sh skips a missing clip
+        timeout-minutes: 20
+        uses: ./.github/actions/test-clips
       - name: Headless checks (CPU engine; Vulkan frames on lavapipe)
         shell: msys2 {0}
         timeout-minutes: 30
+        env: { PM_TEST_CLIPS: '${{ steps.clips.outputs.dir }}' }
         run: |
           R=$(cygpath -u "$RUNNER_TEMP")
           t="$R/t"; mkdir -p "$t"

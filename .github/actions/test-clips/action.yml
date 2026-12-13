@@ -1,0 +1,38 @@
+# The one home of the public test clips (scripts/ml-runtime-pin.json "clips"): an actions cache keyed by that list, filled
+# from the source only on a miss and saved at once (a later failing step keeps it). Each file is the first `frames` frames of
+# the clip (an HTTP range), so every reader gets the same bytes for the frames it uses. A site that may run without the clips
+# sets continue-on-error on this step; its checks then skip the missing files.
+name: test clips
+description: The public test clip set in one cached folder; fetched from its source only on a cache miss
+outputs:
+  dir: { description: 'folder with <name>.y4m for every name of the clip list', value: '${{ steps.key.outputs.dir }}' }
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      run: |
+        set -euo pipefail
+        pin="$GITHUB_ACTION_PATH/../../../scripts/ml-runtime-pin.json"
+        d=~/.cache/pm-test-clips; command -v cygpath > /dev/null && d=$(cygpath -m "$d")
+        echo "dir=$d" >> "$GITHUB_OUTPUT"; echo "pin=$pin" >> "$GITHUB_OUTPUT"
+        echo "key=test-clips-v1-$(jq -r '.clips | "\(.frames)-\(.names | join("-"))"' "$pin")" >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache/restore@v4
+      with: { path: ~/.cache/pm-test-clips, key: '${{ steps.key.outputs.key }}' }
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env: { PIN: '${{ steps.key.outputs.pin }}', D: '${{ steps.key.outputs.dir }}' }
+      run: |
+        set -euo pipefail
+        mkdir -p "$D"; url=$(jq -r .clips.url "$PIN"); fb=$(jq -r .clips.frameBytes "$PIN"); fr=$(jq -r .clips.frames "$PIN")
+        size=$((fr * fb + 513))   # the range 0..frames*frameBytes+512: the header and `frames` whole frames fit in it
+        for n in $(jq -r '.clips.names[]' "$PIN"); do
+          f="$D/$n.y4m"
+          curl -fsSL --connect-timeout 20 --max-time 300 --retry 4 --retry-delay 15 --retry-connrefused -r 0-$((size - 1)) -o "$f" "${url//\{name\}/$n}"
+          [ "$(wc -c < "$f" | tr -d ' ')" = "$size" ] && [ "$(head -c 9 "$f")" = YUV4MPEG2 ] || { echo "::error::$n: not a $fr-frame Y4M prefix"; rm -f "$f"; exit 1; }
+        done
+        ls -la "$D"
+    - if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with: { path: ~/.cache/pm-test-clips, key: '${{ steps.key.outputs.key }}' }

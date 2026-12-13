@@ -292,9 +292,16 @@
     }
   },
   "clips": {
-    "what": "Public test clips for the correctness and quality checks (CI only): Xiph derf 720p50 Y4M (the first 24 frames by an HTTP range; one frame is 1382406 bytes)",
-    "frames": 24,
+    "what": "Public test clips of every CI check (CI only; .github/actions/test-clips caches them, keyed by frames + names): Xiph derf 720p50 Y4M, the first frames by an HTTP range. pmml = the names pmml's checks use",
+    "frames": 64,
+    "frameBytes": 1382406,
     "names": [
+      "ducks_take_off",
+      "park_joy",
+      "in_to_tree",
+      "old_town_cross"
+    ],
+    "pmml": [
       "ducks_take_off",
       "park_joy",
       "in_to_tree"
