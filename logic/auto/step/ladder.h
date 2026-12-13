@@ -413,7 +413,7 @@ inline LadderCtl LadderCtlTick(LadderCtl c, int appliedMult, double dtMs, const 
             c.costPending = false; c.costPendingMs = 0.0; c.costAsk = c.costTaken;
         }
     }
-    if (!c.pending) return c;
+    if (!c.pending || cs.retryWait) return c;   // S6b: inside a failed swap's retry wait the half neither counts, gives up nor lands
     c.pendingMs += dtMs < 0 ? 0.0 : dtMs;
     const HalfPending h = HalfPendingState(appliedMult, c.cap, c.pendingMs);
     if (h == HalfPending::Landed) { c.pending = false; c.pendingMs = 0.0; c.pos.rung2On = false; }

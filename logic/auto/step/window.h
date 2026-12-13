@@ -157,7 +157,7 @@ inline const char* AdmissionOverlapLeftOut(bool oldGraphAttached, bool swap, dou
 // P302: an old graph attached past the overlap cap is judged normally). This also bounds the no-screen-gate case (no backstop) and the
 // handover-to-retire span, which no timer ends. The quick start counts as a swap, capped the same way (its age from the quick handover)
 inline constexpr double kSwapHoldMaxMs = step::kParams.swapExcuseMs;
-enum class LadderWinPath { Judge, Backstop, SwapHold };
+enum class LadderWinPath { Judge, Backstop, SwapHold, RetryHold };   // S6b: RetryHold = SwapHold's hold for a failed swap's retry wait (Classify)
 // the open swap's age: the larger known age of the traced span (m_trSwapOpen from m_trSwapQpc: swap start, or the quick handover for the
 // quick start) and the core's overlap (m_swap from m_swapQpc); -1 if none is open or no age is known
 inline double LadderSwapOpenAgeMs(bool trOpen, double msSinceTrStart, bool swapOpen, double swapMs)
@@ -362,6 +362,8 @@ inline Window Classify(Evidence& e, Pace& p, const WindowFacts& f, const Params&
     w.swapOpenMs = LadderSwapOpenAgeMs(f.swap.traceOpen, f.swap.msSinceStart, f.swap.open, f.swap.coreMs);
     w.path = LadderWindowPath(f.screenOn, f.w.level, e.scr.Catastrophic(), f.swap.traceOpen || f.swap.open, w.swapOpenMs);
     if (w.path == LadderWinPath::Backstop) { w.cls = WinClass::Backstop; return w; }
+    // S6b (user card 12-13 14:5x "Hold steady"): a failed swap's retry wait holds as an open swap does, uncapped (the back-off bounds it)
+    if (w.path == LadderWinPath::Judge && f.swap.retryWait) w.path = LadderWinPath::RetryHold;
     if (AdmissionOverlapLeftOut(f.swap.oldAttached, f.swap.open, f.swap.msSinceHandover)) { e.good = 0; w.cls = WinClass::Overlap; return w; }
     if (f.w.holdExcused && f.w.late > 0) { e.good = 0; w.cls = WinClass::HoldExcuse; return w; }
     if (f.grace > 0) {
@@ -372,7 +374,7 @@ inline Window Classify(Evidence& e, Pace& p, const WindowFacts& f, const Params&
     if (f.busyJudged ? f.busyPath == BusySwapPath::Excused : SwapExcusedBeforeHandover(f.swap.open, f.swap.oldAttached, f.swap.coreMs, f.fullFits, f.w.pres, f.w.late)) {
         e.good = 0; w.cls = WinClass::SwapExcuse; return w;
     }
-    if (w.path == LadderWinPath::SwapHold) { e.good = 0; w.cls = WinClass::SwapHold; return w; }
+    if (w.path == LadderWinPath::SwapHold || w.path == LadderWinPath::RetryHold) { e.good = 0; w.cls = WinClass::SwapHold; return w; }
     const int last = P.histWins - 1;
     for (int i = last; i > 0; --i) e.hist[i] = e.hist[i - 1];
     e.hist[0] = { uint32_t(f.w.pres), uint32_t(f.w.late) };

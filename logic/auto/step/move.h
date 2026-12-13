@@ -371,7 +371,7 @@ template <class Gather, class Store> TickOut TickDecide(TickState s, TickFacts& 
     case WinClass::HoldExcuse: return out(Exit::HoldExcuse, "left out: hold excuse", 0);
     case WinClass::Grace: return out(Exit::Grace, "grace window, left out (not severe)", 2);
     case WinClass::SwapExcuse: return out(Exit::SwapExcuse, f.w.busyJudged ? "left out: swap excuse (lock busy: live swap flags, last locked costs)" : "left out: swap excuse", 2);
-    case WinClass::SwapHold: return out(Exit::SwapHold, "left out: a swap is open, the ladder takes no step [P726]", 2);
+    case WinClass::SwapHold: return out(Exit::SwapHold, o.win.path == LadderWinPath::RetryHold ? "left out: a failed swap's retry waits, the ladder takes no step [S6b]" : "left out: a swap is open, the ladder takes no step [P726]", 2);
     default: o.mv = PlanJudged(s.e, s.p, s.r, o.win, f.m, P); return put(Exit::Judged, MoveWhy(o.mv.kind), 2);
     }
 }
