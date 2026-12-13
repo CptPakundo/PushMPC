@@ -4065,10 +4065,6 @@ int main()
                           L"ladder cost rung (P713 landing): the landing resets the screen gate (no catastrophic step from pre-landing windows; arm: no landing -> still catastrophic)",
                           std::format(L"before {} landed {} kept {}", before, gl.Catastrophic(), gk.Catastrophic()));
                 }
-                // P713 (d): the R-RATE1 restore is off under a cost ask or a latched hold (P718: the store is live again and gated the same way)
-                check(LadderRateRestoreOk(0, 0) && !LadderRateRestoreOk(4, 0) && !LadderRateRestoreOk(0, 4) && LadderRateRestoreOk(0, 1),
-                      L"ladder cost rung (P713 R-RATE1 gate): no rate-graph restore while the word carries a cost ask or the hold is latched (arm: no ask, no hold -> restore ok)",
-                      std::format(L"{} {} {} {}", LadderRateRestoreOk(0, 0), LadderRateRestoreOk(4, 0), LadderRateRestoreOk(0, 4), LadderRateRestoreOk(0, 1)));
                 // P718 R1: the same-graph tick always leaves (never reaches the change path), over all 64 combinations of its six inputs;
                 // arm: the store is true in exactly one of them (so a tick whose exit were the store's condition, the P667 shape, fails)
                 {

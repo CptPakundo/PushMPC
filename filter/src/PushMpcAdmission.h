@@ -46,9 +46,6 @@ inline bool LadderFgSame(const S& a, const S& b)
 {
     return a.fgBackend == b.fgBackend && a.vfgQuality == b.vfgQuality && a.fgTier == b.fgTier && a.fgLite == b.fgLite && a.multiplier == b.multiplier;
 }
-// P713 (orchestrator 12-06 (d)): the R-RATE1 rate-graph restore and store bypass the upscaler cap and the hold: off while the word
-// carries a cost ask; also while the hold is latched (P713 addition: the new-graph gap, where the word's ask reads 0)
-inline bool LadderRateRestoreOk(int costAsk, int holdLatched) { return costAsk <= 0 && holdLatched < 2; }
 // P718 (orchestrator 12-06, revive): Auto's same-graph tick. store: the R-RATE1 store of the graph this rate holds (steady, full groups,
 // no live rung, no ladder cap, and not planned under a cost ask or a latched hold: the P713 gate). leave: the tick always ends there
 // (pre-P667 shape; P667 had put the store inside a comment, which made the tick's exit the store's condition and let the other ticks

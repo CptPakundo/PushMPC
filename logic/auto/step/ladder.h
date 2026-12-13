@@ -137,6 +137,11 @@ inline bool LadderLiveRungOn(const LadderPos& p) { return LadderRank(p) > 0; }
 inline bool UpgradeWatchArms(bool up, bool inputs, bool heldEnd) { return up && !inputs && !heldEnd; }
 inline int64_t UpgradeWatchStart(int64_t upgradeQpc, int64_t lateAdoptQpc, bool sameGraph) { return upgradeQpc && lateAdoptQpc > upgradeQpc && sameGraph ? lateAdoptQpc : upgradeQpc; }
 inline bool UpgradeDidNotHold(bool armed, double sinceMs, const LadderPos& p) { return armed && sinceMs > step::kParams.upgradeWatchFromMs && sinceMs < step::kParams.upgradeWatchMs && LadderLiveRungOn(p); }
+// P713 (orchestrator 12-06 (d)): the R-RATE1 rate-graph restore and store bypass the upscaler cap and the hold: off while the word
+// carries a cost ask; also while the hold is latched (P713 addition: the new-graph gap, where the word's ask reads 0)
+inline bool LadderRateRestoreOk(int costAsk, int holdLatched) { return costAsk <= 0 && holdLatched < 2; }
+// R-RATE1 (lifted from the tick): back at a rate this playback ran before (an input change that moved the rate, same settings and display)
+inline bool RateRecallAsks(bool inputsBase, bool rateMoved, bool same, int costAsk, int holdLatched) { return inputsBase && rateMoved && same && LadderRateRestoreOk(costAsk, holdLatched); }
 // P613: no half rung when it would change nothing: the ladder cap off and the applied multiplier already at or below the half
 // (a delivery cap at 4 under k 8 would make the half a no-op rung with no relief)
 inline int LadderHalfAvail(int halfMult, int appliedMult, int ladderCap)

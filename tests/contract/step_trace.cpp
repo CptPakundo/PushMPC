@@ -1004,6 +1004,12 @@ LOGIC_MODULE(step_gates)
         { "upgrade watch: not with an input change", pm::UpgradeWatchArms(true, true, false), false },
         { "upgrade watch: not at the held ask's end", pm::UpgradeWatchArms(true, false, true), false },
         { "upgrade watch: no upgrade, no watch", pm::UpgradeWatchArms(false, false, false), false },
+        { "rate recall: a rate this playback ran before, hold latched once", pm::RateRecallAsks(true, true, true, 0, 1), true },
+        { "rate recall: no input change", pm::RateRecallAsks(false, true, true, 0, 1), false },
+        { "rate recall: the rate did not move", pm::RateRecallAsks(true, false, true, 0, 1), false },
+        { "rate recall: other settings or display", pm::RateRecallAsks(true, true, false, 0, 1), false },
+        { "rate recall: under a cost ask", pm::RateRecallAsks(true, true, true, 4, 1), false },
+        { "rate recall: the hold latched", pm::RateRecallAsks(true, true, true, 0, 2), false },
     };
     for (const YesNoRow& w : yn) { if (!YesNoOk(w)) std::printf("  step gates: %s\n", w.id); CHECK(YesNoOk(w)); }
     CHECK(!YesNoOk({ "planted", in(3, true, 60.0, false, CapChange::Apart), true }) && !YesNoOk({ "planted", pm::step::RouteReadValid(true, true, { true, false, false, true }), true }));
