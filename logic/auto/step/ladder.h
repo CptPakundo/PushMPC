@@ -7,7 +7,7 @@
 #include <string>
 #include "window.h"
 #include "../plan_types.h"        // kCostCodes, CostTier, CostCodeOf, AutoPreset
-#include "../preset_order.h"      // the one reader of the built-in policies (LadderOrderOf) and the walk (nextDown / nextUp)
+#include "../ladder.h"            // the one reader of the built-in policies (LadderOrderOf) and the walk (nextDown / nextUp)
 
 namespace pm {
 

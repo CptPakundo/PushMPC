@@ -44,7 +44,7 @@
 #include "nr_cost.h"      // Neural Rendering's work sizes and cost
 #include "plan_costs.h"   // Costs: this run's copy of the priors, what a measurement teaches it
 #include "plan_types.h"   // Display, Source, Running, Choice, the budget and bitrate constants (and the settings)
-#include "preset_order.h" // a16: the preset's start order (StartsBefore), the one reader of the built-in policies
+#include "ladder.h"       // a16: the preset's start order (StartsBefore), the one reader of the built-in policies
 #include "sizes.h"        // Pix, Even, the upscale targets
 
 namespace pm {
