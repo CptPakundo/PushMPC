@@ -36,6 +36,16 @@ foreach ($r in $xessRows) {
     $got = [bool](Test-XessWanted); $ok = $got -eq $r[2]; if (-not $ok) { $bad++ }
     '{0} {1,-34} XeSS fetched {2,-5} (core: {3})' -f $(if ($ok) { '[PASS]' } else { '[FAIL]' }), $r[0], $got, $r[2]
 }
+$addRows = @(   # adapter (name, vendor, device) -> the DLSS-G port's unlock and ZLUDA VSR Setup fetches for (the core: PushCoreGpu.cpp portUnlockFor, unlocks.h ZludaEligibleFamily)
+    @('NVIDIA GeForce RTX 2070 SUPER', 0x10DE, 0x1E84, 'TuringDlssg', $false), @('NVIDIA GeForce GTX 1660 Ti', 0x10DE, 0x2182, 'TuringDlssg', $false),
+    @('NVIDIA GeForce GTX 1650', 0x10DE, 0x1F82, 'TuringDlssg', $false), @('NVIDIA GeForce RTX 3090', 0x10DE, 0x2204, 'AmpereDlssg', $false),
+    @('NVIDIA GeForce GTX 1080', 0x10DE, 0x1B80, '', $false), @('NVIDIA GeForce RTX 4090', 0x10DE, 0x2684, '', $false),
+    @('AMD Radeon RX 7900 XTX', 0x1002, 0x744C, '', $true), @('AMD Radeon RX 9070 XT', 0x1002, 0x7550, '', $true), @('AMD Radeon RX 6800 XT', 0x1002, 0x73BF, '', $false))
+foreach ($r in $addRows) {
+    $env:PUSHMPC_TEST_GPU = '{0:X4}:{1:X4}:{2}' -f $r[1], $r[2], $r[0]; $GpuVendor = $(if ($r[1] -eq 0x10DE) { 'NVIDIA' } else { 'AMD' })
+    $got = @("$(Get-DlssgPortUnlock)", [bool](Test-ZludaVsrWanted)); $ok = $got[0] -eq $r[3] -and $got[1] -eq $r[4]; if (-not $ok) { $bad++ }
+    '{0} {1,-34} DLSS-G port {2,-13} ZLUDA VSR {3,-5} (core: {4} {5})' -f $(if ($ok) { '[PASS]' } else { '[FAIL]' }), $r[0], "'$($got[0])'", $got[1], "'$($r[3])'", $r[4]
+}
 $rtRows = @(   # an installed runtime of this package (no file lines, no overlays) without XeSS -> Test-RuntimeCurrent: package part, whole
     @('NVIDIA GeForce GTX 1080', 0x10DE, $false, $true, $false), @('NVIDIA GeForce GTX 1080', 0x10DE, $true, $true, $true),   # XeSS: a small fetch, not a rebuild
     @('NVIDIA GeForce RTX 5090', 0x10DE, $false, $true, $true), @('AMD Radeon RX 6800 XT', 0x1002, $false, $true, $true))   # (name, vendor, has XeSS, package, whole)
@@ -50,6 +60,6 @@ foreach ($r in $rtRows) {
 Remove-Item $rt -Recurse -Force; Remove-Item Env:PUSHMPC_TEST_GPU
 $g = Get-GpuInfo; $f = Get-GpuFamily $g
 "this PC: $($g.Name) (vendor $('{0:X4}' -f [int]$g.Vendor)): family $f, HelixSR parts '$(@(Get-HelixSrParts $f) -join ' ')', XeSS fetched $([bool](Test-XessWanted))"
-$n = $names.Count + $parts.Count + $xessRows.Count + $rtRows.Count
+$n = $names.Count + $parts.Count + $xessRows.Count + $addRows.Count + $rtRows.Count
 "setup_family_test: $($n - $bad) of $n rows pass"
 exit [int]($bad -ne 0)
