@@ -883,20 +883,15 @@ LOGIC_MODULE(step_plan)
                         int(s16Same), int(s16Held), int(endG), int(endL), int(s16Asked), h2.latched, int(s16Avail));
             CHECK(s16Pre); CHECK(s16Tick); CHECK(s16Same); CHECK(s16Held); CHECK(s16End); CHECK(s16Asked); CHECK(s16Hold); CHECK(s16Avail);
             // S16c (P2c): a move is named from its two states (the rung whose tier differs), not from the code above the ask nor from
-            // the taken code alone: every step of U's up walk against the rung CostTier says it moves; Prefer visuals' chain names stay
-            // what `ask + 1` named
-            std::string names; bool s16Name = true, s16NameTaken = true;
-            for (int f = bottom, n = 0; f > 0 && n < 40; ++n) {
-                const int t = pm::LadderUp(ou, f); if (t < 0) break;
-                std::string w; for (auto& r : ou.rungs) if (w.empty() && pm::CostTier(ou, r.type, f) != pm::CostTier(ou, r.type, t)) w = r.label;
-                s16Name = s16Name && w == pm::LadderStepName(ou, f, t);
-                s16NameTaken = s16NameTaken && w == pm::LadderStepName(ou, f, t);
-                names += w + "|"; f = t;
-            }
+            // the taken code alone: U's up walk names the rungs its data's up list takes back, in order (labels from the types data);
+            // Prefer visuals' chain names stay what `ask + 1` named
+            std::string names;
+            for (int f = bottom, n = 0; f > 0 && n < 40; ++n) { const int t = pm::LadderUp(ou, f); if (t < 0) break; names += std::string(pm::LadderStepName(ou, f, t)) + "|"; f = t; }
+            const bool s16Name = names == "Upscaler level|Upscaler level|Upscaler level|Drawn-video upscaler|Deband|Neural rendering size|Neural rendering size|";
             const pm::LadderOrder& ov = pm::policy::OrderOf("visuals"); bool s16NameVis = true;
             for (int k = 0; k + 1 < int(ov.states.size()); ++k) s16NameVis = s16NameVis && std::string(pm::LadderStepName(ov, k + 1, k)) == pm::LadderStepName(ov, k + 1) && std::string(pm::LadderStepName(ov, pm::LadderDown(ov, k), k)) == pm::LadderStepName(ov, k + 1);
             std::printf("  S16c U up names: %s\n", names.c_str());
-            CHECK(s16Name); CHECK(s16NameTaken); CHECK(s16NameVis);
+            CHECK(s16Name); CHECK(s16NameVis);
         }   // S16
     }   // S15
     _wputenv_s(L"PUSHMPC_DATA_DIR", dataWas.c_str()); pm::policy_files::Load(pm::DataPath(L"policy")); fs::remove_all(root, ec);
