@@ -6,9 +6,9 @@ rem headers from PUSHMPC_DEPS\vcpkg. Usage: scripts\check-kodi.cmd (the tree is 
 setlocal
 call "%~dp0build-env.cmd" || exit /b 1
 for %%i in ("%~dp0..") do set "T=%%~fi"
-set "K=%T%\kodiaddon\src"
+set "K=%T%\routes\kodi\src"
 set "F=/nologo /Zs /std:c++20 /EHsc /W3 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_NO_WARNINGS /DPM_KODI22=1"
-set "I=/I%T%\tests\kodistub /I%T%\routes\kodi\src /I%K% /I%K%\engine /I%T%\vsplugin\src /I%T%\vsplugin\engines\portable /I%T%\vsplugin\engines\nvidia-linux /I%T%\vsplugin\third_party\pushfps-portable\include /I%T%\vlcplugin\pushcore_bridge /I%T%\mpvnative\include /I%T%\pushmpc\include /I%T%\pmml\include /I%T% /I%PUSHMPC_DEPS%\vcpkg\installed\x64-windows\include"
+set "I=/I%T%\tests\kodistub /I%T%\routes\kodi\src /I%K% /I%K%\engine /I%T%\routes\vapoursynth\src /I%T%\engines\portable /I%T%\engines\nvidia-linux /I%T%\routes\vapoursynth\third_party\pushfps-portable\include /I%T%\routes\vlc\pushcore_bridge /I%T%\routes\mpv\include /I%T%\engine\include /I%T%\pmml\include /I%T% /I%PUSHMPC_DEPS%\vcpkg\installed\x64-windows\include"
 set R=0
 for %%f in ("%T%\routes\kodi\src\*.cpp" "%K%\engine\kodi_engine.cpp" "%K%\engine\engine_portable.cpp" "%K%\engine\pushcore_route.cpp") do cl %F% %I% "%%~f" || set R=1
 cl %F% /DPM_NVL %I% "%K%\engine\kodi_nvl.cpp" || set R=1

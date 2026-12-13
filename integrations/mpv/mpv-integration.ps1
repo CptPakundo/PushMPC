@@ -247,7 +247,7 @@ function Find-PmPlayers($E, [string[]]$MpvExe) {
     $kodiUser = @()
     foreach ($d in $kodiDirs) { if (Test-Path -LiteralPath "$d\portable_data" -PathType Container) { $kodiUser += "$d\portable_data\userdata" } }
     if ((Test-Path -LiteralPath "$($E.AppData)\Kodi" -PathType Container) -or $kodiDirs) { $kodiUser += "$($E.AppData)\Kodi\userdata" }
-    # the PushMPC Kodi add-on (kodiaddon/install/install.ps1) lists each Kodi it is in: that Kodi keeps its own player
+    # the PushMPC Kodi add-on (routes/kodi/install/install.ps1) lists each Kodi it is in: that Kodi keeps its own player
     $kodiMarker = "$($E.MarkerRoot)\kodi-addon.installed"
     $kodiAddon = @(if (Test-Path -LiteralPath $kodiMarker) { Get-Content -LiteralPath $kodiMarker | ForEach-Object { ($_ -split "`t")[0].TrimEnd('\') } })
     foreach ($u in ($kodiUser | Select-Object -Unique)) {

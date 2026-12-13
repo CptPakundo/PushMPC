@@ -3,7 +3,7 @@
 #include "routes/dshow/src/filter.h"
 #include "routes/dshow/src/page_status.h"
 #include "platform/store/measured_gpu.h"   // the measured GPU, for the companion app
-#include "d3d11_built.h"   // the filter's shaders, compiled with it (pushmpc/shaders/d3d11.cmake, filter_output.hlsl)
+#include "d3d11_built.h"   // the filter's shaders, compiled with it (engine/shaders/d3d11.cmake, filter_output.hlsl)
 #include <algorithm>
 #include <chrono>
 #include <cmath>

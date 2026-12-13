@@ -3,7 +3,7 @@
 #include "routes/dshow/src/filter.h"
 #include "routes/dshow/src/learned.h"       // g_benchRunning
 #include "routes/dshow/src/page_status.h"   // g_page: why the filter is off
-#include "filter/src/version.h"
+#include "routes/dshow/src/version.h"
 #include "platform/gpu/adapter.h"   // the one adapter read
 #include <algorithm>
 #include <cmath>

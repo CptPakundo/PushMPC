@@ -12,7 +12,7 @@
 #include "logic_test.h"
 #include "../../logic/settings/settings.h"
 #include "logic/settings/core_wire.h"
-#include "pushmpc/include/pushmpc/eabi_settings.h"
+#include "engine/include/pushmpc/eabi_settings.h"
 #include <algorithm>
 #include <cstring>
 #include <iterator>

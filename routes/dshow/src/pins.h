@@ -8,7 +8,7 @@
 #include <string>
 #include "ID3DVideoMemoryConfiguration.h"
 #include "IMediaSideData.h"
-#include "filter/src/PushMpcHdrOut.h"   // SideData
+#include "routes/dshow/src/PushMpcHdrOut.h"   // SideData
 
 using Microsoft::WRL::ComPtr;
 

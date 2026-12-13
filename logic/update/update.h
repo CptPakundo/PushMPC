@@ -26,7 +26,7 @@
 //   CompareVersions  the one version order, below
 // "requires" is transitive: a unit's check runs when it or anything it requires changed.
 #pragma once
-#include "../../pushmpc/include/pushmpc/pm_components.h"
+#include "../../engine/include/pushmpc/pm_components.h"
 #include <algorithm>
 #include <filesystem>
 #include <functional>

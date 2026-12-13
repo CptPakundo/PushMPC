@@ -139,11 +139,11 @@ param(
     [string]$VlcBridge = '',
     [string]$VlcD3d11 = '',
     # stage: the Kodi add-on package (kodi-addon.yml's artifact: kodi21\inputstream.pushmpc, kodi22\inputstream.pushmpc),
-    # staged as kodi\ with kodiaddon\install\install.ps1; install: -NoKodi skips it
+    # staged as kodi\ with routes\kodi\install\install.ps1; install: -NoKodi skips it
     [string]$KodiPackage = '',
     [switch]$NoKodi,
     # stage: the Plex proxy build (mpv.yml's plexnative artifact: avfilter-8.dll, pushmpc-avfilter-8.*.dll,
-    # pushmpc_engine.dll), staged as plexnative\ with mpvnative\install\pushmpc-plex-native.ps1
+    # pushmpc_engine.dll), staged as plexnative\ with routes\mpv\install\pushmpc-plex-native.ps1
     [string]$PlexNative = '',
     # PushMPC's own mpv build for Windows (mpv.yml): stage: the release asset's zip and its download URL (the
     # filter component gets mpvbuild.json with both and the SHA-256); install: -MpvBuild Auto (default) installs it when
@@ -195,7 +195,7 @@ param(
     [switch]$Machine,
     [switch]$NoRegister,
     [switch]$NoTask,
-    # stage: the updater build (default <repo>\updater\build\bin\PushMpcUpdater.exe)
+    # stage: the updater build (default <repo>\app\updater\build\bin\PushMpcUpdater.exe)
     [string]$UpdaterExe = '',
     # package: release version (tag v<version>; default the filter version), pre-release, signing key, no Setup build
     [string]$ReleaseVersion = '',
@@ -580,7 +580,7 @@ function Uninstall-VlcRoute($state) {
 
 # ------------------------------------------------------------------------------------------------ Plex (proxy, or the libmpv swap)
 # Plex HTPC / Plex for Windows, two routes, never both:
-#  1. the proxy (plexnative component, mpvnative\install\pushmpc-plex-native.ps1): a proxy avfilter-8.dll adds PushMPC's
+#  1. the proxy (plexnative component, routes\mpv\install\pushmpc-plex-native.ps1): a proxy avfilter-8.dll adds PushMPC's
 #     filter to Plex's OWN libmpv; lighter, Plex keeps its player. Its install ends with a self-test through Plex's libmpv.
 #  2. the libmpv swap (pushmpc-plex.ps1): only when the proxy is not in this build or its self-test fails; the proxy is
 #     uninstalled first.
@@ -774,7 +774,7 @@ function Uninstall-PlexRoute($state) {
 }
 
 # ------------------------------------------------------------------------------------------------ Kodi (add-on)
-# The PushMPC Kodi add-on plays inside Kodi 21 / 22 itself; its installer (kodiaddon\install\install.ps1) writes the
+# The PushMPC Kodi add-on plays inside Kodi 21 / 22 itself; its installer (routes\kodi\install\install.ps1) writes the
 # marker %APPDATA%\PushMPC\kodi-addon.installed that mpv-integration reads (that Kodi then gets no mpv external player).
 function Invoke-KodiInstaller([string]$dir, [string]$verb) {
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -812,7 +812,7 @@ function Uninstall-KodiRoute($state) {
 
 # ------------------------------------------------------------------------------------------------ PushMPC's own mpv (optional)
 # The mpv build from the release (mpvbuild.json in the filter component: URL and SHA-256), installed by
-# mpvnative\install\pushmpc-native.ps1 into <InstallDir>\mpv-native, with a Start menu entry "PushMPC mpv". The user's own
+# routes\mpv\install\pushmpc-native.ps1 into <InstallDir>\mpv-native, with a Start menu entry "PushMPC mpv". The user's own
 # mpv keeps the VapourSynth route.
 $MpvLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'PushMPC\PushMPC mpv.lnk'
 # an mpv-family player on this PC (MpvBuild Auto): mpv, or a player with its own libmpv
@@ -1143,7 +1143,7 @@ switch ($Action) {
         $rmPath = (Resolve-Path $ReleaseManifest).Path
         # Signature hook: release.json.sig next to it (like PushFPS's SHA256SUMS.txt.sig), RSA-SHA256 over the file
         # bytes, checked with the public key in release-key.xml beside this script once PushMPC publishes one.
-        $sig = "$rmPath.sig"; $key = Join-Path $here 'release-key.xml'; if (-not (Test-Path $key)) { $key = Join-Path $repo 'updater\release-key.xml' }
+        $sig = "$rmPath.sig"; $key = Join-Path $here 'release-key.xml'; if (-not (Test-Path $key)) { $key = Join-Path $repo 'app\updater\release-key.xml' }
         if ((Test-Path $sig) -and (Test-Path $key)) {
             $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider; $rsa.FromXmlString([IO.File]::ReadAllText($key))
             $ok = $rsa.VerifyData([IO.File]::ReadAllBytes($rmPath), 'SHA256', [Convert]::FromBase64String([IO.File]::ReadAllText($sig).Trim()))

@@ -4,7 +4,7 @@
 #pragma once
 #include "engine/src/stages/frame_keys.h"
 #include "pushmpc/pushcore_abi.h"
-#include "pushmpc/src/HeldFrames.h"
+#include "engine/src/HeldFrames.h"
 #include <deque>
 #include <map>
 #include <optional>

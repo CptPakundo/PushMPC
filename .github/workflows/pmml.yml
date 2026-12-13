@@ -27,8 +27,8 @@ name: pmml
 
 on:
   push:
-    paths: ['.github/actions/test-clips/**', 'pmml/**', 'logic/**', 'scripts/ml-runtime-pin.json', '.github/workflows/pmml.yml', 'vsplugin/engines/ml/**', 'engines/ml/**', 'vsplugin/src/ml_vs.cpp', 'vsplugin/src/backend.h',
-            'vsplugin/src/vrr_probe.h', 'filter/src/PushMpc*.h', 'routes/dshow/src/PushMpc*.h', 'platform/**', 'pushmpc/include/pushmpc/content_detect.h', 'vsplugin/engines/portable/hud_planes.h', 'vsplugin/tools/hud_harness.cpp', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h', 'tests/hud-lock-*', '.github/actions/apt/**']
+    paths: ['.github/actions/test-clips/**', 'pmml/**', 'logic/**', 'scripts/ml-runtime-pin.json', '.github/workflows/pmml.yml', 'engines/ml/**', 'engines/ml/**', 'routes/vapoursynth/src/ml_vs.cpp', 'routes/vapoursynth/src/backend.h',
+            'routes/vapoursynth/src/vrr_probe.h', 'routes/dshow/src/PushMpc*.h', 'routes/dshow/src/PushMpc*.h', 'platform/**', 'engine/include/pushmpc/content_detect.h', 'engines/portable/hud_planes.h', 'routes/vapoursynth/tools/hud_harness.cpp', 'engine/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h', 'tests/hud-lock-*', '.github/actions/apt/**']
   # called by mpv.yml (arm64-* jobs) with part = qdq (the int8 networks travel in the ARM64 mpv build)
   workflow_call:
     inputs:
@@ -254,7 +254,7 @@ jobs:
         timeout-minutes: 40
         run: |
           set -uo pipefail
-          cmake -S vsplugin -B build-hud -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMML_ORT_INCLUDE="$PWD/rt/ort/core/include" -DPUSHMPC_APPLE=OFF > build-hud.log 2>&1 || { tail -40 build-hud.log; exit 1; }
+          cmake -S routes/vapoursynth -B build-hud -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMML_ORT_INCLUDE="$PWD/rt/ort/core/include" -DPUSHMPC_APPLE=OFF > build-hud.log 2>&1 || { tail -40 build-hud.log; exit 1; }
           cmake --build build-hud --target hud_harness hud_lock_test --parallel > build-hud.log 2>&1 || { tail -60 build-hud.log; exit 1; }
           build-hud/hud_lock_test | grep -E '^(HUD|FAIL|hud_lock_test)'
           python3 -m venv "$RUNNER_TEMP/hud-venv"
