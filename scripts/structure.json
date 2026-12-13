@@ -51,7 +51,7 @@
     "map: engine > routes/dshow": "e06",
     "map: engine > routes/vlc": "reason: the content library's test reads its loader pm_content.h, which sits in the VLC adapter; ends when the loader moves beside content_detect.h (e15c's logic/content; row proposed)",
     "map: engines > routes/vapoursynth": "d03, e15b, f03",
-    "map: logic > engine": "e15c for content_detect.h; reason for eabi_settings.h and eabi_gates.h: gen.js writes them into the engine's include folder although only logic/settings reads them; ends when gen.js writes them under logic/settings/ (row proposed)",
+    "map: logic > engine": "e15c for content_detect.h; reason for eabi_settings.h and eabi_gates.h: gen.js writes these wire headers into the engine's include folder, and logic/settings, the engine and the filter all read them; ends when gen.js writes them into the schema part, which every reader may include (as pm_names; row proposed)",
     "map: platform > engine": "reason: pm_root.h, pm_data_root.h (the root seam) sit in the engine part; ends with the seam's move to platform/store/ (row proposed, G16p next-brief)",
     "map: pmml > engine": "reason: pm_root.h, pm_data_root.h (the root seam) sit in the engine part; ends with the seam's move to platform/store/ (row proposed, G16p next-brief)",
     "map: pmml > routes/vapoursynth": "f07",
