@@ -115,8 +115,17 @@ static void SetErr(char *err, size_t n, const std::string &s)
     if (err && n) { std::snprintf(err, n, "%s", s.c_str()); }
 }
 // HUD Lock: pm_engine_cfg::hud_lock -> pushmpc::hud::Mode (0 off, 1 on, 2 Auto), and its name
-static int HudMode(int pm) { return pmvs::hudlock::FromTri(pm::wire::FromAbi(pm::settings::kAbi_hudLock, pm)); }   // as Kodi's engine
+static int HudMode(int pm) { int v = pm::wire::kUnset; pm::wire::FromAbi(pm::settings::kAbi_hudLock, pm, v); return pmvs::hudlock::FromTri(v); }   // pm_engine_open refused a code it does not hold
 static const char *HudName(int pm) { return pmvs::hudlock::ModeName(HudMode(pm)); }
+extern "C" int pm_hud_lock_word(const char *word, char *note, size_t notesize)
+{
+    int v = pm::wire::kUnset;
+    const std::string_view w = word ? word : "";
+    SetErr(note, notesize, "");
+    pm::wire::TellOnce(w.empty() || pm::wire::Parse(pm::settings::kTable[pm::settings::kRow_hudLock], w, v),
+                       [&] { SetErr(note, notesize, "hud-lock \"" + std::string(w) + "\" not known: Auto"); });
+    return pm::wire::ToAbi(pm::settings::kAbi_hudLock, v);
+}
 
 #ifdef PMVS_GPU
 static bool OpenGpu(pm_engine *e, const pm_engine_cfg *cfg, std::string &why, bool repair = false)
@@ -124,7 +133,7 @@ static bool OpenGpu(pm_engine *e, const pm_engine_cfg *cfg, std::string &why, bo
     auto g = std::make_unique<pmvs::gpu::Engine>();
     pmvs::gpu::Config c;
     c.width = cfg->width; c.height = cfg->height; c.bits = cfg->bits;
-    c.quality = 2;                         // full-size motion vectors (the GPU engine's default in the mpv route)
+    c.quality = pm::wire::MotionLevel(cfg->quality);   // the quality option's motion level, as every host
     c.outWidth = 0; c.outHeight = 0;       // VLC keeps the source size
     c.upscaler = pmvs::gpu::Upscaler::None;
     c.sourceSlots = 6; c.outSlots = 4;
@@ -205,10 +214,13 @@ static void AppleClose(pm_engine *e) { delete e->ap; e->ap = nullptr; }
 
 extern "C" pm_engine *pm_engine_open(const pm_engine_cfg *cfg, char *err, size_t errsize)
 {
-    if (!cfg || cfg->width < 16 || cfg->height < 16 || cfg->bits < 8 || cfg->bits > 16) {
-        SetErr(err, errsize, "pm_engine: bad configuration");
-        return nullptr;
-    }
+    if (!cfg || cfg->width < 16 || cfg->height < 16 || cfg->bits < 8 || cfg->bits > 16) { SetErr(err, errsize, cfg ? "pm_engine: bad picture size" : "pm_engine: no configuration"); return nullptr; }
+    pm_engine_cfg held = *cfg;   // the values the engine runs: a refused HUD Lock code or quality as its row's Auto (reopen, calibration reuse them)
+    int hud = pm::wire::kUnset;
+    std::string told;
+    const std::string note = pm::wire::EngineCfgHeld(held.hud_lock, held.quality, hud);
+    pm::wire::TellOnce(note.empty(), [&] { told = note + "; "; SetErr(err, errsize, note); });
+    cfg = &held;
     pm_engine *e = new (std::nothrow) pm_engine();
     if (!e) { SetErr(err, errsize, "pm_engine: out of memory"); return nullptr; }
     e->width = cfg->width; e->height = cfg->height; e->bits = cfg->bits; e->threads = cfg->threads; e->quality = cfg->quality;
@@ -219,13 +231,13 @@ extern "C" pm_engine *pm_engine_open(const pm_engine_cfg *cfg, char *err, size_t
     if (cfg->engine != PM_ENGINE_CPU) {
         if (OpenGpu(e, cfg, why)) return e;
         if (cfg->engine == PM_ENGINE_GPU) { SetErr(err, errsize, "GPU engine: " + why); delete e; return nullptr; }
-        SetErr(err, errsize, "GPU engine unavailable (" + why + "): CPU engine");
+        SetErr(err, errsize, told + "GPU engine unavailable (" + why + "): CPU engine");
     }
 #else
     if (cfg->engine == PM_ENGINE_GPU) { SetErr(err, errsize, "this build has no GPU engine"); delete e; return nullptr; }
 #endif
     pmvs::portable::Config c;
-    c.width = cfg->width; c.height = cfg->height; c.bits = cfg->bits; c.threads = cfg->threads; c.quality = cfg->quality;
+    c.width = cfg->width; c.height = cfg->height; c.bits = cfg->bits; c.threads = cfg->threads; c.quality = pm::wire::CpuLevel(cfg->quality);
     c.hudLock = HudMode(cfg->hud_lock);   // HUD Lock in the CPU engine (portable::Config::hudLock)
     std::string cpuWhy;
     if (!e->cpu.Configure(c, cpuWhy)) { SetErr(err, errsize, cpuWhy); delete e; return nullptr; }
@@ -491,7 +503,7 @@ extern "C" int pm_engine_decide(pm_engine *e, int smoother, double src_fps, doub
             } else
 #endif
             {
-                const pmvs::portable::Calibration cal = pmvs::portable::Calibrate(e->width, e->height, e->bits, e->threads, e->quality);
+                const pmvs::portable::Calibration cal = pmvs::portable::Calibrate(e->width, e->height, e->bits, e->threads, pm::wire::CpuLevel(e->quality));
                 it = cache.emplace(key, std::make_pair(cal.meMs, cal.genMs)).first;
             }
         }
@@ -966,7 +978,7 @@ static void CpuRepair(pm_engine *e, int64_t q)
     if (groups.empty() || !g) return;
     if (!e->partReady) {
         pmvs::portable::Config c;
-        c.width = e->width; c.height = e->height; c.bits = e->bits; c.threads = e->threads; c.quality = e->quality;
+        c.width = e->width; c.height = e->height; c.bits = e->bits; c.threads = e->threads; c.quality = pm::wire::CpuLevel(e->quality);
         c.hudLock = 0;   // a repair part is not a pair of the stream: no HUD Lock
         std::string why;
         if (!e->part.Configure(c, why)) { e->repFailed++; e->repOn = false; return; }

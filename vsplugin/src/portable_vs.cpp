@@ -375,7 +375,7 @@ bool GpuCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode
     auto* d = new GInst();
     gpu::Config c;
     c.width = w; c.height = h; c.bits = bits;
-    c.quality = s.quality < 0 ? 1 : s.quality;   // Auto: 16 px vectors (the CI benchmark's best on average with the refined rule)
+    c.quality = pm::wire::MotionLevel(s.quality);   // the quality word's motion level, as every host
     c.upscaler = up.kind == GpuUpscaler::Nis ? gpu::Upscaler::Nis : up.kind == GpuUpscaler::Fsr ? gpu::Upscaler::Fsr : gpu::Upscaler::None;
     c.outWidth = up.w; c.outHeight = up.h;
     c.sharpness = float(std::clamp(PArgF(in, a, "sharpness", up.kind == GpuUpscaler::Nis ? kDefaultSharpnessNis : kDefaultSharpnessFsr), 0.0, 1.0));
@@ -415,7 +415,7 @@ bool GpuCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode
     Log(std::format("portable: GPU engine on {}; motion from {}; {}x{} {}-bit, {}/{} fps, {} frames; display {:.3f} Hz{}; quality {}; settings from {}{}",
         d->be.engine.Device().Describe(), !d->be.engine.OpticalFlowActive() ? "PushFPS's block matcher on the GPU" : c.nvofHybrid ? "PushFPS's block matcher with NVIDIA optical flow as a candidate (hybrid)" : "NVIDIA optical flow (VK_NV_optical_flow)",
         w, h, bits, vi->fpsNum, vi->fpsDen, vi->numFrames, displayHz, displayHz > 1 ? " (mpv's display_fps)" : " (unknown)",
-        c.quality == 0 ? "fast" : c.quality == 1 ? "balanced" : "high",
+        c.quality == 0 ? "quarter-size vectors" : c.quality == 1 ? "half-size vectors" : "full-size vectors",
 #ifdef _WIN32
         "HKCU\\" + std::string(pm::Root().begin(), pm::Root().end()),
 #else
@@ -490,7 +490,7 @@ void PortableCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, V
 #else
     Log("portable: this build has no GPU engine: the CPU engine runs");
 #endif
-    const int cpuQuality = s.quality < 0 ? 1 : std::min(s.quality, 1);
+    const int cpuQuality = pm::wire::CpuLevel(s.quality);
     const double srcFps = vi->fpsNum > 0 && vi->fpsDen > 0 ? double(vi->fpsNum) / double(vi->fpsDen) : 23.976;
     const double displayHz = PArgF(in, a, "display_fps", 0);
     const portable::Calibration cal = CalibrateCached(w, h, bits, s.threads, cpuQuality);

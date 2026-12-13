@@ -33,15 +33,14 @@ struct HeldRoute {
     int pumpError = PUSHCORE_OK;           // a graph failure while canSubmit fed the graph: the next submit returns it
     uint64_t ingestSeq = 0;
     Clock::time_point lastIngest{};
+    static constexpr double kIngestIdleMs = 250.0;   // no source frame for 250 ms: the stream paused or ended (poll)
     bool heldLogged = false;
     // Animation Auto: until the route arms (held_queue.h routeGate) frames go to the graph as with Animation Off and only the held-frame
     // test runs (heldDetecting), its results read later without a wait. Animation On (heldFrames 2): armed from the first frame (not on
     // the quick-start graph: once the full setup takes over).
     // Round 8: the quick-start graph (PUSHCORE_FLAG_QUICK_GRAPH): the gate measures, the route never arms (HeldFrames.h
-    // RouteArmed); pushcore_routeHandover hands the gate to the full graph (carryPending: the full graph's first frame logs
-    // where it starts) or ends the quick role when no full graph comes (armLogPending: an arm then is logged at the next frame)
+    // RouteArmed); pushcore_routeHandover hands the gate to the full graph or ends the quick role (route_feed.h)
     bool quickGraph = false;
-    bool carryPending = false, armLogPending = false;
     // round 12b: what a full graph's open sees of this instance's gate before the handover (the live quick graphs,
     // gQuickLive below; HeldFrames.h QuickGateArmedFor): the host's device and whether the gate is armed now
     const void* hostDevice = nullptr;
@@ -88,6 +87,10 @@ struct HeldRoute {
     bool queueOn(const Reads& r) const { return heldDetecting(r) && (routeArmed(r) || r.transientsWanted); }   // the armed route or the live flash / impact hold
     bool transientOnly(const Reads& r) const { return queueOn(r) && !routeArmed(r); }
     bool composeOn(const Reads& r) const { return r.holdOn && queueOn(r); }
+    // Round 17: the held test is strict everywhere. Its tolerant form (small parts may change: a mouth, a blink) let the
+    // re-timer drop such a frame where no span stream runs, so its new drawing was never shown at its own slot (MEASURED:
+    // every real-slot change of that path was such a drop). A frame with a real change now goes to the graph as it is.
+    bool heldTolerant() const { return false; }
     void routeProof(uint64_t seq, int64_t pts, const char* how) {
         if (routeProofLogged) return;
         routeProofLogged = true;
@@ -106,6 +109,7 @@ struct TransientState {
     static constexpr size_t kTransientKeep = size_t(pushmpc::held::kStillLookback) + 8;
     uint64_t tLastStat = 0; bool tAnyStat = false;
     uint64_t tHeldPairs = 0, tFlashPairs = 0, tInsertPairs = 0, tPairs = 0;
+    static constexpr uint64_t kTransientHoldLogFirst = 20;   // the whole holds (route not armed) logged one by one
     uint64_t tMarked = 0, tReleased = 0, tArmedReleased = 0;   // P40: marked frames, of them released by the still gate; armed route pairs released
     bool markedAt(uint64_t q) const {
         if (auto a = tMarks.find(q); a != tMarks.end() && (a->second.flash || a->second.insert)) return true;
@@ -166,50 +170,7 @@ struct TransientState {
     }
 };
 
-// the test reads: rules, waits and what they cost
-struct HeldReads {
-    // Round 7: a test result read that has to wait (HeldFrames.h TransientReadMustWait, the armed queue's second frame, the
-    // detector's half-full ring). The device is the host's, multithread-protected (the filter sets SetMultithreadProtected):
-    // a Map that waits for the GPU holds the device's lock for the whole wait, so every D3D11 call of the host's other
-    // threads (the renderer's Deliver on the host's samples among them) waits too. Measured on the a38e0ce window (run
-    // 20261130-002837, -Step mpcqt), start + quick graph window: with the flash test's queue on the quick graph (QT1 /
-    // QT3) it reached its presentation deadline 15 / 16 times (each one a pump whose reads wait) and 37 / 45 Deliver calls
-    // took over two output intervals (up to 16.8 / 24.8 ms); QT2, the same quick graph whose detector never waits, 3; the
-    // healthy older builds 3 (AT1, Animation Off) and 0 (AT4). The lock is the inferred link. (The share of generated
-    // frames dropped late does not follow the stalls alone: QT2 lost 56 of its 64 in one burst with the filter's ready
-    // queue empty while the full graph's VFG was being made.) So the wait is a CPU wait on fence11 (signalled after the
-    // frame's compares) outside every D3D11 call, then the Map, which no longer waits: the same numbers in the same order.
-    // The submit thread still waits that long (under the host's own lock round pushcore, so its output polls wait too):
-    // only the device lock is taken out of it. Round 12: the armed queue's reads wait only when they must (HeldFrames.h
-    // ArmedReadMustWait), as the flash test's do since round 6 (c). Test-only switch
-    // for the A/B (harness -Step mpcread): PUSHMPC_READ_FENCE=0 or HKCU\Software\PushMPC\Test ReadFence 0 (the Map
-    // waits, as before); ships on.
-    // Round 9: the flash test's reads that wait one source interval AHEAD of the presentation deadline (HeldFrames.h
-    // TransientReadMustWait's nearDeadline) are the suspect of the quick graph's start-up drops: same-build A-B-A of
-    // -Step mpcqt (run 20261130-002837): with the flash test on the quick graph (QT1 / QT3) the quick graph reached its
-    // deadline 15 times, its Deliver p50 was 3.7 ms and 9-10 % of its generated frames dropped late all through; without it
-    // (QT2) 0 deadlines, Deliver p50 0.08 ms and 0-2 of 105 per 0.5 s until one burst at 2.5 s; window 2 (c108bec): 24-50
-    // deadlines and 168-194 waiting reads (0.6-1.1 s in all) per quick graph against 4-8 on the full graph. The earlier
-    // reading "not the flash hold" came from whole-window shares that mixed QT2's burst in. Test-only switch for the A-B
-    // (harness -Step mpcstart): PUSHMPC_TRANSIENT_READ_AHEAD=0 or HKCU\Software\PushMPC\Test ReadAhead 0: a read waits only
-    // at the deadline itself (final), at the end, or for the result ring; the numbers and their order are those of a read
-    // that always waits (held_test TestTransientReads, which models no deadline release). The hold decisions under the
-    // deadline releases of this regime (the switch moves when they come) are NOT measured: no clip has a flash inside the
-    // quick phase, so the A-B alone cannot justify shipping it off. Ships on (1, as before).
-    int readAheadCached = -1;
-    uint64_t readAheadWaits = 0;   // frames whose reads waited only for the rule one interval ahead of the deadline
-    int readFenceCached = -1;
-    uint64_t readCalls = 0, readWaited = 0; double readWaitMs = 0, readWaitMax = 0;   // waiting reads; those that took > 0.5 ms
-    // round 12, per graph (the teardown line): the armed queue's frames whose read came later without a CPU wait, and the
-    // armed reads that waited (> 0.5 ms) by why (the release, the result ring), and the results that were not there
-    uint64_t armedReadsLater = 0, armedWaitFinal = 0, armedWaitRing = 0, armedAbsent = 0, armedLaterSeq = UINT64_MAX;
-    // P351, per graph: armed reads in the deadline state that were not waited for: frames released without their result
-    // (not comparable; released) and frames kept at the head with older frames queued ahead (deferred); one log line for
-    // both, the first 6 per graph, then at most one per 250 ms
-    uint64_t armedDeadlineSkips = 0, armedDeadlineDeferred = 0, deadlineSkipLines = 0, deadlineSkipLinesBase = 0; Clock::time_point deadlineSkipLast{};
-};
-
-// who pumped, who disarmed the route and what held the queue's head
+// who pumped and who disarmed the route
 struct PumpLedger {
     uint64_t directSlotBusy = 0;   // P151: submits refused BUSY by the direct-path slot guard (must stay 0 after the canSubmit fix)
     // P181 evidence counters (this instance; counting only, no behaviour change): which pump the route's disarms landed in,
@@ -223,17 +184,6 @@ struct PumpLedger {
     uint8_t pumpSite = kSiteOther;
     uint64_t disarmsBy[kSiteCount] = {};
     uint64_t canSubmitQueueOff = 0, canSubmitQueueOffRefused = 0, canSubmitQueueOffOldYes = 0;
-    // round 8, pushcore_routeHandover: this (the full graph) takes the quick graph's gate before its first frame
-    bool carriedArmed = false;
-    // round 8b, pushcore_routeAdopt: the gate of the instance before (closed already, the same file) from the host's blob
-    bool adoptPending = false;
-    int seqFeedSite = 0;   // P675g TEST ONLY: which routeFeed call site (for the per-seq record)
-    // P437 (log only): the drained head waiting for its plan (p437*) and for any reason (p437Head*)
-    uint64_t p437Seq = UINT64_MAX; Clock::time_point p437Since{};
-    uint64_t p437HeadSeq = UINT64_MAX; int p437HeadWhy = 0; bool p437HeadLogged = false; Clock::time_point p437HeadSince{};
-    // round 14 (log only): the time the armed queue's head spent held, by what held it at each pump's end (a graph slot,
-    // its repair under way, the re-timer's look-ahead, its test read, its plan), this graph; the per-graph close logs it
-    double headMs[6] = {}; uint64_t headN[6] = {}; int headWhy = -1; Clock::time_point headSince{};
 };
 
 }  // namespace pushmpc::core

@@ -28,6 +28,7 @@ pushmpc/res/**
 pushmpc/shaders/**
 pushmpc/tools/**
 scripts/pushmpc-install.ps1
+scripts/pm_install.ps1
 scripts/check-public.ps1
 scripts/public-files.txt
 scripts/build-pushmpc.cmd

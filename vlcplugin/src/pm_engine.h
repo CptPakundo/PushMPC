@@ -23,7 +23,7 @@ typedef struct pm_engine pm_engine;
 typedef struct pm_engine_cfg {
     int width, height, bits; /* visible size; bits 8..16 */
     int threads;             /* 0 = hardware threads (at most 16) */
-    int quality;             /* CPU engine: 0 fast, 1 balanced (the GPU engine always uses full-size vectors) */
+    int quality;             /* the PortableQuality value: 0 fast, 1 balanced (the GPU engine: its MotionLevel) */
     int engine;              /* PM_ENGINE_AUTO: the GPU engine (Vulkan) when a device answers, else the CPU engine */
     int hud_lock;            /* HUD Lock (steady logos): PM_HUD_LOCK_AUTO (0, also when left unset), _ON, _OFF */
 } pm_engine_cfg;
@@ -47,6 +47,9 @@ typedef struct pm_engine_stats {
     double me_ms, gen_ms;    /* running means: motion (both ways) per pair, one generated frame */
 } pm_engine_stats;
 
+/* a typed HUD Lock word (the HudLock row's words and aliases, any case) as its PM_HUD_LOCK_ code; an unknown word = Auto's code
+ * and a note naming it in note, the first time in the process only (pm::wire::TellOnce; empty otherwise; an empty word is Auto, no note) */
+int pm_hud_lock_word(const char *word, char *note, size_t notesize);
 /* NULL on failure, with a reason in err */
 pm_engine *pm_engine_open(const pm_engine_cfg *cfg, char *err, size_t errsize);
 void pm_engine_close(pm_engine *e);

@@ -24,11 +24,12 @@
 #pragma float_control(push)
 #pragma clang fp contract(off)
 #endif
-#include "../../pushmpc/include/pushmpc/hud_lock.h"    // hud::ParseMode (the rule runs in the engine)
+#include "../engines/portable/hud_planes.h"    // hudlock::FromTri (first path to the rule, which runs in the engine)
 #include "../../pushmpc/include/pushmpc/hud_scene.h"
 #if defined(__clang__)
 #pragma float_control(pop)
 #endif
+#include "../../logic/settings/core_wire.h"   // wire::Parse: the HudLock row's words, as every host reads them
 
 using namespace pmvs;
 using namespace pmvs::gpu;
@@ -46,7 +47,7 @@ int main(int argc, char** argv)
         auto take = [&]() { ++i; return std::string(v ? v : ""); };
         if (!v && k.rfind("--", 0) == 0) { std::printf("missing value for %s\n", k.c_str()); return 1; }
         if (k == "--scene") sceneName = take();
-        else if (k == "--hudlock" || k == "--hud-lock") hudLock = pushmpc::hud::ParseMode(take().c_str(), 2);
+        else if (k == "--hudlock" || k == "--hud-lock") { int tri = pm::wire::kUnset; pm::wire::Parse(pm::settings::kTable[pm::settings::kRow_hudLock], std::string_view(take()), tri); hudLock = hudlock::FromTri(tri); }
         else if (k == "--multiplier") mult = std::max(1, std::atoi(take().c_str()));
         else if (k == "--fine") fine = std::max(1, std::min(16, std::atoi(take().c_str())));
         else if (k == "--frames") frames = std::max(2, std::atoi(take().c_str()));

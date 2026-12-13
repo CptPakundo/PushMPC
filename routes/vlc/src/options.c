@@ -20,10 +20,11 @@ double OptFloat(vlc_object_t *o, const char *name, double def)
     const char *v = pm_snap_conf(name + sizeof(CFG) - 1);
     return v ? strtod(v, NULL) : def;
 }
-/* HUD Lock (pushmpc-hud-lock: auto / on / off, also 2 / 1 / 0, yes / no): PM_HUD_LOCK_AUTO / _ON / _OFF (pm_engine.h) */
+/* HUD Lock (pushmpc-hud-lock): the HudLock row's words through the wire (pm_hud_lock_word: auto / on / off, 0 / 1, yes / true / no / false, any case);
+ * an unknown word runs Auto and is named once as a warning (ruling D-R1; the once is the wire's TellOnce, in pm_hud_lock_word) */
 int HudLockMode(vlc_object_t *o)
 {
-    char b[16] = "";
+    char b[16] = "", note[96];
     if (config_GetType(CFG "hud-lock")) {
         char *s = var_InheritString(o, CFG "hud-lock");
         if (s) { snprintf(b, sizeof(b), "%s", s); free(s); }
@@ -31,8 +32,7 @@ int HudLockMode(vlc_object_t *o)
         const char *v = pm_snap_conf("hud-lock");
         if (v) snprintf(b, sizeof(b), "%s", v);
     }
-    for (char *p = b; *p; p++) if (*p >= 'A' && *p <= 'Z') *p = (char)(*p - 'A' + 'a');
-    if (!strcmp(b, "off") || !strcmp(b, "0") || !strcmp(b, "no") || !strcmp(b, "false")) return PM_HUD_LOCK_OFF;
-    if (!strcmp(b, "on") || !strcmp(b, "1") || !strcmp(b, "yes") || !strcmp(b, "true")) return PM_HUD_LOCK_ON;
-    return PM_HUD_LOCK_AUTO;
+    const int m = pm_hud_lock_word(b, note, sizeof(note));
+    if (note[0]) msg_Warn(o, "PushMPC: %s", note);
+    return m;
 }

@@ -1,5 +1,6 @@
 // PushMPC: Intel VPL AI frame interpolation on the D3D11 bridge (see PushCoreVplFi.h).
 #include "PushCoreVplFi.h"
+#include "../../logic/auto/caps.h"   // IntelRuntimes: the GPU family table
 
 #include <algorithm>
 #include <atomic>
@@ -222,7 +223,7 @@ bool VplFi::init(D3D11Bridge& b, uint32_t w, uint32_t h, DXGI_FORMAT format, uin
     close();
     auto& p = *p_;
     p.b = &b; p.w = w; p.h = h; p.graphFormat = format;
-    if (b.vendorId() != 0x8086) { why = "needs an Intel GPU (VPL runs on Intel's driver)"; return false; }
+    if (!pm::IntelRuntimes(b.family())) { why = "needs an Intel GPU (VPL runs on Intel's driver)"; return false; }
     p.loader = MFXLoad();
     if (!p.loader) { why = "MFXLoad failed (no VPL dispatcher)"; return false; }
     // the hardware implementation on the bridge's adapter (LUID), on D3D11, that lists AI frame interpolation
@@ -348,7 +349,7 @@ VplSelfTest selfTestBody(uint64_t luid, bool warp)
     VplSelfTest r; r.ran = true;
     D3D11Bridge b; std::string why;
     if (!(warp ? b.initWarp(nullptr, why) : b.init(nullptr, luid, why))) { r.reason = "fail: " + why; return r; }
-    if (b.vendorId() != 0x8086) {
+    if (!pm::IntelRuntimes(b.family())) {
         // the dispatcher still loads and looks for runtimes (a runner: none, or none on this adapter)
         int impls = 0;
         if (mfxLoader l = MFXLoad()) {

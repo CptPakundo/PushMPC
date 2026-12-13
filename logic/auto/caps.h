@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cwchar>
 #include <cwctype>
+#include <initializer_list>
 #include <iterator>
 #include <string>
 #include "../../pushmpc/include/pushmpc/pushcore_abi.h"
@@ -32,19 +33,22 @@ struct FamilyFacts {
     double vsr = 1, dlssg = 1, fsrSr = 1, hlxSr = 1, nr = 4, nrMs = 0;
     bool nrMeasured = false;     // NRS6: the NR prior is a measurement (RTX 50: 4.0 ms at 1080p, x3.0 at 4K = 12.0 >= the 11.59 ms measured, NRS4)
     bool turing = false, weak = false, xess = false;   // Costs.nvofTuring; IsWeakGpu; Auto tries XeSS SR (no better upscaler here)
+    int hlxFsr4 = 0;   // the HLX FSR 4 network its self-test tries here (2 Full, 1 Lite, 0 never: a better upscaler); the self-test decides the offer
 };
+inline constexpr FamilyFacts kRx5000 = { .name = L"RX 5000", .card = 5.0, .hlxSr = 4, .weak = true, .xess = true, .hlxFsr4 = 2 };
+inline constexpr FamilyFacts Named(FamilyFacts f, const wchar_t* name) { f.name = name; return f; }   // a family with another's facts
 inline constexpr FamilyFacts kFamilies[] = {   // index = GpuFamily
     { .name = L"unknown GPU", .card = 5.0 },
     { .name = L"RTX 50", .card = 2.0, .nr = 1, .nrMeasured = true },
     { .name = L"RTX 40", .card = 2.0, .nr = 1.5 },
     { .name = L"RTX 30", .card = 3.5 },
     { .name = L"RTX 20", .card = 5.0, .dlssg = 1.5, .turing = true },
-    { .name = L"GTX", .card = 5.0, .vsr = 4, .dlssg = 4, .hlxSr = 4, .turing = true, .weak = true, .xess = true },
+    { .name = L"GTX", .card = 5.0, .vsr = 4, .dlssg = 4, .hlxSr = 4, .turing = true, .weak = true, .xess = true, .hlxFsr4 = 1 },
     { .name = L"RX 9000", .card = 5.0, .nrMs = 6.0 * 1.2 },
     { .name = L"RX 7000", .card = 5.0, .fsrSr = 2, .nrMs = 30.0 },
     { .name = L"RX 6000", .card = 5.0, .fsrSr = 2 },
-    { .name = L"RX 5000", .card = 5.0, .hlxSr = 4, .weak = true, .xess = true },
-    { .name = L"Radeon", .card = 5.0, .weak = true, .xess = true },
+    kRx5000,
+    Named(kRx5000, L"Radeon"),   // RX 500 / 640, Vega...: tried as RX 5000, with its prior
     { .name = L"Intel", .card = 5.0, .weak = true, .xess = true },   // weak: integrated only (IsWeakGpu)
     { .name = L"other GPU", .card = 5.0, .weak = true, .xess = true },
 };
@@ -63,6 +67,37 @@ inline constexpr CardRow kCards[] = { { L"5090", 1.0 }, { L"4090", 1.0 }, { L"50
     { L"4070", 2.8 }, { L"5060", 3.5 }, { L"4060", 4.5 }, { L"3090", 2.7 }, { L"3080", 3.0 }, { L"3070", 4.0 }, { L"3060", 5.5 }, { L"2080", 4.0 },
     { L"2070", 5.5 }, { L"2060", 8.0 }, { L"9070 XT", 2.2 }, { L"9070", 2.6 }, { L"9060", 4.0 }, { L"7900", 2.4 }, { L"7800", 3.5 }, { L"7700", 4.0 },
     { L"7600", 6.0 }, { L"6900", 3.5 }, { L"6800", 4.0 }, { L"6700", 5.5 }, { L"6600", 7.5 }, { L"5700", 8.0 } };
+// The table's fill: vendor id + name -> family (NVIDIA families iff 0x10DE, AMD iff 0x1002, kIntel iff 0x8086), the one such rule. Not yet
+// the only vendor-id reader: core_library, osd, corehost, setup, vrr policy, dmlVfgDecide and mpv's own copy of this rule move to it next.
+inline uint32_t FamilyOf(uint32_t vendorId, const std::wstring& name)
+{
+    auto has = [&](std::initializer_list<const wchar_t*> keys) { for (auto k : keys) if (NameHas(name, k)) return true; return false; };
+    if (vendorId == 0x10DE) {
+        if (has({ L"RTX 50", L"BLACKWELL", L"RTX PRO" })) return kRtx50;
+        if (has({ L"RTX 40", L"ADA" })) return kRtx40;
+        if (has({ L"RTX 30", L"RTX A" })) return kRtx30;
+        if (has({ L"RTX 20", L"TITAN RTX", L"QUADRO RTX" })) return kRtx20;
+        return has({ L"RTX" }) ? kRtx40 : kGtx;   // an unknown RTX name: a newer card
+    }
+    if (vendorId == 0x1002) {   // "RX 9070", "RX 7900", "RX 6800", "RX 5700": the first digit of a FOUR-digit model number (RDNA 1-4);
+        for (size_t i = 0; i + 3 < name.size(); ++i) {   // three digits ("RX 580", "RX 570", "RX 640": Polaris, GCN 4) are kAmdOther
+            if (towlower(name[i]) != L'r' || towlower(name[i + 1]) != L'x') continue;
+            size_t n = i + 2;
+            while (n < name.size() && (name[n] == L' ' || name[n] == L'\t')) ++n;
+            constexpr uint32_t kByDigit[] = { kRdna1, kRdna2, kRdna3, kFamUnknown, kRdna4 };   // RX 5xxx .. 9xxx (no RX 8000)
+            if (wcsspn(name.c_str() + n, L"0123456789") == 4 && name[n] >= L'5' && name[n] <= L'9' && kByDigit[name[n] - L'5']) return kByDigit[name[n] - L'5'];
+        }
+        return kAmdOther;
+    }
+    return vendorId == 0x8086 ? kIntel : kOtherGpu;
+}
+inline constexpr bool HardwareGpu(uint32_t vendorId) { return vendorId != 0 && vendorId != 0x1414; }   // 0x1414: WARP, Windows' software adapter
+// Which driver's runtimes a family loads (NVIDIA: NGX, VFX, CUDA, optical flow; AMD: AMF, HIP / ZLUDA, its NR runtimes; Intel: VPL, its VSR)
+inline constexpr bool NvidiaRuntimes(uint32_t f) { return f >= kRtx50 && f <= kGtx; }
+inline constexpr bool AmdRuntimes(uint32_t f) { return f >= kRdna4 && f <= kAmdOther; }
+inline constexpr bool IntelRuntimes(uint32_t f) { return f == kIntel; }
+inline constexpr bool NativeVfg(uint32_t f) { return f >= kRtx50 && f <= kRtx30; }   // P832: RTX 20 and GTX take VFG through DirectML
+inline constexpr bool Rtx(uint32_t f) { return f >= kRtx50 && f <= kRtx20; }
 inline double CardFactor(const std::wstring& name, uint32_t family)
 {
     for (const auto& c : kCards) if (NameHas(name, c.key)) return c.factor;
@@ -121,10 +156,10 @@ struct Gpu {
     bool implPick = false;   // the loaded core takes PushCoreSettings.implPick (pushcore_features2 IMPL_PICK): a settings page greys engine source picks without it
     bool has(uint32_t cap) const { return (available >> cap) & 1u; }
     bool hw(uint32_t cap) const { return (hardware >> cap) & 1u; }
-    bool nvidia() const { return family >= kRtx50 && family <= kGtx; }
+    bool nvidia() const { return NvidiaRuntimes(family); }
     // P832: native (NVIDIA) VFG: RTX 30 / 40 / 50; RTX 20 and GTX take VFG through DirectML (Experimental) like AMD / Intel
-    bool nativeVfg() const { return family >= kRtx50 && family <= kRtx30; }
-    bool rtx() const { return family >= kRtx50 && family <= kRtx20; }
+    bool nativeVfg() const { return NativeVfg(family); }
+    bool rtx() const { return Rtx(family); }
 };
 // The Intel methods' self-test numbers, which pushcore_capabilities puts in reason[] of an AVAILABLE capability ("ms4k="
 // Intel VSR / XeSS, "gate passed ... ms=" VPL FI)

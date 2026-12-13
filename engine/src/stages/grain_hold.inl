@@ -5,8 +5,7 @@
         veyra::log::info("pushcore", std::format("grain merge: held frame (pts {}) dropped: {}", gmHeld.pts, why));
         gmHeld = GmHeld{}; gmQPending = {}; gmSkipPts = INT64_MIN; ++gmHeldDropped;
     }
-    size_t gmQHeldN() const { return gmHeld.on && gmHeld.q ? 1u : 0u; }   // P686g: the q held frame (its test result is unread, its slot is live)
-    // P686g (route Q): the q held frame goes into the queue (pendingIn) behind the frames before it; merged or as it is
+    // P686g (route Q): the q held frame goes into the queue (pump.admit) behind the frames before it; merged or as it is
     int gmQOut(bool merged, uint64_t copyValue) {
         if (gmHeld.debandPending && gmDebandHeld()) { if (hrFail(imm4->Signal(fence11.Get(), ++value11), "D3D11 Signal(held deband)")) return PUSHCORE_ERROR; copyValue = value11; }
         const GmHeld h = gmHeld; Pending p = gmQPending; gmHeld = GmHeld{}; gmQPending = {};
@@ -14,7 +13,7 @@
         if (!merged && grainMergeKnob())
             veyra::log::info("pushcore", std::format("grain merge: unmerged hold frame pts {} seq {} (its own discontinuity flag {}); unmerged {} so far (queue)", h.pts, h.seq, (h.flags & PUSHCORE_SUBMIT_DISCONTINUITY) ? 1 : 0, gmHeldPlain));
         p.copyValue = copyValue;
-        pendingIn.push_back(p);
+        pump.admit(p);
         return PUSHCORE_OK;
     }
     // P423: drain (seamless swap), reload, close: the held frame goes on unmerged when the graph slot is free, else it is dropped

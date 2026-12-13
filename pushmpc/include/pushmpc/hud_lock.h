@@ -357,17 +357,6 @@ private:
     bool compose_ = false;
 };
 
-// Parses the option value: "auto" / "on" / "off" (also 2 / 1 / 0, yes / no, true / false); fallback otherwise
-inline int ParseMode(const char* v, int fallback = kAuto) {
-    if (!v || !*v) return fallback;
-    std::string s(v);
-    for (auto& ch : s) ch = char(std::tolower(static_cast<unsigned char>(ch)));
-    if (s == "auto" || s == "2" || s == "-1") return kAuto;
-    if (s == "on" || s == "1" || s == "yes" || s == "true") return kOn;
-    if (s == "off" || s == "0" || s == "no" || s == "false") return kOff;
-    return fallback;
-}
-
 }  // namespace pushmpc::hud
 
 #if defined(__clang__)

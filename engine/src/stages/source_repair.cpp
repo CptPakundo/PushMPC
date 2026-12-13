@@ -1,5 +1,6 @@
 // source_repair.cpp: the passes of the source repair (source_repair.h): which spans a frame gets, their pictures, the lay-in, the order of the steps
 #include "engine/src/stages/source_repair.h"
+#include "engine/src/stages/held_pump.h"
 #include "veyra/Log.h"
 #include <algorithm>
 #include <cmath>
@@ -38,11 +39,11 @@ int SourceRepairStage::repairAdvance(bool& done) {
         switch (repSeq.Next(e)) {
         case Act::RepairEnd: {
             if (keys.repairedAhead.count(e)) break;
-            auto w = on_.queue->waiting.find(e);
-            if (w == on_.queue->waiting.end()) break;
+            Pending* w = on_.queue->find(e);
+            if (!w) break;
             PlanResult pe;
             if (!on_.takePlan(e, pe)) { ++cascadeMissed; break; }
-            const int rc = repairWith(w->second, pe, false);
+            const int rc = repairWith(*w, pe, false);
             if (rc != PUSHCORE_OK) return rc;
             keys.repairedAhead.insert(e); ++cascadeEnds;
             break;
@@ -66,7 +67,7 @@ int SourceRepairStage::issueLayIn() {
     const LayIn& j = layIn;
     Pending* target = nullptr;
     if (j.own) target = &repJob.p;
-    else if (auto w = on_.queue->waiting.find(j.seq); w != on_.queue->waiting.end()) target = &w->second;
+    else if (Pending* w = on_.queue->find(j.seq)) target = w;
     ++layIns;
     if (!target) return PUSHCORE_OK;   // the cascade end left the queue (not expected: it is behind the frame)
     const uint32_t w = (on_.config->stream.width + 1) & ~1u, h = (on_.config->stream.height + 1) & ~1u;

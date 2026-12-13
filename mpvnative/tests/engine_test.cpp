@@ -155,6 +155,7 @@ static void TestCpu(const pmeng_api* api, uint32_t fmt, const char* name)
     if (!h) return;
     std::printf("%s: %s | %s\n", name, out.engine, out.description);
     CHECK(std::strcmp(out.engine, "portable-cpu") == 0, "%s: the CPU test runs on %s, not the CPU engine", name, out.engine);
+    CHECK(std::strstr(out.description, "quality balanced"), "%s: Auto's CPU quality is not balanced (wire::CpuLevel)", name);
     CHECK(out.multiplier == 4 && out.mem == PMENG_MEM_CPU && out.fmt == fmt && out.width == uint32_t(W), "%s: output x%u mem %u fmt %u", name, out.multiplier, out.mem, out.fmt);
 
     int outputs = 0, gens = 0, orderErr = 0, cutBlend = 0, motionErr = 0;

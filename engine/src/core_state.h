@@ -42,6 +42,9 @@ struct OpenConfig {
     // ABI 3: PushMPC's own settings (absent = the PushFPS chain session in dataDir)
     bool haveSettings = false;
     PushCoreSettings settings{};
+    // P40: Animation Off's flash / impact test only (PUSHCORE_HELD_FLASH_ONLY): the held test and the transient queue run,
+    // nothing of the route does (no arming, planner work, re-timing, source repair, sign hold, line art, held-share stats)
+    bool flashOnly() const { return haveSettings && uint32_t(settings.heldFrames) == pushmpc::held::kHeldFlashOnly; }
 };
 
 // the methods that are tried and the ones that run
@@ -113,6 +116,7 @@ struct DeadlineClock {
     // P419 (log-only): per-phase times of one poll, one line when a poll took longer than 20 ms (+ its own timeout; at most 4/s);
     // TEST ONLY: PUSHMPC_TEST_STALL_LOG_MS lowers the threshold (0 = every poll, timeout not added)
     double p419Compose = 0, p419Resolve = 0, p419Open = 0; Clock::time_point p419Last{};
+    static constexpr double kP419LogGapMs = 250.0;
     static constexpr double kLateDiagDropMs = 4.0;
     // P361 (HeldFrames.h DeadlineLeadMs): the measured graph hand-off -> first generated output handed out, per batch, this
     // graph only (cleared with the graph's cost windows); not cleared at the arm: the measure starts at the hand-off, so

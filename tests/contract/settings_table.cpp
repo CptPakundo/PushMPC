@@ -1,6 +1,6 @@
 // Module "settings_table": the settings table (schema/settings.json -> logic/settings/settings_table.h) equals today's
-// pm::Settings. BindAll compiles only with one row per struct member; from a poisoned struct (every member off its default:
-// Diffs == kCount proves each row reaches its member) the table's defaults give back Settings{} exactly. Negative control:
+// pm::Settings. BindAll compiles only with one row per struct member (the rows only Kodi's add-on keeps have none); from a poisoned struct (every member off its default:
+// Diffs == kMemberCount proves each row reaches its member) the table's defaults give back Settings{} exactly. Negative control:
 // one changed member is exactly one difference.
 #include "logic_test.h"
 #include "../../logic/settings/settings.h"
@@ -16,7 +16,7 @@ LOGIC_MODULE(settings_table) {
     st::BindAll(s);
     CHECK_EQ(int(sizeof st::kTable / sizeof st::kTable[0]), st::kCount);
     st::Poison(s);
-    CHECK_EQ(st::Diffs(s, def), st::kCount);
+    CHECK_EQ(st::Diffs(s, def), st::kMemberCount);
     st::ApplyDefaults(s);
     CHECK_EQ(st::Diffs(s, def), 0);
     CHECK(s == def);
@@ -35,6 +35,32 @@ LOGIC_MODULE(settings_table) {
     CHECK(pm::ParseChoice(st::kWords_sharper, L"1", 1, 4, pm::kAuto) == 1);   // Sharper has a level 1 (the rows' 1 = Off of Smoother: settings_rows)
     // a word only a settings file takes (Upscaler Off) reaches neither the registry's reader nor an option, which looks in the word list
     CHECK(read("Upscaler", L"Off", st::kTable).upscaler == pm::Upscaler::Auto && pm::FromWord(st::kWords_upscaler, L"off", pm::Upscaler::Auto) == pm::Upscaler::Auto);
+    // user card 12-13 "yes/no everywhere": on every row with an Off, yes / TRUE and no / False are the row's own On / Off by name (cleanUp:
+    // On = Custom), through the wire (VLC, options) and the registry read; a row without an On keeps yes / TRUE unknown (Parse refuses, the
+    // default stays). The default is the other meaning, else a word that is not Off, so a dropped or a wrong word is seen; a text row (its Off
+    // = the empty name) keeps its default and holds the text read: the wanted meaning, else the typed word itself
+    std::copy(std::begin(st::kTable), std::end(st::kTable), t);
+    for (int i = 0; i < st::kCount; ++i) {
+        const st::Desc& d = st::kTable[i];
+        const st::Word *on = pm::wire::FindWord(d.words, d.nWords, std::string_view("On")), *off = pm::wire::FindWord(d.words, d.nWords, std::string_view("Off"));
+        const st::Word* notOff = std::find_if(d.words, d.words + d.nWords, [&](const st::Word& w) { return off && !w.means && w.v != off->v; });
+        const bool text = std::string_view(d.ctype) == "string";
+        if (!off || (!text && notOff == d.words + d.nWords)) continue;
+        for (const auto& [word, yes] : {std::pair{std::string_view("yes"), true}, {"TRUE", true}, {"no", false}, {"False", false}}) {
+            const auto row = [&](bool ok, const char* reader) { logic_test::Report(lt_counts_, ok, "yes / no = the row's On / Off", __FILE__, __LINE__, std::string(d.field) + " " + reader + " " + std::string(word)); };
+            const st::Word *want = yes ? on : off, *other = want && on ? (yes ? off : on) : notOff;
+            int wire = -99;
+            row(want ? pm::wire::Parse(d, word, wire) && wire == want->v : !pm::wire::Parse(d, word, wire), "wire");
+            if (!pm::stored::Stored(d)) continue;
+            if (!text) t[i].def = other->word;
+            pm::Settings got = pm::stored::Read([&](const char* n) { return pm::stored::Value{ std::string_view(n) == d.key ? std::wstring(word.begin(), word.end()) : L"" }; }, t);
+            double v = -99;
+            std::string got_text;
+            st::Visit(got, i, [&](const auto& m) { if constexpr (pm::stored::kText<std::remove_cvref_t<decltype(m)>>) for (const auto ch : m) got_text += char(ch); else v = double(m); });
+            row(text ? got_text == (want ? std::string(want->means ? want->means : want->word) : std::string(word)) : v == (want ? want : other)->v, "registry");
+            t[i].def = d.def;
+        }
+    }
     // every row as an option gives it (Over), else as a store typed by hand (Read, settings.ini): nothing = the default; each word, also in upper
     // case (an alias = the word it means), and each typed spelling; a word the row does not take and a number outside its range keep the value below (the last word
     // that moves it), a number inside it is taken. One line per row against settings_rows.ref.txt: a row's data (its default, a word's value) is held with the reader's rules
@@ -61,8 +87,8 @@ LOGIC_MODULE(settings_table) {
             CHECK_EQ(give(def, up), got);
             if (got != none) last = w;
         }
-        for (const st::Spelling& t : st::kTyped)   // the spellings of a store typed by hand, on every row that has the word they stand for
-            if (pm::wire::FindWord(d.words, d.nWords, std::string_view(t.means))) { line += std::string(" | ") + t.word + ">" + give(def, t.word); CHECK_EQ(give(def, t.word), give(def, t.means)); }
+        for (const st::Spelling& t : st::kTyped)   // the spellings of a store typed by hand, on every row that has the word they stand for (its own `reads` too)
+            if (pm::wire::FindWord(d.words, d.nWords, std::string_view(t.means)) || pm::wire::FindWord(d.typed, d.nTyped, std::string_view(t.means))) { line += std::string(" | ") + t.word + ">" + give(def, t.word); CHECK_EQ(give(def, t.word), give(def, t.means)); }
         for (int k = 0; k < d.nTyped; ++k) line += std::string(" | ") + d.typed[k].word + ">" + give(def, d.typed[k].word);   // the row's own
         pm::Settings base = def;
         if (*d.option && !last.empty()) { const std::string t = last; pm::stored::Over(base, [&](const char* o) { return std::string_view(o) == d.option ? t : std::string(); }); }
