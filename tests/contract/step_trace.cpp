@@ -10,7 +10,7 @@
 #include "logic/auto/step/gates.h"
 #include "logic/auto/step/keeps.h"
 #include "filter/src/PushMpcAdmission.h"
-#include "filter/src/PushMpcPacing.h"   // kFpsMoved, kSeenMoved (CapOnlyInput's rows)
+#include "logic/auto/cadence.h"   // kFpsMoved, kSeenMoved (CapOnlyInput's rows)
 #include <array>
 #include <atomic>
 #include <chrono>
