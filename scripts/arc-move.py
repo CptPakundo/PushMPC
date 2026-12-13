@@ -1,0 +1,237 @@
+"""arc-move.py [--check] [repo]: the folder layout move, driven by scripts/arc-move-map.txt (one generic path rewrite).
+
+1. git mv every "<old> -> <new>" of the map whose old folder still exists (idempotent: a second run moves nothing), merged
+   into a target that already holds files; a file tracked at both paths stops the run.
+2. Rewrites every path token in tracked text files (includes, CMake lists, workflows, scripts, baselines, docs) that
+   resolves to an OLD tracked path, from the repo root or from the file's own (old) folder; the new token is the mapped
+   path, re-made relative to the file's new folder when it was relative. Paths that do not resolve to a tracked file or
+   folder (build outputs such as <build>/pushmpc/pushcore.dll) are left alone and listed for review.
+3. "literal" map rules apply exact replacements for bare folder names; "loose" globs rewrite untracked paths too.
+4. "anchor <prefix> root|dir": a token behind a listed shell variable or mount resolves only from the repo root or only from the
+   file's own folder (the root itself counts, so a moved script's way back to the root is re-made); behind any other $NAME/ it is a
+   variable, not a path. "cut <char>": a token ending at that char (a glob, a variable) names tracked files by prefix.
+--check: change nothing; print what would be rewritten (0 after a complete move) and the review list. Exit 1 if not 0.
+"""
+import fnmatch, os, posixpath, re, subprocess, sys
+
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+CHECK = "--check" in sys.argv
+REPO = os.path.abspath(ARGS[0] if ARGS else os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+MAP = "scripts/arc-move-map.txt"
+SELF = {MAP, "scripts/arc-move.py"}
+SKIP = re.compile(r"(^|/)third_party/|\.patch$|\.lock\.json$|(^|/)CHANGELOG\.md$")
+
+
+def git(*a):
+    return subprocess.run(["git", "-C", REPO, *a], check=True, capture_output=True, text=True).stdout
+
+
+moves, loose, literal, outs, bares, bases, anchors, cuts = [], [], [], [], [], [], [], set()
+for ln in open(os.path.join(REPO, MAP), encoding="utf-8"):
+    ln = ln.split("#", 1)[0].strip() if not ln.lstrip().startswith("#") else ""
+    if not ln:
+        continue
+    if ln.startswith("loose "):
+        loose.append(ln[6:].strip())
+    elif ln.startswith("base "):  # base <old file glob> <old dir>: an included file resolves against its includer
+        bases.append(tuple(ln[5:].split()))
+    elif ln.startswith("out "):
+        outs.append(ln[4:].strip())
+    elif ln.startswith("bare "):
+        bares.append(ln[5:].rstrip("|") if ln.endswith("|") else ln[5:])
+    elif ln.startswith("anchor "):
+        a, kind = ln[7:].rsplit(" ", 1)  # each anchor in both separators (repo/ and repo\, $PSScriptRoot/ and $PSScriptRoot\)
+        anchors += [(v.encode(), kind) for v in dict.fromkeys([a, a.replace("/", "\\")])]
+    elif ln.startswith("cut "):
+        cuts.add(ln[4:].strip().encode())
+    elif ln.startswith("literal "):
+        g, rest = ln[8:].split(" ", 1)
+        o, n = rest.split(" => ")
+        literal.append((g, o, n))
+    elif " -> " in ln:
+        o, n = ln.split(" -> ")
+        moves.append((o.strip(), n.strip()))
+moves.sort(key=lambda m: -len(m[0]))
+inverse = sorted(((n, o) for o, n in moves), key=lambda m: -len(m[0]))
+
+
+def remap(p, table):
+    for o, n in table:
+        if p == o or p.startswith(o + "/"):
+            return n + p[len(o):]
+    return p
+
+
+def moved(p):
+    return any(p == o or p.startswith(o + "/") for o, _ in moves)
+
+
+# old tracked set (before or after the move: new paths are mapped back)
+files = git("ls-files", "-z").split("\0")[:-1]
+PRE = set(files)
+old_files = {remap(f, inverse) for f in files}
+old_all = set(old_files)
+old_all.add(".")  # the repo root: a moved file's relative way back to it changes
+for f in old_files:
+    d = posixpath.dirname(f)
+    while d and d not in old_all:
+        old_all.add(d)
+        d = posixpath.dirname(d)
+
+# 1. moves (deepest first so vsplugin/engines leaves before vsplugin)
+PENDING = [(o, n) for o, n in moves if git("ls-files", o).strip()]  # none: the tree is already in the new layout
+
+
+def merge_move(o, n):  # a missing target takes the entry whole; an existing one (a split landed there) is entered and merged
+    if not os.path.exists(os.path.join(REPO, n)):
+        os.makedirs(os.path.dirname(os.path.join(REPO, n)) or REPO, exist_ok=True)
+        return git("mv", o, n)
+    for e in sorted({f[len(o) + 1:].split("/")[0] for f in git("ls-files", o).splitlines()}):
+        merge_move(f"{o}/{e}", f"{n}/{e}")
+
+
+for o, n in PENDING:  # only a file tracked at both paths stops the move (untracked build output in the target does not)
+    both = {f[len(o):] for f in git("ls-files", o).splitlines()} & {f[len(n):] for f in git("ls-files", n).splitlines()}
+    if both:
+        sys.exit(f"arc-move: {o} and {n} both hold {min(both)[1:]}")
+    print(f"move {o} -> {n}")
+    if not CHECK:
+        merge_move(o, n)
+if not CHECK:
+    files = git("ls-files", "-z").split("\0")[:-1]
+cur_all = {d for f in files for d in [f] + [f.rsplit("/", k)[0] for k in range(1, f.count("/") + 1)]}
+
+TOKEN = re.compile(rb"[A-Za-z0-9_.\-/\\]+")
+TOP = {o.split("/")[0] for o, _ in moves}
+PFX = b"|".join([re.escape(a) for a, k in anchors if k == "root"] + [b""])  # a split glob may sit behind a root anchor
+changed, review, hits = [], [], 0
+
+
+def known(r, is_loose, from_moved=False, glob=False):
+    if from_moved and r in old_all:  # a relative path out of a moved folder changes even when its target stays
+        return True
+    if not moved(r):
+        return False
+    if r in old_all or is_loose or any(fnmatch.fnmatch(r, g) for g in outs):
+        return True
+    if glob and any(f.startswith(r) for f in old_files):  # a glob such as dir/tool_name* names tracked files by prefix
+        return True
+    return any(r == o for o, _ in moves)
+
+
+def rewrite_token(tok, f_old, f_new, is_loose, glob=False, anchor=None):
+    t = tok.decode("latin-1")
+    tail = ""
+    while t and t[-1] in ".,-" and not t.endswith(".."):
+        tail, t = t[-1] + tail, t[:-1]
+    if "/" not in t and "\\" not in t and not anchor:
+        return None
+    sep = "\\" if "\\" in t and "/" not in t else "/"
+    u = t.replace("\\", "/")
+    lead = u[: len(u) - len(u.lstrip("/"))]
+    body = u[len(lead):]
+    trail = body[len(body.rstrip("/")):]
+    body = body.rstrip("/")
+    if not body:
+        return None
+    if not PENDING and anchor != "dir" and not body.startswith(".") and posixpath.normpath(body) in cur_all:
+        return None  # already moved: a token naming a current tracked path from the root is final (idempotent rerun)
+    cands = []
+    b_old = next((d for g, d in bases if fnmatch.fnmatch(f_old, g)), posixpath.dirname(f_old))
+    rel = posixpath.normpath(posixpath.join(b_old, body))
+    root = posixpath.normpath(body)
+    if anchor:
+        cands = [("root" if anchor == "root" else "rel", root if anchor == "root" else rel)]
+    elif body.startswith("."):
+        cands = [("rel", rel), ("root", root)]
+    else:
+        cands = [("root", root), ("rel", rel)]
+    for kind, r in cands:
+        if r.startswith("..") or not known(r, is_loose, kind == "rel" and remap(b_old, moves) != b_old, glob):
+            continue
+        new = remap(r, moves)
+        if kind == "rel":
+            b_new = remap(b_old, moves) if b_old != posixpath.dirname(f_old) else posixpath.dirname(f_new)
+            out = posixpath.relpath(new, b_new or ".")
+            if body.startswith("./") and not out.startswith("."):
+                out = "./" + out
+        else:
+            out = new
+        if out == body:
+            return None
+        res = lead + out + trail
+        if sep == "\\":
+            res = res.replace("/", "\\")
+        return (res + tail).encode("latin-1") if res != t else None
+    first = root.split("/")[0]
+    if first in TOP and not root.startswith(".."):
+        review.append((f_new, t))
+    return None
+
+
+for f in files:
+    if f in SELF or SKIP.search(f):
+        continue
+    path = os.path.join(REPO, f)
+    try:
+        data = open(path, "rb").read()
+    except OSError:
+        continue
+    if b"\0" in data[:8192]:
+        continue
+    f_old = f if f in PRE else remap(f, inverse)  # a file that sat at a target before the move (a split landed there) did not move
+    is_loose = any(fnmatch.fnmatch(f, g) for g in loose)
+
+    def sub(m):
+        global hits
+        tok, s, pre, kind = m.group(0), m.start(), b"", None
+        for a, k in anchors:  # the anchor may end before the token ($ROOT/ -> "ROOT/...", ${ROOT}/ -> "/...") or start it (/w/)
+            i = next((i for i in range(len(a) + 1) if data_now[max(s - i, 0):s] == a[:i] and tok.startswith(a[i:])), None)
+            if i is not None and not (i == 0 and data_now[s - 1:s] == b"$"):  # $repo/ is a variable, not the anchor repo/
+                pre, kind = a[i:], k
+                break
+        if kind is None and data_now[s - 1:s] == b"$" and (b"/" in tok or b"\\" in tok):
+            return tok  # $NAME/... or $NAME\...: an unlisted variable, not a path
+        r = rewrite_token(tok[len(pre):], f_old, f, is_loose, data_now[m.end():m.end() + 1] in cuts, kind)
+        if r is None:
+            return tok
+        hits += 1
+        return pre + r
+
+    new = data
+    for o, n in moves:  # a quoted whole-folder glob over a folder that is split by the map names every new part (behind a root anchor too)
+        parts = [n] + [n2 for o2, n2 in moves if o2.startswith(o + "/")]
+        if len(parts) > 1:
+            rx = re.compile(rb"(['\"])(" + PFX + rb")" + re.escape(o.encode()) + rb"/\*\*\1")
+            new, k = rx.subn(lambda m: b", ".join(m.group(1) + m.group(2) + p.encode() + b"/**" + m.group(1) for p in parts), new)
+            hits += k
+            for o2 in (o2 for o2, _ in moves if o2.startswith(o + "/")):  # a JSON scope row {"dir": old} gets one row per part
+                rx = re.compile(rb'\{[^{}]*"dir": "' + re.escape(o.encode()) + rb'"[^{}]*\}')
+                new, k = rx.subn(lambda m: m.group(0) + b", " + m.group(0).replace(b'"dir": "' + o.encode() + b'"', b'"dir": "' + o2.encode() + b'"'), new)
+                hits += k
+    data_now = new
+    new = TOKEN.sub(sub, new)
+    for ctx in bares:  # a bare top-level folder name after a known context (cmake -S, working-directory:, cd)
+        for o, n in moves:
+            if "/" in o:
+                continue
+            rx = re.compile(re.escape(ctx.encode()) + rb"(" + re.escape(o.encode()) + rb")(?![A-Za-z0-9_.\-/\\])")
+            nn = n.replace("/", "\\") if f.endswith((".cmd", ".bat")) else n
+            new, k = rx.subn(lambda m: m.group(0)[: -len(o)] + nn.encode(), new)
+            hits += k
+    for g, o, n in literal:
+        if fnmatch.fnmatch(f, g) and o.encode() in new:
+            hits += new.count(o.encode())
+            new = new.replace(o.encode(), n.encode())
+    if new != data:
+        changed.append(f)
+        if not CHECK:
+            open(path, "wb").write(new)
+
+print(f"arc-move: {len(changed)} files, {hits} path tokens {'to rewrite' if CHECK else 'rewritten'}")
+for f in changed if CHECK else []:
+    print("  would change", f)
+print(f"review (old folder names that resolve to no tracked path, left as they are): {len(review)}")
+for f, t in sorted(set(review)):
+    print(f"  {f}: {t}")
+sys.exit(1 if CHECK and hits else 0)
