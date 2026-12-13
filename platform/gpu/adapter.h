@@ -1,7 +1,7 @@
 // platform/gpu/adapter.h - the one read of the PC's graphics adapters on Windows (DXGI): each adapter's PCI vendor and device id,
 // name, LUID, software flag, driver version, and its family by the one table (logic/auto/caps.h FamilyOf over schema/gpu.json).
 // Setup, the filter and its tools list every adapter (GpuAdapters); a host with a D3D11 device reads the adapter behind it
-// (AdapterOfDevice). Readers outside this file are counted (scripts/structure.json "graphics adapter read"). Facts only: which adapter a
+// (AdapterOfDevice) and its video memory now (VideoMemoryOfDevice). Readers outside this file are counted (scripts/structure.json "graphics adapter read"). Facts only: which adapter a
 // reader means, and which ones it skips, stay the reader's. This is the GPU before anything has played; once the player has
 // measured its Gpu (pushcore_capabilities), that answer wins.
 #pragma once
@@ -10,7 +10,7 @@
 #include <vector>
 #include "../../logic/auto/caps.h"
 #include <windows.h>
-#include <dxgi.h>
+#include <dxgi1_4.h>
 
 namespace pm {
 
@@ -57,6 +57,16 @@ inline bool AdapterOfDevice(IUnknown* dev, GpuAdapter& out)
                     SUCCEEDED(ad->QueryInterface(IID_PPV_ARGS(&ad1)));
     if (ok) out = GpuAdapterOf(ad1);
     for (IUnknown* p : { static_cast<IUnknown*>(ad1), static_cast<IUnknown*>(ad), static_cast<IUnknown*>(dx) }) if (p) p->Release();
+    return ok;
+}
+// the local video memory of a D3D11 device's adapter as the OS budgets it now (QueryVideoMemoryInfo); false: not known
+inline bool VideoMemoryOfDevice(IUnknown* dev, uint64_t& budget, uint64_t& usage)
+{
+    IDXGIDevice* dx = nullptr; IDXGIAdapter* ad = nullptr; IDXGIAdapter3* ad3 = nullptr; DXGI_QUERY_VIDEO_MEMORY_INFO mi{};
+    const bool ok = dev && SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&dx))) && SUCCEEDED(dx->GetAdapter(&ad)) &&
+                    SUCCEEDED(ad->QueryInterface(IID_PPV_ARGS(&ad3))) && SUCCEEDED(ad3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mi));
+    for (IUnknown* p : { static_cast<IUnknown*>(ad3), static_cast<IUnknown*>(ad), static_cast<IUnknown*>(dx) }) if (p) p->Release();
+    if (ok) { budget = mi.Budget; usage = mi.CurrentUsage; }
     return ok;
 }
 
