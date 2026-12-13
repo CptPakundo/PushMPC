@@ -101,7 +101,7 @@ bool registerPlugins(Ort* ort, std::string* log) {
     return true;
 }
 
-const char* deviceType(Ort* ort, const OrtEpDevice* d) {
+static const char* deviceType(Ort* ort, const OrtEpDevice* d) {
     switch (ort->api->HardwareDevice_Type(ort->api->EpDevice_Device(d))) {
         case OrtHardwareDeviceType_GPU: return "GPU";
         case OrtHardwareDeviceType_NPU: return "NPU";
@@ -203,7 +203,7 @@ bool dmlShared(Ort* ort, int adapter, std::string* err) {
 
 // --- one EP on a session options object -------------------------------------------------------------------------------
 
-void parseOptions(const std::string& text, std::vector<std::string>* keys, std::vector<std::string>* vals) {
+static void parseOptions(const std::string& text, std::vector<std::string>* keys, std::vector<std::string>* vals) {
     std::stringstream ss(text);
     for (std::string kv; std::getline(ss, kv, ';');) {
         const auto eq = kv.find('=');
@@ -212,7 +212,7 @@ void parseOptions(const std::string& text, std::vector<std::string>* keys, std::
 }
 
 // an EP compiled into the loaded ONNX Runtime library itself ("NvTensorRtRtx" -> "NvTensorRtRtxExecutionProvider")
-bool builtIn(Ort* ort, const std::string& legacy) {
+static bool builtIn(Ort* ort, const std::string& legacy) {
     char** names = nullptr;
     int n = 0;
     if (OrtStatus* s = ort->api->GetAvailableProviders(&names, &n)) { ort->api->ReleaseStatus(s); return true; }   // unknown: let it try
