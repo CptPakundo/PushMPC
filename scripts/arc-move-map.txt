@@ -61,8 +61,8 @@ bare _CSRC=
 # files included by another folder's CMake resolve relative paths against the includer
 base capture/capture.cmake vsplugin
 bare "dir": "
-# the strict "app" names scope is the companion app UI only (installer and updater moved under app/ are migrated code)
-literal schema/names.json "strictDirs": ["app", => "strictDirs": ["app/ui",
+# the strict "app" names scope stays the companion app (host and UI); installer and updater moved under app/ are migrated code
+literal schema/names.json "strictDirs": ["app", => "strictDirs": ["app/host", "app/ui",
 # a strict scope keeps the files it covered: filter's kRegRoot row leaves out routes/dshow/install (there before the move), and the
 # routes kSettingsKey row (new code only) leaves out the moved-in tools and tests (filter/tools, vsplugin/tests were never strict)
 literal schema/names.json { "dir": "routes/dshow", "ids": ["kRegRoot"] } => { "dir": "routes/dshow/src", "ids": ["kRegRoot"] }, { "dir": "routes/dshow/tools", "ids": ["kRegRoot"] }, { "file": "routes/dshow/CMakeLists.txt", "ids": ["kRegRoot"] }

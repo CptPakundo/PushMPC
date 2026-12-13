@@ -241,7 +241,7 @@ for (const s of scopes) {
     const r = scanDir(path.join(root, s.dir), root, sl, true, s.code);
     for (const x of r.hits) console.log(`  strict hit ${x.file}:${x.line} ${x.id} ${x.s}`);
     const what = (s.ids ? ` [${s.ids.join(', ')}]` : '') + (s.code ? ' code' : '');
-    ok(r.files > 0 || s.dir === 'app', `strict scope ${s.dir}/ exists and has files to scan (${r.files})`);
+    ok(r.files > 0, `strict scope ${s.dir}/ exists and has files to scan (${r.files})`);
     ok(r.hits.length === 0, `strict scope ${s.dir}/${what} (${r.files} files): no hard-coded listed name`);
 }
 
