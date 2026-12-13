@@ -630,6 +630,9 @@ private:
     // P676 (B1): Auto's next per-frame-cost cap code (pm::LadderCostNext: a cheaper plan at the running multiplier, method and
     // quality), 0 = none / pinned / not running FG. Written every Auto tick; the deliverer does not read it yet (B2: RungAvail.cost)
     std::atomic<int> m_ladderCostNext = 0; std::atomic<uint32_t> m_ladPreset = 0;   // a15: + Auto's policy (S12: its handle, policy_set.h Ref) beside it: the order the delivery side's rungs walk; S8c: seeded with the Auto side's base (m_appliedSettings) at the graph build, before any delivery tick
+    // S16 (P2c): THE read of the delivery side's walk policy (the rungs' order, the step names): one accessor, no inline copies
+    pm::WalkPolicy LadWalk() const { return pm::WalkPolicy{ pm::policy::Ref{ m_ladPreset.load() } }; }
+    const pm::LadderOrder& LadOrder() const { return pm::policy::OrderOf(LadWalk().v); }
     // CAD-22: Auto's Decide without the ladder cap plans a k above the cap (measured costs, its budget margin): the half's lift fits.
     // Written every Auto tick (false with no cap); the half's up gate reads it after a re-trip (pm::LadderHalfUpOk)
     std::atomic<bool> m_ladLiftFits = false;

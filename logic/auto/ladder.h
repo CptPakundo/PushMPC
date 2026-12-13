@@ -105,5 +105,13 @@ inline const char* LadderStepName(const LadderOrder& o, int code)
     const CostState* s = LadderAt(o, code);
     return o.rungs.empty() ? "per-frame cost" : o.rungs[s ? size_t(s->via) : 0].label.c_str();
 }
+// S16 (P2c): a move's name from its two states: the rung whose tier differs (an own up step need not undo the rung that entered `from`);
+// no difference or a code not in the table: from's name
+inline const char* LadderStepName(const LadderOrder& o, int from, int to)
+{
+    const CostState *a = LadderAt(o, from), *b = LadderAt(o, to);
+    for (size_t r = 0; a && b && r < o.rungs.size(); ++r) if (a->tier[r] != b->tier[r]) return o.rungs[r].label.c_str();
+    return LadderStepName(o, from);
+}
 
 } // namespace pm
