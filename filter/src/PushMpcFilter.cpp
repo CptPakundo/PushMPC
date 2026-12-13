@@ -804,7 +804,7 @@ void CPushMpcFilter::AutoLoop()
         using AX = pm::step::AutoExit; pm::step::AutoFacts af; AX ax = AX::Unset; pm::step::AutoOut ho;
         pm::AtExit autoShadow{ [&, cost0 = m_lastCostChangeQpc] {
             const int64_t t0 = Qpc(); const pm::step::AutoOut o = pm::step::AutoGate(af); const double us = QpcMs(Qpc() - t0) * 1000.0; ho.exit = ax; ho.costChanged = m_lastCostChangeQpc != cost0 && m_lastCostChangeQpc != 0;
-            if (m_autoShadow.Count(o == ho, us)) Log(std::format("Auto tick shadow (a10): the tick's one entry says exit {} retry {}/{}/{}/{} gate {} cost {} take {} seen {}/{:x}/{}, the tick took exit {} retry {}/{}/{}/{} gate {} cost {} take {} seen {}/{:x}/{}; entry {:.1f} us; mismatch {} of {} ticks", int(o.exit), o.retry.key, o.retry.tries, o.retry.nextMs, o.retry.asked, int(o.retryGate), o.costChanged, o.routeTake, int(o.ladSeen), o.ladSeenWord, o.heldAsk, int(ax), ho.retry.key, ho.retry.tries, ho.retry.nextMs, ho.retry.asked, int(ho.retryGate), ho.costChanged, ho.routeTake, int(ho.ladSeen), ho.ladSeenWord, ho.heldAsk, us, m_autoShadow.mism, m_autoShadow.ticks));
+            if (m_autoShadow.Count(o == ho, us)) Log(std::format("Auto tick shadow (a10): the tick's one entry says exit {} retry {}/{}/{}/{} gate {} cost {} take {} seen {}/{:x}/{} store {}, the tick took exit {} retry {}/{}/{}/{} gate {} cost {} take {} seen {}/{:x}/{} store {}; entry {:.1f} us; mismatch {} of {} ticks", int(o.exit), o.retry.key, o.retry.tries, o.retry.nextMs, o.retry.asked, int(o.retryGate), o.costChanged, o.routeTake, int(o.ladSeen), o.ladSeenWord, o.heldAsk, o.sameStore, int(ax), ho.retry.key, ho.retry.tries, ho.retry.nextMs, ho.retry.asked, int(ho.retryGate), ho.costChanged, ho.routeTake, int(ho.ladSeen), ho.ladSeenWord, ho.heldAsk, ho.sameStore, us, m_autoShadow.mism, m_autoShadow.ticks));
         } };
         if ((af.quick = m_quickPhase)) { ax = AX::Quick; continue; }   // fast start: Auto measures and decides on the full graph, after the handover
         if (!wnd || !IsWindow(wnd)) wnd = pm::PlayerWindow();
@@ -1390,9 +1390,9 @@ void CPushMpcFilter::AutoLoop()
             // R-RATE1: the graph this rate holds (steady, full groups): kept for a later return to this rate
             // P667: the tick's one ladder-word read. P718: the store revived (P667 had left it inside this comment, so the tick's exit
             // had become the store's condition) and gated as the restore is (P713: not under a cost ask or a latched hold)
-            const pm::LadderSameGraphOut sg = pm::LadderSameGraphTick(inputs, rateSerial == rateSeen, pm::LadderLiveRungOn(ladTickWord.pos),
-                                                                      ladTickWord.cap, ladTickWord.costAsk, plan.hold.latched);
-            if (sg.store) m_rateGraphs[rateKey] = { cur, c, s, d };
+            const pm::LadderSameGraphOut sg = pm::LadderSameGraphTick(inputs, af.rateSame = rateSerial == rateSeen, pm::LadderLiveRungOn(ladTickWord.pos),
+                                                                      ladTickWord.cap, ladTickWord.costAsk, af.latched = plan.hold.latched);
+            if ((ho.sameStore = sg.store)) m_rateGraphs[rateKey] = { cur, c, s, d };
             if (sg.leave) { ax = AX::SameLeave; continue; }
         }
         // P809: a held lowering's hold ended with no input: lands as the lowered-ask input (read before the clear below; one tick)

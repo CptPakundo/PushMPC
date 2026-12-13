@@ -148,6 +148,15 @@ inline bool AutoUpgradeHeldLadder(bool up, bool inputs, bool capOnlyInput, const
 // P713 (orchestrator 12-06 (d)): the R-RATE1 rate-graph restore and store bypass the upscaler cap and the hold: off while the word
 // carries a cost ask; also while the hold is latched (P713 addition: the new-graph gap, where the word's ask reads 0)
 inline bool LadderRateRestoreOk(int costAsk, int holdLatched) { return costAsk <= 0 && holdLatched < 2; }
+// P718 (orchestrator 12-06, revive): Auto's same-graph tick. store: the R-RATE1 store of the graph this rate holds (steady, full groups,
+// no live rung, no ladder cap, and not planned under a cost ask or a latched hold: the P713 gate). leave: the tick always ends there
+// (pre-P667 shape; P667 had put the store inside a comment, which made the tick's exit the store's condition and let the other ticks
+// fall through into the change path)
+struct LadderSameGraphOut { bool store = false, leave = true; };
+inline LadderSameGraphOut LadderSameGraphTick(bool inputs, bool rateSame, bool liveRungOn, int cap, int costAsk, int holdLatched)
+{
+    return { !inputs && rateSame && !liveRungOn && cap == 0 && LadderRateRestoreOk(costAsk, holdLatched), true };
+}
 // R-RATE1 (lifted from the tick): back at a rate this playback ran before (an input change that moved the rate, same settings and display)
 inline bool RateRecallAsks(bool inputsBase, bool rateMoved, bool same, int costAsk, int holdLatched) { return inputsBase && rateMoved && same && LadderRateRestoreOk(costAsk, holdLatched); }
 // P613: no half rung when it would change nothing: the ladder cap off and the applied multiplier already at or below the half

@@ -244,6 +244,7 @@ struct AutoFacts {
     bool lateral = false, contentChange = false, overNow = false, up = false, capOnlyInput = false, askLowered = false, inputsBase = false, partSame = true;
     SwapRetry retry{}; uint64_t retryKey = 0; double retryNowMs = 0.0; bool displayMoved = false;   // S2e: the retry state as the tick read it (before its At)
     bool swapOpen = false, preHoldSame = false; int64_t appliedEpoch = -1; int appliedAsk = 0;   // S3b: the ladder's cost-seen view (a swap open, the plan before the holds, the last apply's epoch and ask)
+    bool rateSame = false; int latched = 0;   // S3c: the same-graph store's view (the playback rate as Auto last saw it, the hold's latch)
     bool failed = false; double sinceFailedMs = 0.0; CostWaitFacts cost{};
 };
 inline bool NrKeepDue(bool inputs, bool routeDue, bool growStep, bool nrDue) { return ApplyPathOf(inputs, routeDue, growStep, nrDue, false) == ApplyPath::NrCut; }
@@ -255,10 +256,11 @@ inline InputTerms InputTermsOf(const AutoFacts& f) { return { f.capOnlyInput || 
 // S3a: the tick's output (as TickOut): the exit and the state the host carries: the swap retry after its gate (the facts' copy when the
 // gate is not reached; Asked at an apply of a due plan), its gate, and costChanged = the measured-cost path's 20 s restart (the host's stamp);
 // S3b: routeTake = the tick takes the route's reading as seen (the host's RouteSeen::Take); ladSeen = the ladder's cost-seen word: Store
-// ladSeenWord on the same graph (P690/P795), Unhold a held answer once the plan differs (the host's compare-exchange); heldAsk = the held ask after it
+// ladSeenWord on the same graph (P690/P795), Unhold a held answer once the plan differs (the host's compare-exchange); heldAsk = the held ask after it;
+// S3c: sameStore = the R-RATE1 store of the running graph for this rate (LadderSameGraphTick on the same graph)
 enum class LadderSeenAct : uint8_t { None, Store, Unhold };
 struct AutoOut {
-    AutoExit exit = AutoExit::Unset; SwapRetry retry{}; SwapRetry::Gate retryGate = SwapRetry::Gate::None; bool costChanged = false, routeTake = false;
+    AutoExit exit = AutoExit::Unset; SwapRetry retry{}; SwapRetry::Gate retryGate = SwapRetry::Gate::None; bool costChanged = false, routeTake = false, sameStore = false;
     LadderSeenAct ladSeen = LadderSeenAct::None; uint64_t ladSeenWord = 0; int heldAsk = 0;
     bool operator==(const AutoOut&) const = default;
 };
@@ -280,6 +282,7 @@ inline AutoOut AutoGate(const AutoFacts& f)
         const int code = t.costPending ? t.costAsk : 0; const bool held = code > 0 && LadderCostHeldNow(true, f.preHoldSame);
         o.ladSeen = LadderSeenAct::Store; o.heldAsk = held ? code : 0;
         o.ladSeenWord = LadderCostSeenPack({ t.epoch, code, LadderCostSameNow(true, f.swapOpen, t.epoch, f.appliedEpoch), LadderCostAppliedNow(t.epoch, code, f.appliedEpoch, f.appliedAsk), held });
+        o.sameStore = LadderSameGraphTick(f.inputs, f.rateSame, LadderLiveRungOn(t.pos), t.cap, t.costAsk, f.latched).store;
         return out(AutoExit::SameLeave, false, route);
     }
     o.ladSeen = LadderSeenAct::Unhold;   // P795: the plan differs: a held answer is taken back
