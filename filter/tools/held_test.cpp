@@ -2438,13 +2438,16 @@ static void TestStageCost()
               "stage cost: unstaged = the graph's span minus its measured stages (never negative; no span = not measured)");
         Check(std::fabs(sc::InsideMs(100, 7000, 1000, 1300, 1000000) - 0.3) < 1e-12 && sc::InsideMs(100, 7000, 50, 80, 1000000) == 0.0 && sc::InsideMs(100, 7000, 1000, 1300, 0) == 0.0,
               "stage cost: InsideMs = the part of a span another span of one clock covers, in ms; apart or no clock = 0");
-        s.pushGraph(0.12, 1.5, -1.0, 6.3 - sc::InsideMs(100, 7000, 1000, 1300, 1000000), 0.9, -1.0, -1.0, sc::InsideMs(1000, 1300, 1000, 1300, 1000000), 9.0, now);   // a 0.3 ms cut guard inside FG's span
-        s.pushGraph(0.10, 1.7, 0.2, 6.2, 1.0, -1.0, -1.0, -1.0, 7.0, now);   // the stages fill the span: unstaged 0 counts
+        s.pushGraph(0.12, 1.5, -1.0, 6.3 - sc::InsideMs(100, 7000, 1000, 1300, 1000000), 0.9, -1.0, -1.0, { true, 1000, 1300, 1000000 }, 9.0, now);   // a 0.3 ms cut guard inside FG's span
+        s.pushGraph(0.10, 1.7, 0.2, 6.2, 1.0, -1.0, -1.0, {}, 7.0, now);   // the stages fill the span: unstaged 0 counts
         s.pushNext({ 1.1, 1.3, -1.0, -1.0, -1.0, -1.0 }, now);           // a 3x group: Fg2, Fg3 measured
         Check(s.w[sc::FgNext].count(now) == 2 && s.w[sc::FgNext].pct(0.95, now) == 1.3, "stage cost: each further generated frame of a group is one fgNext event (unmeasured subframes skipped)");
         Check(s.graphFrames(now) == 2 && s.w[sc::Flow].count(now) == 1 && s.w[sc::Unstaged].count(now) == 2 && s.w[sc::VideoHdr].count(now) == 0
               && std::fabs(s.w[sc::Unstaged].pct(0.95, now) - 1.08) < 1e-9 && s.w[sc::CutGuard].count(now) == 1,
               "stage cost: a graph sample feeds its measured stages (the cut guard's test its own row, off FG's span only where inside it), the unstaged rest (0 included) and the frame count");
+        sc::Set nofg; nofg.pushGraph(0.1, 1.5, -1.0, -1.0, -1.0, -1.0, -1.0, { true, 1000, 1300, 1000000 }, 3.0, now);
+        Check(nofg.w[sc::CutGuard].count(now) == 1 && std::fabs(nofg.w[sc::Unstaged].pct(0.5, now) - 1.1) < 1e-9,
+              "stage cost: a cut guard span without measured FG counts on its own row and not in unstaged (as the span block shows it)");
         const std::string line = s.line("every 5 s", 0.31, 0.42, 64, now);
         const auto p = sc::ParseLine(line);
         const bool shape = line.rfind("stage cost (every 5 s; GPU ms per event over the last 20 s, p50/p95/n): color ", 0) == 0 && line.back() != ',';

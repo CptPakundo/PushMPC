@@ -2223,15 +2223,13 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             p.sourceFrameId = t.identity.sourceFrameId;
             p.colorMs = ms(GpuStage::Color); p.srMs = ms(GpuStage::Sr); p.fgBatchMs = ms(GpuStage::FgBatch); p.fg1Ms = ms(GpuStage::Fg1);
             p.graphMs = veyra::diagnostics::graphExecutionSpanMs(t).value_or(-1.0);
-            double guardMs = -1;
-            if (p.fgBatchMs > 0 && graph->cutGuardActive()) {   // A18-F3: the cut guard's test is not FG's cost (TakeGuard): its own row
-                const double inside = TakeGuard(t, GpuStage::FgBatch, p.fgBatchMs, guard);
-                TakeGuard(t, GpuStage::Fg1, p.fg1Ms, guard);
-                guardMs = guard.ms();
-                if (guardSpansLogged++ < 4)
-                    veyra::log::info("pushcore", guard.have ? std::format("cut guard: source frame {}: its test {:.3f} ms, {:.3f} ms of it inside frame generation's span (taken off its cost)", p.sourceFrameId, guardMs, inside)
-                                                            : std::format("cut guard: source frame {}: no span yet (frame generation's cost kept whole)", p.sourceFrameId));
-            }
+            // A18-F3: the cut guard's test is not FG's cost (TakeGuard, only where FG was measured); its own row: pushGraph
+            const bool fgTimed = p.fgBatchMs > 0;
+            const double inside = TakeGuard(t, GpuStage::FgBatch, p.fgBatchMs, guard);
+            TakeGuard(t, GpuStage::Fg1, p.fg1Ms, guard);
+            if (fgTimed && graph->cutGuardActive() && guardSpansLogged++ < 4)
+                veyra::log::info("pushcore", guard.have ? std::format("cut guard: source frame {}: its test {:.3f} ms, {:.3f} ms of it inside frame generation's span (taken off its cost)", p.sourceFrameId, guard.ms(), inside)
+                                                        : std::format("cut guard: source frame {}: no span yet (frame generation's cost kept whole)", p.sourceFrameId));
             p.nrMs = ms(GpuStage::Nr);
             if (p.nrMs < 0) {
                 double sum = -1;
@@ -2256,7 +2254,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             }
             // the stage block: the graph's stages of this source frame, its optical flow (the graph measures it; the
             // per-frame sample has no field for it) and what of the execution span no stage covers
-            stage.pushGraph(p.colorMs, p.srMs, ms(GpuStage::Flow), p.fgBatchMs, p.fg1Ms, p.videoHdrMs, p.nrMs, guardMs, p.graphMs);
+            stage.pushGraph(p.colorMs, p.srMs, ms(GpuStage::Flow), p.fgBatchMs, p.fg1Ms, p.videoHdrMs, p.nrMs, guard, p.graphMs);
             stage.pushNext({ ms(GpuStage::Fg2), ms(GpuStage::Fg3), ms(GpuStage::Fg4), ms(GpuStage::Fg5), ms(GpuStage::Fg6), ms(GpuStage::Fg7) });
             if (hlxGraph && !hlxFsrTest.recorded) {   // HLX FSR 4's self-test: the FSR upscaler measured on 240 frames
                 ++hlxFsrTest.seen;

@@ -15,13 +15,7 @@ inline constexpr GraphRow kGraphRows[] = {
     { veyra::diagnostics::GpuStage::Fg5, stagecost::FgNext }, { veyra::diagnostics::GpuStage::Fg6, stagecost::FgNext }, { veyra::diagnostics::GpuStage::Fg7, stagecost::FgNext },
     { veyra::diagnostics::GpuStage::VideoHdr, stagecost::VideoHdr },
 };
-// the cut guard's own span of one source frame (EnhanceGraph::cutGuardSpan: ticks at hz; have false = no guard, or not there yet):
-// one row (stagecost::CutGuard) in both views, the span block (AddGraphSpans) and the cost account (TakeGuard, ms)
-struct GuardSpan {
-    bool have = false;
-    uint64_t b = 0, e = 0, hz = 0;
-    double ms() const { return have ? stagecost::InsideMs(b, e, b, e, hz) : -1.0; }
-};
+using stagecost::GuardSpan;   // the cut guard's span: one row in the span block (here) and the cost account (StageCost.h)
 inline void AddGraphSpans(FrameSpans& spans, const veyra::diagnostics::GpuFrameTiming& t, const GuardSpan& guard) {
     using G = veyra::diagnostics::GpuStage;
     const auto measured = [&](G g) { return t.gpu[size_t(g)].state == veyra::diagnostics::SampleState::Measured; };

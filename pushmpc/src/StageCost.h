@@ -77,6 +77,13 @@ inline double InsideMs(uint64_t b, uint64_t e, uint64_t gb, uint64_t ge, uint64_
     const uint64_t lo = std::max(b, gb), hi = std::min(e, ge);
     return hz && hi > lo ? double(hi - lo) * 1000.0 / double(hz) : 0.0;
 }
+// the cut guard's span of one source frame (EnhanceGraph::cutGuardSpan: ticks at hz; have false = no guard, or not there yet): one row
+// (CutGuard) in both views, the span block (graph_spans.h AddGraphSpans) and the cost account (Set::pushGraph), whether FG was measured or not
+struct GuardSpan {
+    bool have = false;
+    uint64_t b = 0, e = 0, hz = 0;
+    double ms() const { return have ? InsideMs(b, e, b, e, hz) : -1.0; }
+};
 
 // measured ms of the last `span` (older samples describe another load), at most `cap` samples, never aged below `keep` (the
 // last known cost stays usable); a sample <= 0 or not finite is not a measurement
@@ -141,13 +148,15 @@ struct Set {
         if (first >= 0 && first <= total) { push(HeldTest, first, now); push(FlashTest, total - first, now); }
         else push(HeldTest, total, now);
     }
-    // the graph's per-source-frame sample: its stages (< 0 = not measured; fgBatch and fg1 without the cut guard's part) and execution span
-    void pushGraph(double color, double sr, double flow, double fgBatch, double fg1, double videoHdr, double nr, double guard, double graphMs,
+    // the graph's per-source-frame sample: its stages (< 0 = not measured; fgBatch and fg1 without the cut guard's part), the cut guard's
+    // span (its own row whenever it is there, as the span block shows it) and the execution span
+    void pushGraph(double color, double sr, double flow, double fgBatch, double fg1, double videoHdr, double nr, const GuardSpan& guard, double graphMs,
                    Clock::time_point now = Clock::now())
     {
+        const double g = guard.ms();
         push(Color, color, now); push(Sr, sr, now); push(Flow, flow, now); push(FgBatch, fgBatch, now); push(Fg1, fg1, now);
-        push(VideoHdr, videoHdr, now); push(CutGuard, guard, now);
-        const double u = UnstagedMs(graphMs, { color, sr, flow, fgBatch, nr, videoHdr, guard });
+        push(VideoHdr, videoHdr, now); push(CutGuard, g, now);
+        const double u = UnstagedMs(graphMs, { color, sr, flow, fgBatch, nr, videoHdr, g });
         if (u >= 0) push(Unstaged, std::max(u, 1e-6), now);   // 0 is a measurement here (the stages fill the span)
         frames.push_back(now);
         const auto cut = now - std::chrono::milliseconds(20000);
