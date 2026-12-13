@@ -47,6 +47,9 @@ typedef struct pm_engine_stats {
     double me_ms, gen_ms;    /* running means: motion (both ways) per pair, one generated frame */
 } pm_engine_stats;
 
+/* a typed HUD Lock word (the HudLock row's words and aliases, any case) as its PM_HUD_LOCK_ code; an unknown word = Auto's code
+ * and a note naming it in note (empty otherwise; an empty word is Auto, no note) */
+int pm_hud_lock_word(const char *word, char *note, size_t notesize);
 /* NULL on failure, with a reason in err */
 pm_engine *pm_engine_open(const pm_engine_cfg *cfg, char *err, size_t errsize);
 void pm_engine_close(pm_engine *e);

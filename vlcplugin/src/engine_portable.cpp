@@ -117,6 +117,14 @@ static void SetErr(char *err, size_t n, const std::string &s)
 // HUD Lock: pm_engine_cfg::hud_lock -> pushmpc::hud::Mode (0 off, 1 on, 2 Auto), and its name
 static int HudMode(int pm) { return pmvs::hudlock::FromTri(pm::wire::FromAbi(pm::settings::kAbi_hudLock, pm)); }   // as Kodi's engine
 static const char *HudName(int pm) { return pmvs::hudlock::ModeName(HudMode(pm)); }
+extern "C" int pm_hud_lock_word(const char *word, char *note, size_t notesize)
+{
+    int v = pm::wire::kUnset;
+    const std::string_view w = word ? word : "";
+    if (!w.empty() && !pm::wire::Parse(pm::settings::kTable[pm::settings::kRow_hudLock], w, v)) SetErr(note, notesize, "hud-lock \"" + std::string(w) + "\" not known: Auto");
+    else SetErr(note, notesize, "");
+    return pm::wire::ToAbi(pm::settings::kAbi_hudLock, v);
+}
 
 #ifdef PMVS_GPU
 static bool OpenGpu(pm_engine *e, const pm_engine_cfg *cfg, std::string &why, bool repair = false)
