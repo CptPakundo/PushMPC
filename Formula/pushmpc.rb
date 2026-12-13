@@ -192,7 +192,8 @@ class Pushmpc < Formula
     # to an app ("PushMPC Capture" in System Settings > Privacy & Security). Its own build folder with the GPU engine.
     if OS.mac?
       # the same pinned Vulkan-Headers and volk as the plugin's GPU engine (staged above)
-      system "cmake", "-S", "routes/vapoursynth", "-B", "build-capture", "-DPUSHMPC_APPLE=ON", "-DPMML_ORT_INCLUDE=#{ort}",
+      system "cmake", "-S", "routes/vapoursynth", "-B", "build-capture", "-DPUSHMPC_APPLE=ON",
+             "-DPMML_ORT_INCLUDE=#{ort}",
              "-DPMVS_VULKAN_HEADERS_DIR=#{gpu}/vulkan-headers", "-DPMVS_VOLK_DIR=#{gpu}/volk",
              "-DPMVS_GLSLANG=#{formula_opt_bin("glslang")}/glslangValidator", *std_cmake_args
       system "cmake", "--build", "build-capture", "--target", "pushmpc_capture", "capture_test", "--parallel"

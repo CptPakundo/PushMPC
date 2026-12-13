@@ -20,7 +20,8 @@
    variable is listed (a map anchor makes it a path). A "bare" context ending in a space is an argument, so it also matches
    quoted (-S "old") and in a quoted argument list ("-S", "old"); every quoted whole old top name left as it is gets listed.
 --check: change nothing; print what would be rewritten (0 after a complete move) with each bare-context rewrite's line, the
-review list, the unlisted variables, the quoted old names and every tracked file not scanned with its reason. Exit 1 if not 0.
+review list, the unlisted variables, the quoted old names, every tracked file not scanned with its reason, and every
+Formula line over brew audit's line limit. Exit 1 if a rewrite or an over-long Formula line is left.
 """
 import fnmatch, os, posixpath, re, subprocess, sys
 
@@ -318,4 +319,24 @@ for f, ln, t in quoted:
 print(f"not scanned (tracked files left as they are): {len(skipped)}")
 for f, why in skipped:
     print(f"  {f}: {why}")
-sys.exit(1 if CHECK and hits else 0)
+# a rewrite can push a formula line past brew audit's limit (apple run 49160300620): Homebrew's Library/.rubocop.yml
+# Layout/LineLength (Max 118, its AllowedPatterns) with rubocop's AllowHeredoc and AllowURI defaults
+RB_ALLOWED = ('#: ', ' url "', ' mirror "', ' plist_options ', ' executable: "', ' font "', ' homepage "', ' name "', ' pkg "',
+              ' pkgutil: "', '    sha256 cellar: ', '    sha256  ', '#{language}', '#{version.', ' "/Library/Application Support/',
+              '"/Library/Caches/', '"/Library/PreferencePanes/', ' "~/Library/Application Support/', '"~/Library/Caches/',
+              '"~/Library/Containers', '"~/Application Support')
+wide = []
+for f in (f for f in git("ls-files", "-z").split("\0")[:-1] if fnmatch.fnmatch(f, "Formula/*.rb")):
+    end = None  # inside a heredoc body: its closing word
+    for ln, line in enumerate(open(os.path.join(REPO, f), encoding="utf-8").read().split("\n"), 1):
+        if end:
+            end = None if line.strip() == end else end
+            continue
+        if len(line) > 118 and not any(p in line for p in RB_ALLOWED) and not re.search(r"https?://\S*$", line):
+            wide.append(f"{f}:{ln}: {len(line)}/118")
+        m = re.search(r"<<[~-]?([A-Z_]+)\b", line)
+        end = m.group(1) if m else None
+print(f"over the line limit (brew audit, Formula): {len(wide)}")
+for w in wide:
+    print("  width", w)
+sys.exit(1 if CHECK and (hits or wide) else 0)
