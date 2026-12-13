@@ -21,10 +21,14 @@ public:
         const GraphState* graph = nullptr; const DrainState* drain = nullptr; const GrainHoldState* grain = nullptr; const SourceInterval* interval = nullptr;
         std::function<int(const Pending&, const ReadyGraph&)> toGraph;   // the frame to the graph (processFrame)
         std::function<bool(double)> pastDeadline; std::function<bool(uint64_t, bool, bool)> planReady;
-        std::function<bool(bool, const pushmpc::held::DiffStats&)> repeatOf; std::function<HeldRoute::Reads()> routeReads; std::function<bool()> repairMode;
+        std::function<bool(bool, const pushmpc::held::DiffStats&)> repeatOf;
     };
     void reads(Reads on) { on_ = std::move(on); }
     int pump(bool final, bool noRead = false, bool deadlineOnly = false);
+    // what the route's gates read (HeldRoute::Reads), taken at each ask: the gate and warming change while a pump runs
+    HeldRoute::Reads routeReads() const;
+    // repair mode (VFG, the span stream running): held frames are repaired in place, every source frame goes to the graph with k outputs
+    bool repairMode() const;
     using HeldQueue::kMaxQueued; using HeldQueue::queued; using HeldQueue::oldest; using HeldQueue::startOver;
     using HeldQueue::fed; using HeldQueue::gateCarry; using HeldQueue::gateAdopt; using HeldQueue::gateRearm;
     void admit(const Pending& p) { pendingIn.push_back(p); }

@@ -29,7 +29,7 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
         bool isHeld = false, have2 = false, repeat = false;
         // the route not armed (the flash test only): both reads without a CPU wait unless one is due (HeldFrames.h
         // TransientReadMustWait); the same numbers in the same order, so the hold decision is unchanged
-        const bool lazy = route.transientOnly(on_.routeReads());
+        const bool lazy = route.transientOnly(routeReads());
         if (lazy) {
             // round 9: the rule one source interval ahead of the deadline, unless the test-only switch takes it out
             // (HeldReads::aheadOn: the reads then wait at the deadline itself, final)
@@ -57,7 +57,7 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
             const ArmedReadMode mode = ArmedReadModeOf(final, deadlineOnly, oldestQueued, pendingIn.size() + on_.grain->gmQHeldN(), pushmpc::HeldDetector::kResults);
             const bool wait = mode == ArmedReadMode::Wait;
             CellGrid grid;
-            const bool wantGrid = (repair.runs() || hold.sides().on) && route.retimingOn(on_.routeReads());
+            const bool wantGrid = (repair.runs() || hold.sides().on) && route.retimingOn(routeReads());
             if (p.tread.have1) d = p.tread.d1;   // read while the route was not armed (it armed since): kept, no grid (as a discontinuity)
             else if (!route.held.pending(p.seq)) { d = {}; testReads.absent(); }
             else {
@@ -98,7 +98,7 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
         // path dropped 264 frames and changed 9 real slots (frames whose small real change the strict test calls held).
         // Round 18: Animation On no longer opens it (ContentGate), as for the lay-ins
         const bool dropOk = RepairGate(haveSettings && route.animationGate(settings.heldFrames), true, repeat, route.cadenceLockedSeq.count(seq) != 0) != RepairGateWhy::Closed;
-        for (const auto& [gone, pts] : tested(isHeld && route.retimingOn(on_.routeReads()) && !on_.repairMode() && holdRetimeWanted() && dropOk, multiplier)) {
+        for (const auto& [gone, pts] : tested(isHeld && route.retimingOn(routeReads()) && !repairMode() && holdRetimeWanted() && dropOk, multiplier)) {
             ++st.heldDropped;
             if (!pts) continue;
             route.routeProof(gone, *pts, "a wholly held frame, its span re-timed whole");
@@ -117,7 +117,7 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
             if (const int rr = repair.repairAdvance(done); rr != PUSHCORE_OK) return rr;
             if (!done) { heldBy = PumpLedger::kHeadRepair; break; }
             auto [p, r] = repair.take();
-            on_.hold->holdAnimNow = route.retimingOn(on_.routeReads()) && route.animationGate(settings.heldFrames);   // round 17: no whole-frame share alone (DrawnEvidence)
+            on_.hold->holdAnimNow = route.retimingOn(routeReads()) && route.animationGate(settings.heldFrames);   // round 17: no whole-frame share alone (DrawnEvidence)
             const int rc = on_.toGraph(p, r);
             if (rc != PUSHCORE_OK) return rc;
             continue;
@@ -127,7 +127,7 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
         // source repair: a frame goes to the graph once the frames its parts' next drawings could be in are classified
         // P437 (HeldFrames.h PlanGateDeadline): in a drain the plan gate takes the presentation deadline too (the armed
         // reads keep their drain mode); pastDeadline() is asked only while draining
-        if (on_.repairMode() || route.holdActive(on_.routeReads())) {
+        if (repairMode() || route.holdActive(routeReads())) {
             const bool draining = drainGate.On();
             const bool planDeadline = PlanGateDeadline(final, deadlineOnly, draining, draining && on_.pastDeadline(0.0));
             const uint64_t goneBefore = planner.deadlineGone();
@@ -141,7 +141,7 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
                     r.seq, msSince(ledger.p437Since), planner.deadlineGone() != goneBefore ? "released at its deadline without it" : "its plan came", queued(repair.busy())));
             ledger.p437Seq = UINT64_MAX;
         }
-        else if (route.transientOnly(on_.routeReads()) && !TransientReady(r.seq, final, marks.tAnyStat, marks.tLastStat)) break;   // the live flash test's look-ahead
+        else if (route.transientOnly(routeReads()) && !TransientReady(r.seq, final, marks.tAnyStat, marks.tLastStat)) break;   // the live flash test's look-ahead
         std::optional<Pending> got = take();
         if (!got) continue;
         Pending& p = *got;
@@ -149,15 +149,15 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
         // a 96-frame gate on wholly held frames: 3 of 300 frames on TV anime, where an offline replay finds 400 of 900).
         // Round 7: the repair runs as a sequence (SourceRepairStage::begin, then repairAdvance at the top of this loop); the frame
         // goes to the graph once every step's lay-in was issued (on the old path in the same pass)
-        if (on_.repairMode() && r.gap == 1) { repair.begin(std::move(p), r); continue; }
-        else if (route.holdActive(on_.routeReads())) {   // the hold plans only (no repair)
+        if (repairMode() && r.gap == 1) { repair.begin(std::move(p), r); continue; }
+        else if (route.holdActive(routeReads())) {   // the hold plans only (no repair)
             PlanResult hp;
             // P44: Camera only runs no source repair, so the drawn evidence (the only input of the content gate, holdAnimNow
             // below) is pushed here, once per frame with a plan as repairWith does. Scoped to Camera only: a Full graph
             // without the repair (no span stream) keeps its behaviour
-            if (hold.takePlan(planner, route, marks, settings.heldFrames, p.seq, hp) && !on_.repairMode() && cameraOnlyEvidence()) route.pushDrawnEvidence(hp, p.seq, p.pts, planner.trace());
+            if (hold.takePlan(planner, route, marks, settings.heldFrames, p.seq, hp) && !repairMode() && cameraOnlyEvidence()) route.pushDrawnEvidence(hp, p.seq, p.pts, planner.trace());
         }
-        else if (route.transientOnly(on_.routeReads())) {
+        else if (route.transientOnly(routeReads())) {
             const HoldPlan tp = marks.transientPlan(p.seq, hold.sides().mode[0], hold.sides().flags[0]);
             ++marks.tPairs;
             if (tp.whole) {
@@ -168,7 +168,7 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
             }
             hold.taken(p.seq, tp, tp);
         }
-        on_.hold->holdAnimNow = route.retimingOn(on_.routeReads()) && route.animationGate(settings.heldFrames);
+        on_.hold->holdAnimNow = route.retimingOn(routeReads()) && route.animationGate(settings.heldFrames);
         const int rc = on_.toGraph(p, r);
         if (rc != PUSHCORE_OK) return rc;
     }
@@ -187,11 +187,17 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
 }
 void HeldPump::headHeldAccount(int why) {
     PumpLedger& l = *on_.ledger;
-    if (!on_.route->retimingOn(on_.routeReads())) { l.headWhy = -1; return; }
+    if (!on_.route->retimingOn(routeReads())) { l.headWhy = -1; return; }
     const auto now = Clock::now();
     if (l.headWhy >= 0) l.headMs[l.headWhy] += std::chrono::duration<double, std::milli>(now - l.headSince).count();
     l.headWhy = why; l.headSince = now; ++l.headN[why];
 }
+HeldRoute::Reads HeldPump::routeReads() const {
+    const OpenConfig& c = *on_.config;
+    return { c.haveSettings, c.haveSettings ? uint32_t(c.settings.heldFrames) : 0u, on_.shape->fg && on_.shape->multiplier >= 2, on_.hold->hold.sides().on,
+             on_.hold->hold.transientsWanted(), routeGate.Armed() };
+}
+bool HeldPump::repairMode() const { return on_.route->retimingOn(routeReads()) && on_.repair->runs(); }
 bool HeldPump::cameraOnlyEvidence() const { const auto& s = on_.hold->hold.sides(); return pushmpc::held::CameraOnlyEvidence(s.on, s.mode[0], s.mode[1]); }
 bool HeldPump::holdRetimeWanted() const { const auto& s = on_.hold->hold.sides(); return !s.on || (s.mode[0] == pushmpc::held::AnimMode::Full && s.mode[1] == pushmpc::held::AnimMode::Full); }
 HeldPump::Snapshot HeldPump::snapshot(uint64_t headSeq) const {

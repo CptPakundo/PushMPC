@@ -813,8 +813,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (r && repeatCad.Repeats() == 1 && !flashOnly()) veyra::log::info("pushcore", std::format("held-frame test: a phase-locked repeat found (mean change {:.2f} codes, under half of the frames before it): repeated frames are re-timed as held from here", d.meanCodes()));
         return r;
     }
-    // what the route's gates read of the core (HeldRoute::Reads), taken at each ask: the gate and warming change while a pump runs
-    Reads routeReads() const { return { haveSettings, haveSettings ? uint32_t(settings.heldFrames) : 0u, fg && multiplier >= 2, hold.sides().on, hold.transientsWanted(), pump.gate().Armed() }; }
+    Reads routeReads() const { return pump.routeReads(); }   // the held pump owns what the route's gates read
     bool heldRoute() const { return haveSettings && settings.heldFrames != 0 && !flashOnly(); }
     static double p419Ms(Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); }
     static double p419Threshold() { static const double t = [] { const char* e = std::getenv("PUSHMPC_TEST_STALL_LOG_MS"); return e && *e ? std::atof(e) : 20.0; }(); return t; }
@@ -915,9 +914,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     void stageLog(const char* why) {
         veyra::log::info("pushcore", stage.line(why, deband.pass().pctMs(0.5), deband.pass().pctMs(0.95), deband.pass().samples()));
     }
-    // Repair mode (VFG, the span stream running): held frames are repaired in place and every source frame goes to the
-    // graph with k outputs; nothing is dropped and no pair spans more than one source frame.
-    bool repairMode() const { return retimingOn(routeReads()) && repair.runs(); }
+    bool repairMode() const { return pump.repairMode(); }
     bool repairOn() const { return repairMode(); }
     // this graph will run the source repair (decided before the build: the graph is then built at k)
     bool repairPlanned() const {
@@ -3324,7 +3321,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         core->pump.reads({ core, &core->testReads, core, core, core, core, &core->repair, &core->planner, core, &core->gateFeed, core, core, core, core, core, core,   // the held pump (held_pump.h)
             [core](const Pending& p, const ReadyGraph& r) { return core->processFrame(p.slot, p.copyValue, p.pts, p.flags, p.haveTiming ? &p.timing : nullptr, r.multiplier, r.gap, r.k, p.seq, Clock::now()); },
             [core](double a) { return core->pastDeadline(a); }, [core](uint64_t s, bool f, bool d) { return core->planReady(s, f, d); },
-            [core](bool c, const pushmpc::held::DiffStats& d) { return core->repeatOf(c, d); }, [core] { return core->routeReads(); }, [core] { return core->repairMode(); } });
+            [core](bool c, const pushmpc::held::DiffStats& d) { return core->repeatOf(c, d); } });
         core->stream = *stream; core->intervalMeter.Reset(); core->measuredIntervalMs = 0.0;
         core->dataDir = config->dataDir ? std::wstring(config->dataDir) : (veyra::runtime::userDataDirectory() / L"user-data-2.0.0").wstring();
         core->runtimeDir = config->runtimeDir && *config->runtimeDir ? std::wstring(config->runtimeDir) : veyra::runtime::localRuntimeDirectory().wstring();
