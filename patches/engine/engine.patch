@@ -859,7 +859,7 @@ index 0f501aa8..ad0d5747 100644
  
  } // namespace veyra::pipeline
 diff --git a/include/veyra/pipeline/EnhanceGraph.h b/include/veyra/pipeline/EnhanceGraph.h
-index bcfd919c..c7c623e2 100644
+index bcfd919c..d1ae7031 100644
 --- a/include/veyra/pipeline/EnhanceGraph.h
 +++ b/include/veyra/pipeline/EnhanceGraph.h
 @@ -1,11 +1,16 @@
@@ -1143,7 +1143,7 @@ index bcfd919c..c7c623e2 100644
 +    void pushMpcGuardFlowEarly(ID3D12GraphicsCommandList* list,bool haveFlow,bool guardFlowLate);
 +    void pushMpcNrCutReset(bool reset,uint64_t sourceFrameId);
 +    void pushMpcPairTest(ID3D12GraphicsCommandList* list,uint32_t parity,bool fgBackendAvailable,bool resetFg,bool reset);
-+    bool pushMpcGuardFlowLate(ID3D12GraphicsCommandList*& list,uint32_t slot,Status& st,bool haveFlow);
++    bool pushMpcGuardFlowLate(ID3D12GraphicsCommandList*& list,uint32_t& slot,Status& st,bool haveFlow);
 +    void pushMpcVsrAfterChecks();
 +    void pushMpcLeaveShareLists(bool& featuresReleased);
      // RTX 40 series: opens the Blackwell-only multi-frame gate in the mapped
@@ -12755,7 +12755,7 @@ index 00000000..08057f16
 +}   // namespace veyra::pipeline
 diff --git a/src/pipeline/PushMpcGraphPasses.cpp b/src/pipeline/PushMpcGraphPasses.cpp
 new file mode 100644
-index 00000000..9f9d07be
+index 00000000..c571c88f
 --- /dev/null
 +++ b/src/pipeline/PushMpcGraphPasses.cpp
 @@ -0,0 +1,282 @@
@@ -13020,7 +13020,7 @@ index 00000000..9f9d07be
 +}
 +    // PushMPC (local addition): the deferred flow (guard-only, or 2.2.3's border-guard deferral); wait for it here
 +    // (GPU-side), then hand it to the cut guard before frame generation
-+bool EnhanceGraph::pushMpcGuardFlowLate(ID3D12GraphicsCommandList*& list,uint32_t slot,Status& st,bool haveFlow){
++bool EnhanceGraph::pushMpcGuardFlowLate(ID3D12GraphicsCommandList*& list,uint32_t& slot,Status& st,bool haveFlow){
 +        CutGuard* guard=cutSource();
 +        if(guard){
 +            if(haveFlow&&nvof_){
