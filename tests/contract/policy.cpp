@@ -190,21 +190,21 @@ LOGIC_MODULE(policy) {
         return {};
     };
     auto same = [](const Edge& a, const Edge& b) { return a.set() && a.type == b.type && a.from == b.from && a.to == b.to; };
-    const pm::LadderPos full{}, half{ 0, false, true }, x2{ 1, false, false }, none{ 2, false, false };
+    const pm::LadderPos top0{}, half{ 0, false, true }, x2{ 1, false, false }, none{ 2, false, false };
     const pm::RungAvail halfOnly{ false, 4 }, neither{}, both{ true, 4 };
     struct LRow { const char* name; pm::LadderPos pos; pm::RungAvail av; bool down, swapsDown; Edge gapPin; };
     const LRow lrows[] = {
-        { "full -> half", full, halfOnly, true, true, {} },
+        { "full -> half", top0, halfOnly, true, true, {} },
         { "half -> 2X", half, halfOnly, true, true, {} },
         { "2X -> none", x2, halfOnly, true, true, {} },
-        { "full -> 2X (no half-step)", full, neither, true, true, {} },
+        { "full -> 2X (no half-step)", top0, neither, true, true, {} },
         { "none -> 2X", none, halfOnly, false, true, {} },
         { "2X -> half", x2, halfOnly, false, true, {} },
         { "half -> full", half, halfOnly, false, true, {} },
         { "2X -> full (no half-step)", x2, neither, false, true, {} },
-        { "EXPECTED-GAP a15d: full -> rung 2 (the evaluator takes the half)", full, both, true, true, { "fg.multiplier", 0, 1 } },
+        { "EXPECTED-GAP a15d: full -> rung 2 (the evaluator takes the half)", top0, both, true, true, { "fg.multiplier", 0, 1 } },
         { "EXPECTED-GAP a15d: half -> rung 2 on the way up (the evaluator takes full)", half, both, false, true, { "fg.multiplier", 1, 0 } },
-        { "EXPECTED-GAP a15d: the swap rungs behind a live rung (the evaluator gives up the anime upscaler first)", full, halfOnly, true, false, { "upscale.anime", 0, 1 } },
+        { "EXPECTED-GAP a15d: the swap rungs behind a live rung (the evaluator gives up the anime upscaler first)", top0, halfOnly, true, false, { "upscale.anime", 0, 1 } },
     };
     int presetsRun = 0, equalRows = 0, gapRows = 0;
     for (auto& f : builtin::kFiles) {
@@ -221,7 +221,7 @@ LOGIC_MODULE(policy) {
             if (r.gapPin.set() ? !same(got.edge, r.gapPin) : !eq) std::printf("policy table %s / %s: got %s %d->%d (%s)\n", f.id, r.name, got.edge.type.c_str(), got.edge.from, got.edge.to, got.why.c_str());
         }
         // rules rows (spec notes-p4 A), same state: everything at the top, the half-step there
-        const State top = at(full, halfOnly, false);
+        const State top = at(top0, halfOnly, false);
         const Effective anime0 = [](const Edge& e) { return Estimate{ e.type == "upscale.anime" ? 0.0 : 1.0, 1.0, Confidence::Measured }; };
         Answer a = nextDown(T, P, top, anime0);                       // a non-effective edge (measured saving 0) passes through
         CHECK(same(a.edge, { "upscale.level", 0, 1 }) && a.why.find("saves nothing") != std::string::npos);
