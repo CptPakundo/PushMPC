@@ -652,9 +652,7 @@ function Test-XessWanted {
         if ($o) { $off++ }
     }
     if ($off -ge 2) { return $false }
-    if ($GpuVendor -eq 'Intel') { return $true }
-    # no RTX (DLSS-G / VFG / RTX VSR) and no RX 6000+ (FSR 4.1 upscaling): XeSS is a candidate there, measured by Auto
-    return (Get-GpuFamily (Get-GpuInfo)) -in @('GTX', 'RX 5000', 'Radeon', 'other GPU')
+    return [bool]$PmGpuFamilies[(Get-GpuFamily (Get-GpuInfo))].xess   # the families where the core's Auto tries XeSS SR (schema/gpu.json)
 }
 function Add-XessSdk([string]$dest) {
     if (-not (Test-XessWanted)) { return }
