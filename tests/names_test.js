@@ -277,7 +277,7 @@ if (ri > 0 && process.argv[ri + 1]) fs.writeFileSync(process.argv[ri + 1], rest.
     ok(rejects([row('a', { experimental: 'no' })], 'experimental must be'), 'a non-boolean experimental flag is rejected');
     const part = (id, applies) => ({ id, type: 'engine', provision: 'auto', requires: [], applies, source: { pin: 'runtime-pins.json', key: 'FidelityFX' } });
     ok(rejects([part('x', { fact: 'noSuchFact' })], "applies fact 'noSuchFact' is not a gpu.json column"), 'a catalogue row naming an unknown gpu.json fact is rejected');
-    ok(rejects([Object.assign(part('x', {}), { source: { pin: 'runtime-pins.json', key: 'NoSuchKey' } })], 'is not a scripts/ executor or a pin file + key'),
+    ok(rejects([Object.assign(part('x', {}), { source: { pin: 'runtime-pins.json', key: 'NoSuchKey' } })], 'is not a scripts/ pin file + key'),
         'a catalogue row with an unknown pin key is rejected');
     fs.rmSync(ctmp, { recursive: true, force: true });
     const H = 'A'.repeat(64), e = (name, more) => Object.assign({ name, version: '1', url: 'x.zip', sha256: H }, more);

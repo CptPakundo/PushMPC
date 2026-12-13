@@ -18,7 +18,7 @@ inline constexpr Item kCatalogue[] = {
     { "filter", Type::Core, Provision::Required, "core", "", "", "", "release", false, "filter", "" },
     { "plexnative", Type::Route, Provision::Offer, "", "", "", "", "release", false, "plexnative", "" },
     { "vsplugin", Type::Route, Provision::Offer, "", "", "", "", "release", false, "vsplugin", "" },
-    { "xess", Type::Engine, Provision::Auto, "runtime", "xess", "", "XessFg|XessSr", "executor:xess-fetch.ps1", false, "runtime/runtime_local/intel/experimental", "" },
+    { "xess", Type::Engine, Provision::Auto, "runtime", "xess", "", "XessFg|XessSr", "pin:xess-pin.json#files", false, "runtime/runtime_local/intel/experimental", "" },
     { "zluda-vsr", Type::Engine, Provision::Auto, "runtime", "zludaVsr", "AMD", "ZludaVsr", "pin:nvidia-vfx-pin.json#wheels", false, "runtime/runtime/zluda-vsr", "" },
     { "dlssg-port", Type::Engine, Provision::Auto, "runtime", "dlssgPort", "NVIDIA", "@dlssgPort", "pin:dlssg-port-pin.json#zip", true, "runtime/runtime/experimental/community/dlssg-sm75", "" },
     { "helixsr-fg", Type::Engine, Provision::Auto, "runtime", "hlxFg", "", "HelixFg", "pin:runtime-pins.json#HelixSR.parts.Fg", true, "runtime/runtime_local/community/helixsr", "" },

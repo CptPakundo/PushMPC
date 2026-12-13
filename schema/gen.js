@@ -343,8 +343,8 @@ function loadComponents(file) {
             slots.add(r.rollback);
         } else {
             const s = r.source || {}, a = r.applies || {};
-            if (s.executor ? !fs.existsSync(path.join(root, 'scripts', s.executor)) : !(s.pin && s.key && fs.existsSync(path.join(root, 'scripts', s.pin)) && pinPart(s.pin, s.key) !== undefined))
-                fail(r, `source ${JSON.stringify(r.source)} is not a scripts/ executor or a pin file + key`);
+            if (!(s.pin && s.key && fs.existsSync(path.join(root, 'scripts', s.pin)) && pinPart(s.pin, s.key) !== undefined))
+                fail(r, `source ${JSON.stringify(r.source)} is not a scripts/ pin file + key`);
             if (!K.provision.includes(r.provision)) fail(r, `provision '${r.provision}' not in catalogue.provision`);
             for (const k of Object.keys(a)) if (!['fact', 'package', 'unlocks'].includes(k)) fail(r, `applies.${k} is not a selector`);
             const named = [a.fact && a.fact.split('=')[0], ...(a.unlocks || []).filter((u) => u.startsWith('@')).map((u) => u.slice(1))].filter(Boolean);
@@ -427,7 +427,7 @@ function genCatalogueH(c) {
     const val = (v) => (v === true ? '1' : v === false || v === 0 || v === '' ? null : String(v));
     const facts = [...g.families.flatMap((f, i) => Object.entries(f).filter(([k, v]) => !skip.has(k) && val(v)).map(([k, v]) => `    { ${i}, "", ${q(k)}, ${q(val(v))} },`)),
         ...g.chips.flatMap((ch) => Object.entries(ch).filter(([k, v]) => !skip.has(k) && val(v)).map(([k, v]) => `    { -1, ${q(ch.name)}, ${q(k)}, ${q(val(v))} },`))];
-    const src = (r) => (isRelease(r) ? 'release' : r.source.executor ? `executor:${r.source.executor}` : `pin:${r.source.pin}#${r.source.key}`);
+    const src = (r) => (isRelease(r) ? 'release' : `pin:${r.source.pin}#${r.source.key}`);
     const prov = (r) => (isRelease(r) ? (r.install === 'required' ? 'required' : 'offer') : r.provision);
     return [`// ${CHEAD}`, '// The component catalogue (CM1): every row of schema/components.json in apply order, and the named facts its applies',
         '// selectors read (every schema/gpu.json family / chip column; a chip row wins over its family\'s). Read by logic/components/components.h.',

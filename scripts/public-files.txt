@@ -107,6 +107,7 @@ scripts/cmake-configure.cmd
 cmake/**
 scripts/test-vfg16-mpchc.ps1
 scripts/xess-fetch.ps1
+scripts/xess-pin.json
 scripts/dlssg-port-pin.json
 scripts/runtime-pins.json
 capture/**
