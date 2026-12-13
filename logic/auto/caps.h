@@ -68,8 +68,8 @@ inline constexpr CardRow kCards[] = { { L"5090", 1.0 }, { L"4090", 1.0 }, { L"50
     { L"2070", 5.5 }, { L"2060", 8.0 }, { L"9070 XT", 2.2 }, { L"9070", 2.6 }, { L"9060", 4.0 }, { L"7900", 2.4 }, { L"7800", 3.5 }, { L"7700", 4.0 },
     { L"7600", 6.0 }, { L"6900", 3.5 }, { L"6800", 4.0 }, { L"6700", 5.5 }, { L"6600", 7.5 }, { L"5700", 8.0 } };
 // The table's fill: vendor id + name -> family by gpu_table.h's rows (NVIDIA families iff 0x10DE, AMD iff 0x1002, kIntel iff 0x8086), the one
-// such rule; Setup runs the same rows (pm_gpu.ps1). Not yet the only vendor-id reader: core_library, osd, corehost, vrr policy, dmlVfgDecide
-// and mpv's own copy of this rule move to it next.
+// such rule; Setup runs the same rows (pm_gpu.ps1), mpv's engine reads it (assumed_gpu.h). Not yet the only vendor-id reader: core_library,
+// osd, corehost, vrr policy, dmlVfgDecide move to it next.
 inline uint32_t FamilyOf(uint32_t vendorId, const std::wstring& name)
 {
     for (const auto& r : gpu::kNames)

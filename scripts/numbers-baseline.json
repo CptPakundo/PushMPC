@@ -90,7 +90,7 @@
     "mpvnative/engine/content_tap.h": 1,
     "mpvnative/engine/core_out_map.h": 1,
     "mpvnative/engine/cpu_backend.cpp": 6,
-    "mpvnative/engine/d3d11_backend.cpp": 23,
+    "mpvnative/engine/d3d11_backend.cpp": 22,
     "mpvnative/engine/d3d11_content.h": 7,
     "mpvnative/engine/ml_backend.cpp": 15,
     "mpvnative/engine/ml_pme_backend.cpp": 4,
