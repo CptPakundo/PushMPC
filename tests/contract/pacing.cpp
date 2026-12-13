@@ -23,7 +23,8 @@ struct Stretch { double ms; int count; bool seek; double rate, plan, cur; int k;
 
 LOGIC_MODULE(pacing) {
     // pacing record: lateness = handoff - due (> 0 late); slack = due - ready, < 0 when the picture was ready only after it was due
-    CHECK(measure::PacingRecord{ 100, 70, 104 }.Lateness() == 4 && measure::PacingRecord{ 100, 70, 104 }.Slack() == 30 && measure::PacingRecord{ 100, 120, 125 }.Slack() == -20);
+    const measure::PacingRecord early{ 100, 70, 104 }, readyLate{ 100, 120, 125 };
+    CHECK(early.Lateness() == 4 && early.Slack() == 30 && readyLate.Slack() == -20);
     const int vfgCeiling = MaxMultiplier(FgMethod::Vfg, Caps{});
     const double fps24and25[] = { 1000.0 / kMs24, 25.0 };
     const double fps24and30[] = { 1000.0 / kMs24, 1000.0 / kMs30 };
