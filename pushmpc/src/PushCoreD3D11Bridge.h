@@ -52,6 +52,7 @@ public:
     ID3D12Device* d12() const { return d12_.Get(); }
     uint32_t vendorId() const { return vendor_; }
     uint32_t deviceId() const { return deviceId_; }
+    uint32_t family() const { return family_; }   // pm::GpuFamily (logic/auto/caps.h FamilyOf)
     const std::wstring& adapterName() const { return adapterName_; }
     uint64_t adapterLuid() const { return luid_; }
     bool hasVideo() const { return vdev_ != nullptr; }
@@ -88,7 +89,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11VideoContext1> vctx_;
     Microsoft::WRL::ComPtr<ID3D12Device> d12_;
     HANDLE event_ = nullptr;
-    uint32_t vendor_ = 0, deviceId_ = 0;
+    uint32_t vendor_ = 0, deviceId_ = 0, family_ = 0;
     uint64_t luid_ = 0;
     std::wstring adapterName_;
     std::string videoWhy_;
