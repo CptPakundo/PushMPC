@@ -397,13 +397,13 @@ pmu::UnlockDecision gtx16VsrDecision(const DXGI_ADAPTER_DESC1& d, bool files) {
 // TU117 (no tensor cores: the same SM 7.5 instruction set, the matrix work runs on their FP16 units, as for Gtx16Vsr;
 // unproven upstream, so only the self-test decides)
 bool turingPortGpu(uint32_t vendor, uint32_t device, uint32_t fam) {
-    return vendor == 0x10DE && (fam == PUSHCORE_FAMILY_RTX20 || pmu::IsTu116(vendor, device) || pmu::IsTu117(vendor, device));
+    return fam == PUSHCORE_FAMILY_RTX20 || pmu::IsTu116(vendor, device) || pmu::IsTu117(vendor, device);
 }
 // The port's unlock on this GPU: TuringDlssg (RTX 20 / GTX 16: the port is the only DLSS-G), AmpereDlssg (RTX 30: the port
 // next to DlssgTransfusion, pmu::ChooseDlssgRoute), Count = the port does not serve this GPU
 pmu::Unlock portUnlockFor(uint32_t vendor, uint32_t device, uint32_t fam) {
     if (turingPortGpu(vendor, device, fam)) return pmu::Unlock::TuringDlssg;
-    if (vendor == 0x10DE && fam == PUSHCORE_FAMILY_RTX30) return pmu::Unlock::AmpereDlssg;
+    if (fam == PUSHCORE_FAMILY_RTX30) return pmu::Unlock::AmpereDlssg;
     return pmu::Unlock::Count;
 }
 pmu::SelfTest readSelfTest(pmu::Unlock u, const std::wstring& key) {   // logs the one-time clear of a pre-12-08 crash FAIL
@@ -439,12 +439,11 @@ std::atomic<int> gDlssgLatch{int(pmu::DlssgRoute::None)};
 // Both are unproven on these cards by their author ("expected"), so each runs only after its self-test on this adapter
 // + driver (unlocks HelixFg / HlxFsr4; off: PUSHMPC_DISABLE_HELIXFG=1 / PUSHMPC_DISABLE_HLXFSR4=1 or Unlocks\<Name> = 0).
 bool helixFgGpu(uint32_t vendor, uint32_t fam) {
-    if (vendor == 0 || vendor == 0x1414) return false;   // no hardware GPU (WARP)
-    return !(vendor == 0x10DE && pm::Rtx(fam));
+    return pm::HardwareGpu(vendor) && !pm::Rtx(fam);
 }
-int hlxFsr4Kind(uint32_t vendor, uint32_t fam) {   // 2 = Full (RX 5000), 1 = Lite (GTX), 0 = not here
+int hlxFsr4Kind(uint32_t fam) {   // 2 = Full (RX 5000), 1 = Lite (GTX), 0 = not here
     if (fam == PUSHCORE_FAMILY_RDNA1) return 2;
-    if (vendor == 0x10DE && fam == PUSHCORE_FAMILY_GTX) return 1;
+    if (fam == PUSHCORE_FAMILY_GTX) return 1;
     return 0;
 }
 std::filesystem::path helixRoot() { return pmhelix::Root(veyra::runtime::localDataDirectory()); }
@@ -487,7 +486,7 @@ pushmpc::dmlvfg::Decision dmlVfgDecide(uint32_t realVendor, uint32_t device, con
     const bool files = f.compiledIn && f.dmlOrt && f.modelDll && f.shaders;
     const bool off = pmu::ReadUnlockMode(pmu::Unlock::DmlVfg) == pmu::UnlockMode::Off;
     bool allows = false;
-    const bool nativeVfg = vendor == 0x10DE && !pushmpc::dmlvfg::NvidiaNoNativeVfg(vendor, family);
+    const bool nativeVfg = pm::NativeVfg(family) && !dmlVfgTestAny();
     if (!nativeVfg && !off && files) {
         const pmu::UnlockDecision u = communityDecision(pmu::Unlock::DmlVfg, realVendor, device, luid, true, L"DirectML VFG is not installed");
         allows = u.on || u.runSelfTest;
@@ -516,8 +515,7 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
     { const std::string n = pm::stored::Bytes(name); std::snprintf(c.adapter, sizeof(c.adapter), "%s", n.c_str()); }
     const std::filesystem::path data = veyra::runtime::localDataDirectory(), fsr = data / L"amd" / L"fidelityfx";
     const bool fsrLoader = fileExists(fsr / L"amd_fidelityfx_loader_dx12.dll");
-    const bool nvidia = v == 0x10DE, rtx = pm::Rtx(fam), amd = v == 0x1002;
-    const bool vfgHw = nvidia && (fam == PUSHCORE_FAMILY_RTX50 || fam == PUSHCORE_FAMILY_RTX40 || fam == PUSHCORE_FAMILY_RTX30);
+    const bool nvidia = pm::NvidiaRuntimes(fam), rtx = pm::Rtx(fam), amd = pm::AmdRuntimes(fam), vfgHw = pm::NativeVfg(fam);
     auto set = [&](uint32_t bit, bool hardware, bool files, const char* needHw, const char* needFiles) {
         if (hardware) c.hardware |= 1u << bit;
         if (hardware && files) { c.available |= 1u << bit; c.reason[bit][0] = 0; return; }
@@ -541,7 +539,7 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
         if (xc.srOn && xc.srMs4k > 0) std::snprintf(c.reason[PUSHCORE_CAP_XESS_SR], sizeof(c.reason[0]), "ms4k=%.2f", xc.srMs4k);
         if (xc.fgOn && xc.fgMs4k > 0) std::snprintf(c.reason[PUSHCORE_CAP_XEFG], sizeof(c.reason[0]), "ms4k=%.2f", xc.fgMs4k);
     }
-    if (nvidia && !pushmpc::dmlvfg::NvidiaNoNativeVfg(v, fam)) {
+    if (vfgHw) {
         set(PUSHCORE_CAP_VFG, vfgHw, veyra::pipeline::VfgBackend::runtimeAvailable(rt), "needs an NVIDIA RTX 30, 40 or 50 card",
             "the VFG files are not installed (runtime\\nvidia-vfg)");
     } else {
@@ -589,7 +587,7 @@ void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& runtimeD
         const pmu::UnlockDecision uf = communityDecision(pmu::Unlock::HelixFg, v, d.DeviceId, d.AdapterLuid, fgFiles, L"HelixSR is not installed (Setup fetches it)");
         const std::string wf = pm::stored::Bytes(uf.why);
         set(PUSHCORE_CAP_HELIX_FG, fgHw, fgFiles && (uf.on || uf.runSelfTest), "RTX cards run DLSS-G / VFG instead", fgFiles ? wf.c_str() : "HelixSR is not installed (Setup fetches it)");
-        const int hk = hlxFsr4Kind(v, fam);
+        const int hk = hlxFsr4Kind(fam);
         const bool srFiles = hlxFsr4Files(hk);
         const pmu::UnlockDecision us = communityDecision(pmu::Unlock::HlxFsr4, v, d.DeviceId, d.AdapterLuid, srFiles, L"HLX FSR 4 is not installed (Setup fetches it)");
         const std::string ws = pm::stored::Bytes(us.why);
@@ -693,7 +691,7 @@ pushmpc::selftest::Result testZludaVsr(const pushmpc::selftest::Context& ctx) {
     pushmpc::selftest::Result r;
     if (!ctx.haveAdapter) { r.verdict = "unavailable: no adapter"; return r; }
     const uint32_t fam = pm::FamilyOf(ctx.adapter.VendorId, ctx.adapter.Description);
-    if (ctx.warp || ctx.adapter.VendorId != 0x1002 || !pmu::ZludaEligibleFamily(fam)) { r.verdict = "unavailable: needs an AMD RX 7000 / 9000"; return r; }
+    if (ctx.warp || !pmu::ZludaEligibleFamily(fam)) { r.verdict = "unavailable: needs an AMD RX 7000 / 9000"; return r; }
     const auto z = pushmpc::zludaVsrState(ctx.adapter, fam, driverVersionOf(ctx.adapter.AdapterLuid), veyra::runtime::localRuntimeDirectory(), moduleDirectory());
     std::string why;
     const int v = pushmpc::zludaVsrSelfTestNow(z, 120000, why);
@@ -706,7 +704,7 @@ const pushmpc::selftest::Registrar kZludaVsrSelfTest({PUSHCORE_SELFTEST_ZLUDA_VS
 // (TensorRT-RTX on RTX, else DirectML / CPU), pushmpc::animeSrSelfTest
 pushmpc::selftest::Result testAnimeSr(const pushmpc::selftest::Context& ctx) {
     pushmpc::selftest::Result r;
-    const bool rtx = ctx.haveAdapter && !ctx.warp && ctx.adapter.VendorId == 0x10DE && pm::Rtx(pm::FamilyOf(ctx.adapter.VendorId, ctx.adapter.Description));
+    const bool rtx = ctx.haveAdapter && !ctx.warp && pm::Rtx(pm::FamilyOf(ctx.adapter.VendorId, ctx.adapter.Description));
     std::string why;
     const bool ok = pushmpc::animeSrSelfTest(PUSHCORE_ANIME_SR_ARTCNN_C4F16, rtx, &why);
     r.pass = ok;
@@ -946,7 +944,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     // the span stream is NVIDIA VFG's when this graph runs native VFG (tryFg = the running method of the fallback chain; the
     // repair needs FG on: at FG off tryFg is none and neither the repair nor its stream runs); P832: RTX 20 / GTX run
     // DirectML VFG, no NvVFX span stream there
-    bool vfgSpanStream() const { return tryFg == PUSHCORE_FG_VFG && ctx.adapter().vendorId == 0x10DE && !pushmpc::dmlvfg::NvidiaNoNativeVfg(0x10DE, family); }
+    bool vfgSpanStream() const { return tryFg == PUSHCORE_FG_VFG && pm::NativeVfg(family); }
     double sourceIntervalMs() const { return SourceIntervalMs(*this, *this); }
     template <class Pass> void describeOff(const char* name, const Pass& p) { if (!p.ready() && !p.why().empty()) description += std::format("; {} off: {}", name, p.why()); }
 
@@ -963,8 +961,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         using namespace veyra::engine;
         s = EnhancementSettings{};
         s.nrRuntime = NrRuntime::Ampere;
-        const uint32_t vendor = ctx.adapter().vendorId;
-        const bool nvidia = vendor == 0x10DE, amd = vendor == 0x1002;
+        const bool nvidia = pm::NvidiaRuntimes(family), amd = pm::AmdRuntimes(family);
         // P591 (P573/P582): the engine's DirectML VFG route (2.2.4 vfgPerfOptimized, default true) stays off on NVIDIA until its
         // DML gates pass, so routing cannot flip silently; engines without the field (g6eng) compile this away
         PinVfgPerfOptimized(s, nvidia);
@@ -1100,7 +1097,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             const auto ext = veyra::pipeline::srStageExtents({stream.width, stream.height}, srTargetOf(settings.srTarget));
             if (!s.sr || !ext.enlarges()) {
                 why = "nothing to upscale"; s.sr = false;   // Intel VSR only enlarges (no artifact reduction at the source size)
-            } else if (vendor != 0x8086) {
+            } else if (!pm::IntelRuntimes(family)) {
                 why = "not an Intel GPU";
             } else if (pmu::ReadUnlockMode(pmu::Unlock::IntelVsr) == pmu::UnlockMode::Off) {
                 why = "switched off (PUSHMPC_DISABLE_INTELVSR / Unlocks IntelVsr = 0)";
@@ -1235,7 +1232,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (!store.load(session)) { fail("chain session not loaded: " + pm::stored::Bytes(store.error())); return false; }
         const auto& configuration = session.configurations[size_t(session.active)];
         configuration.apply(s);
-        PinVfgPerfOptimized(s, ctx.adapter().vendorId == 0x10DE);   // P591: the chain-session path too
+        PinVfgPerfOptimized(s, pm::NvidiaRuntimes(family));   // P591: the chain-session path too
         order = veyra::engine::runtimeOrder(configuration.chain);
         return true;
     }
@@ -1258,7 +1255,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
                                                  pm::stored::Bytes(ad.Description), nvidiaFlow ? "usable" : "not usable"));
         // G11: RTX VSR through ZLUDA (RX 7000 / 9000): the unlock's decision, and its self-test in the background when this
         // adapter + driver has no result yet (only while a player has PushMPC open; FSR until it has passed)
-        if (ad.VendorId == 0x1002 && pmu::ZludaEligibleFamily(family)) {
+        if (pmu::ZludaEligibleFamily(family)) {
             DXGI_ADAPTER_DESC1 d1{};
             if (findAdapter(luid, d1)) {
                 zvsr = pushmpc::zludaVsrState(d1, family, driverVersionOf(d1.AdapterLuid), std::filesystem::path(runtimeDir), moduleDirectory());
@@ -1360,7 +1357,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     std::wstring routeKey(pmu::DlssgRoute r) const { return r == pmu::DlssgRoute::Port ? portKey() : adapterKey(); }
     bool dmlVfgAllowed() const {
         // P832: NVIDIA only without native VFG (RTX 20, GTX), or under the test switch
-        if ((ctx.adapter().vendorId == 0x10DE && !pushmpc::dmlvfg::NvidiaNoNativeVfg(0x10DE, family) && !dmlVfgTestAny()) || ctx.adapter().isSoftware) return false;
+        if ((pm::NativeVfg(family) && !dmlVfgTestAny()) || ctx.adapter().isSoftware) return false;
         return dmlVfgDecide(ctx.adapter().vendorId, ctx.adapter().deviceId, adapterLuid(), runtimeDir, family).available;
     }
     bool communityAllowed(pmu::Unlock u, bool files) const {
@@ -1496,14 +1493,14 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         asked = PUSHCORE_FG_NONE;
         const uint32_t m = std::clamp<uint32_t>(settings.multiplier, 1, PUSHCORE_MAX_MULTIPLIER);
         if (m < 2) { c.push_back({pm::motion::activeFg(settings.fgBackend, m), 1}); return c; }   // FG off: no method, nothing to fall back from
-        const bool nvidia = ctx.adapter().vendorId == 0x10DE, amd = ctx.adapter().vendorId == 0x1002;
+        const bool nvidia = pm::NvidiaRuntimes(family), amd = pm::AmdRuntimes(family);
         auto add = [&](uint32_t b, uint32_t cap) {
             if (asked == PUSHCORE_FG_NONE) asked = b;
             // P633: DirectML VFG on AMD / Intel / other; P832: and on NVIDIA without native VFG (RTX 20, GTX)
-            if (b == PUSHCORE_FG_VFG && (!nvidia || pushmpc::dmlvfg::NvidiaNoNativeVfg(0x10DE, family)) && !dmlVfgAllowed()) return;
+            if (b == PUSHCORE_FG_VFG && !pm::NativeVfg(family) && !dmlVfgAllowed()) return;
             if ((b == PUSHCORE_FG_DLSSG || b == PUSHCORE_FG_NVOF) && !nvidia) return;
             if (b == PUSHCORE_FG_DLSSG && portUnlock() == pmu::Unlock::TuringDlssg && !portDlssgAllowed()) return;
-            if (b == PUSHCORE_FG_VPL && ctx.adapter().vendorId != 0x8086) return;
+            if (b == PUSHCORE_FG_VPL && !pm::IntelRuntimes(family)) return;
             if (b == PUSHCORE_FG_HELIXFG && !helixFgAllowed()) return;
             for (const auto& e : c) if (e.first == b && e.second == cap) return;
             c.push_back({b, cap});
@@ -1603,7 +1600,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         r.nr = options.nr; r.sr = options.sr; r.fg = options.fg; r.fgMultiplier = options.fgMultiplier;
         r.width = srcW; r.height = srcH;
         r.stillImage = false; r.exportJob = false; r.liveSource = false; r.uncompressedSource = false;
-        r.nvidiaAdapter = ctx.adapter().isNvidia; r.amdNr = ctx.adapter().vendorId == 0x1002;   // AMD: NR on the AMD runtimes
+        r.nvidiaAdapter = ctx.adapter().isNvidia; r.amdNr = pm::AmdRuntimes(family);   // AMD: NR on the AMD runtimes
         // G11: RTX VSR through ZLUDA: the RTX VSR stage is described as on NVIDIA (describeStages keeps RTX VSR qualities
         // only for an NVIDIA adapter); every NVIDIA-only FG / HDR choice was already taken out in buildFromPushMpc
         const bool zludaRun = haveSettings && runSr == PUSHCORE_SR_METHOD_ZLUDA_VSR && options.sr && zvsr;
@@ -1712,7 +1709,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // FsrSrBackend); after a failed self-test the process goes back to AMD's FidelityFX DLL (FSR 3.1 there)
         hlxGraph = false;
         {
-            const int hk = hlxFsr4Kind(ctx.adapter().vendorId, family);
+            const int hk = hlxFsr4Kind(family);
             const bool wantHlx = hk && options.sr && runSr == PUSHCORE_SR_METHOD_FSR && gHlxFsr4Process.load() != 2 && !hlxFsrTest.recorded
                                  ? communityAllowed(pmu::Unlock::HlxFsr4, hlxFsr4Files(hk)) : (hk && options.sr && runSr == PUSHCORE_SR_METHOD_FSR && gHlxFsr4Process.load() == 1);
             if (wantHlx && testBegin(hlxFsrTest, adapterKey())) {
@@ -1726,7 +1723,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         }
 #if defined(PUSHMPC_HAVE_PMML) && PUSHMPC_HAVE_PMML && PUSHMPC_HAVE_EXTERNAL_SR
         animeSr.reset();
-        if (animeRun) { animeSr = std::make_shared<pushmpc::AnimeSr>(settings.animeSrModel, ctx.adapter().vendorId == 0x10DE && pm::Rtx(family)); gd.externalSr = animeSr; }
+        if (animeRun) { animeSr = std::make_shared<pushmpc::AnimeSr>(settings.animeSrModel, pm::Rtx(family)); gd.externalSr = animeSr; }
 #endif
         // initializePreview(), file branch:
         gd.vfgAsyncSubmission = options.settings.frameGenerationBackend == engine::FrameGenerationBackend::Vfg;
@@ -3576,7 +3573,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // VFG: every multiplier per pair (the held-frame re-timing's span calls ran VFG at per-pair multipliers up to 16);
         // PushFlow: within the range PushFPS's own adaptive frame generation switches it per pair on real hardware
         // (veyra/engine/DisplayFgBudget.h displayFgMultiplierSelectable: 2..4); above it, a rebuild as before
-        if (runFg == PUSHCORE_FG_VFG && ctx.adapter().vendorId != 0x10DE) return false;   // P633: DirectML VFG rebuilds
+        if (runFg == PUSHCORE_FG_VFG && !pm::NvidiaRuntimes(family)) return false;   // P633: DirectML VFG rebuilds
         return runFg == PUSHCORE_FG_VFG || (runFg == PUSHCORE_FG_PUSHFLOW && graphMultiplier <= 4);
     }
     void setLiveMultiplier(uint32_t k) {
@@ -3795,7 +3792,7 @@ std::string ngxPrewarm(veyra::gfx::D3D12DeviceContext& ctx, const NgxJob& job) {
     key.nrRuntime = int(engine::currentNrRuntime(nr));
     key.frameGeneration = false; key.fgBackend = 0; key.fgMultiplier = 1;
     // P266: the same VSR 1.8.3 folder the graph's own NGX start lists first (EnhanceGraph resolveVsr183Directory), so a borrowed core serves 1.8.3
-    if (ctx.adapter().vendorId == 0x10DE && !GetEnvironmentVariableW(L"VEYRA_TEST_VFX_SR_LEGACY", nullptr, 0)) {
+    if (!GetEnvironmentVariableW(L"VEYRA_TEST_VFX_SR_LEGACY", nullptr, 0)) {   // run() calls this on NVIDIA only
         const auto dir = pipeline::VfgBackend::runtimeDirectory(job.runtimeDir);
         std::error_code ec;
         if (!dir.empty() && std::filesystem::is_regular_file(std::filesystem::path(dir) / L"nvngx_vsr.dll", ec)) key.vsrDirectory = std::filesystem::absolute(dir, ec).lexically_normal().wstring();
@@ -3852,10 +3849,10 @@ void run(uint64_t luid, NgxJob job) {
     veyra::gfx::DeviceContextDesc dd;
     dd.commandSlotCount = 1;
     dd.requiredLuid = luid;
-    const bool d3d = ctx.initialize(dd, status);
+    const bool d3d = ctx.initialize(dd, status), nvidia = d3d && pm::NvidiaRuntimes(pm::FamilyOf(ctx.adapter().vendorId, ctx.adapter().description));
     const double d3dMs = msSince(t0);
     int cuDevice = -1; CuRelease cuRelease = nullptr; double cudaMs = -1;
-    if (d3d && ctx.adapter().vendorId == 0x10DE) {
+    if (nvidia) {
         const auto t1 = Clock::now();
         if (HMODULE cu = LoadLibraryExW((system32() / L"nvcuda.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
             auto init = reinterpret_cast<CuInit>(GetProcAddress(cu, "cuInit"));
@@ -3881,7 +3878,7 @@ void run(uint64_t luid, NgxJob job) {
         note = std::format("fast start: D3D12 device {} in {:.0f} ms, CUDA primary context {} ({:.0f} ms), adapter {}",
             d3d ? "ready" : "failed", d3dMs, cuDevice >= 0 ? "retained" : "not used", cudaMs, d3d ? pm::stored::Bytes(ctx.adapter().description) : std::string("-"));
     }
-    if (d3d && job.want && ctx.adapter().vendorId == 0x10DE) {
+    if (nvidia && job.want) {
         const std::string n = ngxPrewarm(ctx, job);
         std::lock_guard<std::mutex> lk(lock);
         note += "; " + n;
