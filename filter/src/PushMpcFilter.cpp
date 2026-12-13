@@ -1372,7 +1372,7 @@ void CPushMpcFilter::AutoLoop()
         if (o.retryGate == pm::step::SwapRetry::Gate::Due) Log(std::format("Auto: the plan {} is asked again: its seamless swap was refused or failed {}x and the back-off ran out (try {} of {})", Narrow(GraphKey(next)), tries, tries + 1, pm::step::SwapRetry::kTries));
         if (o.exit == AX::RetryHold) {
             recTag(pm::kActKept);
-            if (const uint64_t lk2 = af.retryKey + uint64_t(tries); m_swapHeldLogged != lk2) m_swapHeldLogged = lk2, Log(std::format("Auto: the plan {} waits: its seamless swap was refused or failed {}x ({}); the running graph plays on", Narrow(GraphKey(next)), tries, tries >= pm::step::SwapRetry::kTries ?"no further try until Auto plans something else" : "tried again after the back-off"));
+            if (const uint64_t lk2 = af.retryKey + uint64_t(tries); m_swapHeldLogged != lk2) m_swapHeldLogged = lk2, Log(std::format("Auto: the plan {} waits: {} seamless swap was refused or failed {}x ({}); the running graph plays on", Narrow(GraphKey(next)), o.retry.key == af.retryKey ? "its" : "a failed plan's (frame generation holds its rate until the retry),", tries, tries >= pm::step::SwapRetry::kTries ?"no further try until Auto plans something else" : "tried again after the back-off"));
             continue;
         }
         if (o.exit == AX::RouteBarred) {

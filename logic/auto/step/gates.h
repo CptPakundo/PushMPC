@@ -221,11 +221,14 @@ struct SwapRetry {
     // as its own input, once per failure (no measured-cost upgrade gate: that one is for new upgrades); None = no retry state.
     // CAD-14: the gate does not consume Due; Asked(k, true) does when the plan is handed over (Auto's apply), Asked(k, false)
     // re-arms it when the plan was dropped before it ran (P765 swap-start drop), so a later skip on the tick does not lose it
+    // S6a (user card 12-13 14:5x "Hold steady"): while the back-off runs with a try left, a plan that moves the FG multiplier (up or
+    // down) waits too, whatever its key; after the back-off or the last try Auto decides as before
     enum class Gate { None, Hold, Due };
-    Gate At(uint64_t k, double nowMs, bool inputChange)
+    bool Waits(double nowMs) const { return tries > 0 && tries < kTries && nowMs < nextMs; }
+    Gate At(uint64_t k, double nowMs, bool inputChange, bool multiplierMoves = false)
     {
         if (inputChange) *this = {};
-        if (Holds(k, nowMs)) return Gate::Hold;
+        if (Holds(k, nowMs) || (multiplierMoves && Waits(nowMs))) return Gate::Hold;
         return tries == 0 || k != key || asked ? Gate::None : Gate::Due;
     }
     void Asked(uint64_t k, bool on) { if (k == key) asked = on; }
@@ -300,7 +303,7 @@ inline AutoOut AutoGate(const AutoFacts& f)
     o.ladSeen = LadderSeenAct::Unhold;   // P795: the plan differs: a held answer is taken back
     if (f.lateral && !LateralApplies(f.inputs || f.heldEnd, f.contentChange, f.overNow)) { o.plan.set = AutoPlanSet::Content; return out(AutoExit::Lateral, false, route); }
     if (AutoUpgradeHeldLadder(f.up, f.inputs || f.heldEnd, InputTermsOf(f).capOnly, t.pos)) return out(AutoExit::UpgradeHeld);
-    if (!f.displayMoved) o.retryGate = o.retry.At(f.retryKey, f.retryNowMs, InputTermsOf(f).fresh);
+    if (!f.displayMoved) o.retryGate = o.retry.At(f.retryKey, f.retryNowMs, InputTermsOf(f).fresh, f.multiplierMoves);
     if (o.retryGate == SwapRetry::Gate::Hold) return out(AutoExit::RetryHold);
     const ApplyPath path = ApplyPathOf(f.inputs, f.routeDue, f.growStep, f.nrDue, f.heldEnd);
     if (path == ApplyPath::Route && FailedUpgradeBarred(f.failed, f.sinceFailedMs)) return out(AutoExit::RouteBarred, false, true);
