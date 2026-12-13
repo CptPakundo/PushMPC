@@ -182,7 +182,7 @@ struct Grid {
             const int now = reach(r); bool before = r.animeModel < 0;
             for (const UpRank& k : kUpRanks) {   // Auto's own list, after the anime upscaler; one that gives way by its levels ends it. Its order and content: the table
                 const Upscaler u = k.v;
-                if (u == Upscaler::Anime || !g.has(UpRowOf(u).cap) || (k.only && !(FactsOf(g.family).*k.only))) continue;
+                if (u == Upscaler::Anime || !g.has(UpRowOf(u).cap) || (k.only && !(FamilyRow(g.family).*k.only))) continue;
                 Settings m = s; m.upscaler = u; before = before && u != r.srMethod;
                 const Choice o = Decide(m, src, d, c, g); const int other = reach(o); const std::string what = id + " " + std::to_string(now) + " vs " + std::to_string(other) + " with " + Narrow(UpscalerStr(u));
                 const bool isLate = r.predictedMs > r.budgetMs + 1e-6, late = isLate && o.predictedMs > o.budgetMs + 1e-6;
