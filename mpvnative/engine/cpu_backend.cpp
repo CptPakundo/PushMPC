@@ -59,7 +59,7 @@ public:
         m_w = int(st.width); m_h = int(st.height);
         m_bits = Is10(m_fmt) ? 10 : 8;
         PortableSettings s = PortableSettingsWith([&](const char* n) { return Opt(o, n); });
-        s.quality = s.quality < 0 ? 1 : std::min(s.quality, 1);   // Auto: balanced (16 px vectors), as the VapourSynth route; the CPU engine has no high
+        s.quality = portable::CpuQuality(s.quality);
         const double srcFps = st.fps_num > 0 && st.fps_den > 0 ? double(st.fps_num) / st.fps_den : 0;
         const double displayHz = std::atof(Opt(o, "display_fps", "0").c_str());
 
