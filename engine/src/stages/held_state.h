@@ -22,6 +22,9 @@ struct HeldRoute {
     bool fastAsked = false;                // P477: this graph asked the engine for the VFG fast model (it may still decline it)
     static constexpr uint32_t kRatioPairs = 240;   // the pairs the held ratio looks back over
     pushmpc::held::HeldRatio heldRatio{kRatioPairs};
+    // the stats block's held counts (PushCoreStats.heldFrames / heldDropped / heldSpans): frames the test called held (or a repeat), by
+    // both its writers; held frames the pump re-timed away; the re-timer's spans at the last pump's end. Zeroed by routeWarmed() alone
+    struct Counts { uint64_t frames = 0, dropped = 0, spans = 0; } heldCounts;
     // round 16 (HeldFrames.h RepeatCadence): a repeat the strict test misses (a 24p-in-29.97 pulldown repeat coded with
     // noise) is held for the re-timing and the route gate, but no evidence of drawn animation (heldRatio, evidence)
     pushmpc::held::RepeatCadence repeatCad;
@@ -35,6 +38,8 @@ struct HeldRoute {
     Clock::time_point lastIngest{};
     static constexpr double kIngestIdleMs = 250.0;   // no source frame for 250 ms: the stream paused or ended (poll)
     bool heldLogged = false;
+    // the warm-up's end (warmUp): the route's stream state and its counts start over (the warm-up's frames are not the stream's)
+    void routeWarmed() { ingestSeq = 0; warming = warmReduced = false; heldRatio.Reset(); heldCounts = {}; heldLogged = false; evidence.Reset(); partialEvidence.Reset(); }
     // Animation Auto: until the route arms (held_queue.h routeGate) frames go to the graph as with Animation Off and only the held-frame
     // test runs (heldDetecting), its results read later without a wait. Animation On (heldFrames 2): armed from the first frame (not on
     // the quick-start graph: once the full setup takes over).

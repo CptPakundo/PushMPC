@@ -10,7 +10,8 @@
 
 namespace pushmpc::core {
 
-bool HeldReads::open(Device11&) {
+bool HeldReads::open(Device11& device) {
+    device_ = &device;
     readEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     return readEvent != nullptr;
 }
@@ -59,8 +60,8 @@ void HeldReads::deadlineSkipped(uint64_t seq, int64_t pts, bool released) {
         armedDeadlineSkips, armedDeadlineDeferred));
 }
 
-bool HeldReads::read(Device11& device, pushmpc::HeldDetector& det, uint64_t seq, uint64_t test11, pushmpc::held::DiffStats& out, bool wait,
-                     pushmpc::held::CellGrid* grid) {
+bool HeldReads::read(pushmpc::HeldDetector& det, uint64_t seq, uint64_t test11, pushmpc::held::DiffStats& out, bool wait, pushmpc::held::CellGrid* grid) {
+    Device11& device = *device_;
     if (!wait) return det.read(device.imm.Get(), seq, out, false, grid);
     const auto t0 = Clock::now();
     if (fenceOn() && test11 && readEvent && device.fence11->GetCompletedValue() < test11)

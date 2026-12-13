@@ -15,7 +15,7 @@
 #include "../../../engine/include/pushmpc/grain_meter_capture.h"
 #include "../../../engine/include/pushmpc/grain_meter.h"
 #include "../../../engine/include/pushmpc/pushcore_abi.h"   // P392: the grain removal ABI rows
-#include "../../../engine/include/pushmpc/eabi_settings.h"  // P405: the E-ABI rows
+#include "../../../logic/settings/eabi_rules.h"  // P405: the E-ABI rows
 #include "../../../engine/include/pushmpc/dmlvfg_caps.h"   // P832: the DirectML VFG decision rows
 #include <cstddef>
 #include "../../../engine/include/pushmpc/PushCoreGrain.h"   // P499: MakeConsts (merge levels 0 = passthrough)
@@ -646,7 +646,7 @@ int main()
                   && Grain(L"") == 0.5 && Grain(L"junk") == 0.5 && Grain(L"5") == 0.5 && Grain(L"0") == 0.5,
                   L"grain removal registry values: GrainRemoval Auto/Off/On and GrainStrength round-trip; empty, junk or out of range = 0.5");
         }
-        {   // P405 E-ABI: the extMask block (pushmpc/eabi_settings.h is the rule pushcore applies in buildFromPushMpc)
+        {   // P405 E-ABI: the extMask block (logic/settings/eabi_rules.h is the rule pushcore applies in buildFromPushMpc)
             namespace ea = pushmpc::eabi;
             check(offsetof(PushCoreSettings, extMask) == PUSHCORE_SETTINGS_SIZE_GRAIN && offsetof(PushCoreSettings, nrIntensity) == PUSHCORE_SETTINGS_SIZE_EABI
                   && PUSHCORE_SETTINGS_SIZE_GRAIN == 128u && PUSHCORE_SETTINGS_SIZE_EABI == 192u
@@ -666,7 +666,7 @@ int main()
                   && up.smartSr && up.deblurTier == 0 && (up.mask & PUSHCORE_EXT_DEBLUR) == 0 && pf.vfgQualityCap == 2 && notRtx.vfgQualityCap == 5 && pf.fastFallback == 1,
                   L"E-ABI gates: Smart SR / deblur off unless RTX VSR on NVIDIA (ZLUDA / anime / other SR); deblur off when upscaling; mixed tiers VFG only; the fast-model pin (its own bit) read on any method (each value per bit: tests/contract/core_wire.cpp)");
         }
-        {   // W2 NR dials (PUSHCORE_EXT_NR_DIALS; pushmpc/eabi_settings.h ResolveNr is what buildFromPushMpc copies into the engine)
+        {   // W2 NR dials (PUSHCORE_EXT_NR_DIALS; logic/settings/eabi_rules.h ResolveNr is what buildFromPushMpc copies into the engine)
             namespace ea = pushmpc::eabi;
             const uint32_t flow = PUSHCORE_EXT_FLOW_QUALITY | PUSHCORE_EXT_FLOW_GRID | PUSHCORE_EXT_FLOW_HALF;
             check(sizeof(PushCoreSettings) == PUSHCORE_SETTINGS_SIZE_FLOW && PUSHCORE_SETTINGS_SIZE_NR == 224u && offsetof(PushCoreSettings, nrModel) + 4 == 224u

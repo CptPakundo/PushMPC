@@ -7,7 +7,7 @@
 #include "pushmpc/dlssg_route.h"   // RTX 30: Transfusion or the port, per open, from the stored per-backend record
 #include "pushmpc/unlocks.h"   // T5b: off switches and self-test results of the vendor unlocks
 #include "engine/src/PushCoreAnimeSr.h"    // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
-#include "engine/src/PushCoreEabi.h"       // E-ABI: the extMask block -> engine values (eabi_settings.h, also checked in auto_test)
+#include "engine/src/PushCoreEabi.h"       // E-ABI: the extMask block -> engine values (logic/settings/eabi_rules.h, also checked in auto_test)
 #include "engine/src/PushCoreHdrOut.h"     // PASS-5: the curve record in force + the published output HDR info (one lock)
 #include "engine/src/StageCost.h"          // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
 #include "logic/auto/motion.h"   // the motion-provider rule (Decide): which optical flow serves this graph
@@ -57,6 +57,8 @@ struct RunningMethods {
     std::shared_ptr<pushmpc::AnimeSr> animeSr;
 #endif
     bool animeSrFailed = false;
+    bool srXessFailed = false;              // XeSS SR did not start in this instance: FSR from then on
+    bool xessSrOn = false;                  // XeSS SR runs in the graph built last
     uint32_t builtAnimeSr = ~0u;
     bool fgFellBack = false, cutGuardOn = false;
     uint64_t cutBase = 0;                    // cuts of graphs torn down (the guard's count restarts with each graph)
@@ -95,6 +97,7 @@ struct AdmissionState {
     std::map<uint64_t, int> decisionOf;     // graph source frame id -> 0 full, 1 reduced, 2 none, 3 reset seed, 4 cold (P71), 5 fast model (P477), 6 another k (CAD-4a)
     pushmpc::ColdGroups coldGroups;         // P71 (cold_groups.h): the groups right after a flush / reload / first frame
     uint64_t coldGroupsKept = 0;            // their timings kept out of the cost windows and the hosts' timings (per graph)
+    uint64_t guardSpansLogged = 0;          // A18-F3: the cut guard's span lines (the first frames of each graph)
     std::map<uint64_t, uint32_t> gapOf;     // graph source frame id -> source frames its pair spans (re-timed > 1)
     Clock::time_point lastAdmitLog{};
     struct AdmitContext { bool clock = false; int32_t level = 0; double queuedMs = 0; };

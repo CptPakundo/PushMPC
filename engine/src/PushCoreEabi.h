@@ -2,7 +2,7 @@
 // EnhancementSettings, in one place for buildFromPushMpc. Each engine field only when its bit is set, else the engine
 // default as before. The graph-time picks (HUD / subtitle / what runs) are eabi::PicksRun (engine-free, contract-checked).
 #pragma once
-#include "pushmpc/eabi_settings.h"
+#include "logic/settings/eabi_rules.h"
 #include "veyra/Log.h"
 #include "veyra/engine/EnhancementSettings.h"
 #include <format>

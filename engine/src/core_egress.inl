@@ -159,7 +159,7 @@
         // HDRC-9: ONE release: the producer's slot (XeFG capture / VPL frame: reusable once the caller's draw, signalled above,
         // is done) AND the ring slot the frame went out in (curve or copy ring)
         auto& l = it->second;
-        if (l.xefgSlot >= 0 && xefg) xefg->release(uint32_t(l.xefgSlot), c ? fence11in12.Get() : nullptr, c ? value11 : 0);
+        if (l.xefgSlot >= 0) xroute.release(uint32_t(l.xefgSlot), c ? fence11in12.Get() : nullptr, c ? value11 : 0);
         if (l.vplSlot >= 0) vpl.released(l.vplSlot, c ? value11 : 0);
         if (l.curveSlot >= 0 || l.outSlot >= 0) release(l.curveSlot, l.outSlot, value11);
         else if (egressMode == PUSHCORE_EGRESS_DIRECT && l.graphLease) {
@@ -175,7 +175,7 @@
         batches.clear();
         hold.holdSnapRing.Release();   // their deferred composes never come (the read values stay for the next copies)
         pendingCopyLeases.clear();
-        if (xefg) { xefg->flush(); xlastPts = INT64_MIN; }
+        xroute.flush();
         clearHeldQueues();
         needReset = true;
     }
@@ -217,10 +217,10 @@
             if (rp != PUSHCORE_OK) return PUSHCORE_ERROR;
         }
         const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
-        if (xefg) {
+        if (xroute.on()) {
             // XeFG's outputs arrive from its own threads (the shim's captures): poll until one is there or the time is up
             for (;;) {
-                if (pollXefg(frames, capacity, count) != PUSHCORE_OK) return PUSHCORE_ERROR;
+                if (xroute.poll(frames, capacity, count) != PUSHCORE_OK) return PUSHCORE_ERROR;
                 collectTimings();
                 if (count || !timeoutMs || Clock::now() >= deadline) break;
                 Sleep(1);
@@ -265,10 +265,10 @@
         opened.clear(); clearRings();
         egressMode = gd.shareableOutputs ? PUSHCORE_EGRESS_DIRECT : PUSHCORE_EGRESS_COPY;
         if (xessSrOn) description += std::format("; upscaler {} (Intel XeSS SR)", graph->fsrSrProviderVersion());
-        if (xefg) {   // XeFG route: XefgStage's captured outputs are the egress (shared textures, one copy each)
-            cutGuardOn = xguard != nullptr;
-            description += std::format("; {} on a headless swap chain, cut guard {}", xefg->description(), xguard ? "on (hold on cuts)" : "off");
-            veyra::log::info("pushcore", std::format("egress: XeFG's {} captured output textures; {}", xefg->slotCount(), description));
+        if (xroute.on()) {   // XeFG route: XefgStage's captured outputs are the egress (shared textures, one copy each)
+            cutGuardOn = xroute.guardOn();
+            description += "; " + xroute.describe();
+            veyra::log::info("pushcore", std::format("egress: XeFG's {} captured output textures; {}", xroute.slotCount(), description));
             return PUSHCORE_OK;
         }
         if (egressMode == PUSHCORE_EGRESS_DIRECT) {
@@ -290,6 +290,6 @@
     uint64_t pendingOut() const {
         uint64_t pending = 0;
         for (const auto& b : batches) pending += b.out.batch.count - b.next;
-        if (xefg) pending += xefg->pending();   // G10: what XeFG still owes (presented by its own thread)
+        pending += xroute.pending();   // G10: what XeFG still owes (presented by its own thread)
         return pending + queuedFrames() + (gmHeld.on ? 1u : 0u);   // + the source frames pushcore still holds for re-timing (+ P418's held test frame)
     }

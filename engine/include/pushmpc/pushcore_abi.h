@@ -229,7 +229,7 @@ typedef struct PushCoreSettings {
     int32_t videoDenoise;      /* EXT_VIDEO_DENOISE: the engine's video denoise 0 off, 1 on (its defaults) */
     uint32_t implPick;         /* EXT_IMPL_PICK: which implementation runs a feature both engine sources carry, 4 bits per slot
                                   (PUSHCORE_IMPL_*_SHIFT); 0 = Auto (the shipped pick), n = the slot's n-th provider in
-                                  schema/auto/types.json order (eabi_settings.h kImplSlots); out of range = Auto; with hudLock /
+                                  schema/auto/types.json order (logic/settings/eabi_rules.h kImplSlots); out of range = Auto; with hudLock /
                                   subtitleHold on Auto (2) a Veyra pick = Auto (only PushFPS's pass has the measured gate).
                                   A Veyra HUD pick reports Veyra's state in hudLockState (pixels 0); a Veyra subtitle pick
                                   reports subtitleHoldState 0 (the engine gives no state for it) and subtitleHoldPixels
@@ -963,4 +963,30 @@ PUSHCORE_API const PushCoreApi* pushcore_getApi(uint32_t abiVersion);
 
 #ifdef __cplusplus
 }
+#endif
+
+#ifdef __cplusplus
+#include <cstddef>
+namespace pushmpc::eabi {
+// The E-ABI wire layout: the extMask bits whose field lies inside the caller's struct (a caller with a partial block gets
+// nothing past its size). What the bits resolve to is a rule: logic/settings/eabi_rules.h.
+inline uint32_t ClampMask(uint32_t mask, uint32_t structSize) {
+    struct Bit { uint32_t bit; size_t end; };
+    static const Bit bits[] = {
+        {PUSHCORE_EXT_VFG_FLOW, offsetof(PushCoreSettings, vfgFlowRes) + 4}, {PUSHCORE_EXT_VFG_HIGH_FLOW, offsetof(PushCoreSettings, vfgHighFlowRes) + 4},
+        {PUSHCORE_EXT_VFG_MIXED, offsetof(PushCoreSettings, vfgMixed) + 4}, {PUSHCORE_EXT_VSR_STRENGTH, offsetof(PushCoreSettings, vsrStrength) + 4},
+        {PUSHCORE_EXT_SMART_SR, offsetof(PushCoreSettings, smartSr) + 4}, {PUSHCORE_EXT_DEBLUR, offsetof(PushCoreSettings, deblur) + 4},
+        {PUSHCORE_EXT_FSR_RCAS, offsetof(PushCoreSettings, fsrSharpness) + 4}, {PUSHCORE_EXT_NIS_SHARP, offsetof(PushCoreSettings, nisSharpness) + 4},
+        {PUSHCORE_EXT_FG_GUARDS, offsetof(PushCoreSettings, fgGuards) + 4}, {PUSHCORE_EXT_HUD_PROTECT, offsetof(PushCoreSettings, hudProtect) + 4},
+        {PUSHCORE_EXT_VIDEO_DENOISE, offsetof(PushCoreSettings, videoDenoise) + 4},
+        {PUSHCORE_EXT_IMPL_PICK, offsetof(PushCoreSettings, implPick) + 4}, {PUSHCORE_EXT_NR_DIALS, offsetof(PushCoreSettings, nrModel) + 4},
+        {PUSHCORE_EXT_NR_HDR_PROTECT, offsetof(PushCoreSettings, nrHdrProtect) + 4}, {PUSHCORE_EXT_HDR_CURVE, offsetof(PushCoreSettings, hdrCurvePeakNits) + 4},
+        {PUSHCORE_EXT_FLOW_QUALITY, offsetof(PushCoreSettings, flowQuality) + 4}, {PUSHCORE_EXT_FLOW_GRID, offsetof(PushCoreSettings, nvidiaFlowGrid) + 4},
+        {PUSHCORE_EXT_FLOW_HALF, offsetof(PushCoreSettings, amdFlowHalfRes) + 4}, {PUSHCORE_EXT_VFG_FAST, offsetof(PushCoreSettings, vfgFast) + 4}};
+    if (structSize < offsetof(PushCoreSettings, extMask) + 4) return 0;
+    uint32_t out = 0;
+    for (const Bit& b : bits) if ((mask & b.bit) && b.end <= structSize) out |= b.bit;
+    return out;
+}
+}  // namespace pushmpc::eabi
 #endif

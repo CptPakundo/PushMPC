@@ -10,11 +10,11 @@
             if (d.compared) {
                 pushmpc::held::DiffStats s;
                 const bool wait = routeArmed(routeReads()) || detPending.size() > pushmpc::HeldDetector::kResults / 2;
-                if (!testReads.read(*this, held, d.seq, d.test11, s, wait)) { if (!wait) break; s = {}; }
+                if (!testReads.read(held,d.seq, d.test11, s, wait)) { if (!wait) break; s = {}; }
                 const bool isHeld = pushmpc::held::IsHeld(s, heldTolerant());
                 const bool repeat = repeatOf(s.valid, s);
                 heldRatio.Push(isHeld);
-                if (isHeld || repeat) ++st.heldFrames;
+                if (isHeld || repeat) ++heldCounts.frames;
                 gateFeed.feed(RouteFeed::kSiteDirect, s.valid, pushmpc::held::IsHeld(s) || repeat, d.seq, d.pts);
             } else { repeatCad.Reset(); gateFeed.feed(RouteFeed::kSiteDirect, false, false, d.seq, d.pts); }
             detPending.pop_front();

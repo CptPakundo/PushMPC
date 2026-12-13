@@ -34,6 +34,7 @@ enum Stage : int {
     Deband,                                   // the deband pass on the source (D3D11); the stage keeps its own last 64 passes
     Nr,                                       // Neural Rendering, all layers (the graph's); its cost is the hosts' (PushCoreGpuTiming.nrMs)
     Grain,                                    // grain removal on the source (D3D11): no timer of its own yet, so no span
+    CutGuard,                                 // the cut guard's pair test (the graph's): inside the first generated frame (VFG) or before frame generation (PushFlow, FSR FG)
     Count
 };
 // The one stage table: a row per stage, in the order of the log line. name: the log line's (the harness parses it: keep it stable);
@@ -47,7 +48,7 @@ inline constexpr Row kStages[] = {
     { "videoHdr", Queue::Graph }, { "unstaged", Queue::Graph }, { "heldTest", Queue::Host }, { "flashTest", Queue::Host },
     { "compose", Queue::Host }, { "composeLine", Queue::Host }, { "composeFlash", Queue::Host }, { "composeMask", Queue::Host },
     { "repair", Queue::Graph }, { "fgNext", Queue::Graph, FgBatch }, { "curve", Queue::Graph }, { "deband", Queue::Host },
-    { "nr", Queue::Graph, -1, false }, { "grain", Queue::Host, -1, false },
+    { "nr", Queue::Graph, -1, false }, { "grain", Queue::Host, -1, false }, { "cutGuard", Queue::Graph, Fg1 },
 };
 static_assert(std::size(kStages) == Count, "a row per stage");
 inline const char* Name(int s) { return s >= 0 && s < Count ? kStages[s].name : "?"; }
@@ -69,6 +70,20 @@ inline double UpperMedian(std::vector<double> x)
     std::nth_element(x.begin(), x.begin() + std::ptrdiff_t(x.size() / 2), x.end());
     return x[x.size() / 2];
 }
+
+// the part of a stage's span [b, e] that another measured span [gb, ge] covers, in ms (ticks of one clock at hz); 0 when apart
+inline double InsideMs(uint64_t b, uint64_t e, uint64_t gb, uint64_t ge, uint64_t hz)
+{
+    const uint64_t lo = std::max(b, gb), hi = std::min(e, ge);
+    return hz && hi > lo ? double(hi - lo) * 1000.0 / double(hz) : 0.0;
+}
+// the cut guard's span of one source frame (EnhanceGraph::cutGuardSpan: ticks at hz; have false = no guard, or not there yet): one row
+// (CutGuard) in both views, the span block (graph_spans.h AddGraphSpans) and the cost account (Set::pushGraph), whether FG was measured or not
+struct GuardSpan {
+    bool have = false;
+    uint64_t b = 0, e = 0, hz = 0;
+    double ms() const { return have ? InsideMs(b, e, b, e, hz) : -1.0; }
+};
 
 // measured ms of the last `span` (older samples describe another load), at most `cap` samples, never aged below `keep` (the
 // last known cost stays usable); a sample <= 0 or not finite is not a measurement
@@ -133,13 +148,15 @@ struct Set {
         if (first >= 0 && first <= total) { push(HeldTest, first, now); push(FlashTest, total - first, now); }
         else push(HeldTest, total, now);
     }
-    // the graph's per-source-frame sample: its stages (< 0 = not measured) and execution span
-    void pushGraph(double color, double sr, double flow, double fgBatch, double fg1, double videoHdr, double nr, double graphMs,
+    // the graph's per-source-frame sample: its stages (< 0 = not measured; fgBatch and fg1 without the cut guard's part), the cut guard's
+    // span (its own row whenever it is there, as the span block shows it) and the execution span
+    void pushGraph(double color, double sr, double flow, double fgBatch, double fg1, double videoHdr, double nr, const GuardSpan& guard, double graphMs,
                    Clock::time_point now = Clock::now())
     {
+        const double g = guard.ms();
         push(Color, color, now); push(Sr, sr, now); push(Flow, flow, now); push(FgBatch, fgBatch, now); push(Fg1, fg1, now);
-        push(VideoHdr, videoHdr, now);
-        const double u = UnstagedMs(graphMs, { color, sr, flow, fgBatch, nr, videoHdr });
+        push(VideoHdr, videoHdr, now); push(CutGuard, g, now);
+        const double u = UnstagedMs(graphMs, { color, sr, flow, fgBatch, nr, videoHdr, g });
         if (u >= 0) push(Unstaged, std::max(u, 1e-6), now);   // 0 is a measurement here (the stages fill the span)
         frames.push_back(now);
         const auto cut = now - std::chrono::milliseconds(20000);

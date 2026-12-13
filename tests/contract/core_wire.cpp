@@ -1,5 +1,5 @@
 // Module "core_wire": the settings -> core wire (logic/settings/core_wire.h over the generated core_wire_table.h) against the
-// core's E-ABI rule (pushmpc/eabi_settings.h ClampMask + Resolve), one pass over every row and word: (1) all Auto = the struct
+// core's E-ABI rule (pushcore_abi.h ClampMask + logic/settings/eabi_rules.h Resolve), one pass over every row and word: (1) all Auto = the struct
 // every host sent before the wire, byte for byte (a default Values too); (2) each legal value sets exactly its row's bits, survives ClampMask (a struct
 // ending at a target's field keeps its bit, one byte short drops it) and comes back from eabi::Resolve in its slice, every other byte
 // untouched, the graph compare (SameGraph) sees it and the graph key (KeyPart) prints it raw; a value past the row's largest never comes back as itself; (3) an impl row = its core slot (type, shift,
@@ -8,11 +8,13 @@
 // the bit clear and compares as unset (a pin at def too: (2) counts 4 such words); (6) the flow fact as run (OfRun) and as a host compares it (MayOf: uncertain = holding);
 // (7) an outside integer (a Kodi saved code, an engine interface's) decodes when listed and round-trips through ToAbi; one no word, code or range names is not legal and leaves the value alone;
 // the Kodi rows whose Auto moved to kAuto still read Kodi's saved 0 as Auto (pages saved by older versions); (8) the quality words'
-// motion level, one list for every host (user card 12-13: mpv's, Auto 2, Fast 1, Balanced 2, High 2); (9) the portable engine interface's.
+// motion level, one list for every host (user card 12-13: mpv's, Auto 2, Fast 1, Balanced 2, High 2); (9) the portable engine interface's;
+// (10) the core's intake of that struct (eabi::Intake): defaults by size, the size copy, the E-ABI clamp, the HDR curve id, the grain clamp.
 #include "logic_test.h"
 #include "../../logic/settings/settings.h"
+#include "logic/settings/core_intake.h"
 #include "logic/settings/core_wire.h"
-#include "engine/include/pushmpc/eabi_settings.h"
+#include "logic/settings/eabi_rules.h"
 #include <algorithm>
 #include <cstring>
 #include <iterator>
@@ -168,4 +170,24 @@ LOGIC_MODULE(core_wire) {
         int stored = -99; CHECK(!w::Over(*a, 1 << 20, stored) && stored == -99);
         for (int i = 0; i < a->nCodes; ++i) { int v = -99; CHECK(w::FromAbi(*a, a->codes[i].saved, v) && w::ToAbi(*a, v) == a->codes[i].saved); }
     }
+    PushCoreSettings in{}, out{};                                                // (10) the core's intake (eabi::Intake)
+    in.structSize = PUSHCORE_SETTINGS_SIZE_BASE - 1;
+    CHECK(!ea::Intake(&in, out) && !ea::Intake(nullptr, out));                   // older than the base block: refused
+    std::memset(&in, 0xAB, sizeof in); in.structSize = PUSHCORE_SETTINGS_SIZE_BASE;   // bytes past the size never read: defaults
+    CHECK(ea::Intake(&in, out) && out.structSize == sizeof out && out.multiplier == in.multiplier && out.srFamily == PUSHCORE_SR_FAMILY_STANDARD
+          && out.fgBackend == PUSHCORE_FG_VFG && out.srMethod == PUSHCORE_SR_METHOD_RTX && out.cutGuard == 1 && out.debandStrength == PUSHCORE_DEBAND_MEDIUM
+          && out.extMask == 0 && out.hdrCurve[0] == 0 && out.grainStrength == PUSHCORE_GRAIN_STRENGTH_DEFAULT);
+    in = zero; in.structSize = PUSHCORE_SETTINGS_SIZE_NR_HDR;                    // E-ABI clamp: a bit past the caller's size dropped
+    in.extMask = PUSHCORE_EXT_HDR_CURVE | PUSHCORE_EXT_VFG_FLOW;
+    CHECK(ea::Intake(&in, out) && out.extMask == PUSHCORE_EXT_VFG_FLOW);
+    in = zero; std::memset(in.hdrCurve, 'x', sizeof in.hdrCurve); in.hdrCurvePeakNits = 1000;   // HDR curve id: bit clear = off
+    CHECK(ea::Intake(&in, out) && out.hdrCurve[0] == 0 && out.hdrCurvePeakNits == 0);
+    in.extMask = PUSHCORE_EXT_HDR_CURVE;                                         // bit set: kept, terminated
+    CHECK(ea::Intake(&in, out) && out.hdrCurve[0] == 'x' && out.hdrCurve[sizeof out.hdrCurve - 1] == 0 && out.hdrCurvePeakNits == 1000);
+    in = zero; in.grainRemoval = 3; in.grainStrength = 5.0f;                     // grain: removal 0..2, strength in range else the default
+    CHECK(ea::Intake(&in, out));
+    CHECK_EQ(out.grainRemoval, 0);
+    CHECK(out.grainStrength == PUSHCORE_GRAIN_STRENGTH_DEFAULT);
+    in.grainRemoval = 2; in.grainStrength = 1.0f;
+    CHECK(ea::Intake(&in, out) && out.grainRemoval == 2 && out.grainStrength == 1.0f);
 }

@@ -338,7 +338,8 @@ struct SpanLook {
                                  faults ? " (" + first + ")" : "", last.spanOutside, last.spanClockErrorMs[0], last.spanClockErrorMs[1], last.spanClockTied ? "one offset for both" : "its own offset, from the CPU's times");
         std::cout << std::format("SPANS source frame {}: {:.3f} ms from its submit to its last result; ms after the submit:\n", best.spanFrame, double(best.spanSeen100ns - best.spanSubmit100ns) / 1e4);
         for (uint32_t i = 0; i < best.spanCount; ++i) {
-            const auto& x = best.spans[i]; const int parent = sc::kStages[x.stage].parent;
+            const auto& x = best.spans[i]; int parent = sc::kStages[x.stage].parent;   // named only where that stage's span of this frame holds it
+            if (std::none_of(best.spans, best.spans + best.spanCount, [&](const PushCoreStageSpan& y) { return int(y.stage) == parent && y.begin100ns <= x.begin100ns && x.end100ns <= y.end100ns; })) parent = -1;
             std::cout << std::format("SPAN {:<10} {:<5} {:9.3f} .. {:9.3f} = {:8.3f}{}\n", sc::Name(int(x.stage)), x.queue ? "host" : "graph", double(x.begin100ns - best.spanSubmit100ns) / 1e4,
                                      double(x.end100ns - best.spanSubmit100ns) / 1e4, double(x.end100ns - x.begin100ns) / 1e4, parent < 0 ? std::string() : std::format("  inside {}", sc::Name(parent)));
         }
@@ -366,6 +367,7 @@ int wmain(int argc, wchar_t** argv) {
                                  // 3 donor kept open, both close together (two threads); 4 = 3 without the upgrade (parked session never taken);
                                  // 5 a parked quick graph (P312); 6 / 7 its route gate handed over / adopted across a reopen (C5c)
     unsigned twoGraphAt = 0;   // --two-graph N: a donor graph opens first; the main graph opens as the swap's; handover after N frames
+    int warmWaitMs = -1;   // --warm-reopen N: pushcore_prewarm2, N ms wait, the open, a second open after the close; WARM lines from pushcore.log (-1 = off)
     double start = 1752;
     bool paced = false, copy = false;
     std::set<uint64_t> save{0, 1, 2, 60};
@@ -568,6 +570,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (k == L"--swap-open") swapOpen = _wtoi(v.c_str()) != 0;   // P290 test hook: open as a seamless swap's graph
         else if (k == L"--two-graph") { twoGraphAt = unsigned(_wtoi(v.c_str())); swapOpen = twoGraphAt > 0; }   // P294: donor + swap graph, release/upgrade after N frames
         else if (k == L"--two-graph-mode") twoGraphMode = unsigned(_wtoi(v.c_str()));   // P301, see above
+        else if (k == L"--warm-reopen") warmWaitMs = std::max(0, _wtoi(v.c_str()));   // see above
         else if (k == L"--step-at") stepAt = uint64_t(_wtoi64(v.c_str()));   // P423 TEST ONLY: after source N, step --step-mode
         else if (k == L"--disc-at") discAt = uint64_t(_wtoi64(v.c_str()));   // P675g TEST ONLY, see discAt
         else if (k == L"--step-out") stepOut = uint64_t(_wtoi64(v.c_str()));
@@ -936,6 +939,13 @@ int wmain(int argc, wchar_t** argv) {
         shareNext(1);
     }
     if (swapOpen) { std::cout << (swapNext ? "swap-open: pushcore_swap_next_open(1) around the open\n" : "swap-open: pushcore_swap_next_open missing\n"); if (swapNext) swapNext(1); }
+    int warmRc = 0;   // --warm-reopen: the fast start as the filter calls it at the input connection
+    if (warmWaitMs >= 0) {
+        auto prewarm2 = reinterpret_cast<int (*)(const PushCoreConfig*, const PushCoreSettings*, uint64_t)>(GetProcAddress(dll, "pushcore_prewarm2"));
+        warmRc = prewarm2 ? prewarm2(&cfg, cfg.settings, bestLuid) : -99;
+        std::cout << "WARM prewarm2 rc " << warmRc << " wait " << warmWaitMs << " ms" << std::endl;
+        Sleep(DWORD(warmWaitMs));   // a wait that covers the prewarm's NGX Init lets the prewarm, not the open, build the core
+    }
     PushCore* core = api->open(&cfg, &si, device.Get(), err, sizeof(err));
     if (swapOpen && swapNext) swapNext(0);
     if (twoGraphAt) shareNext(0);
@@ -1430,8 +1440,23 @@ int wmain(int argc, wchar_t** argv) {
     } else if (donor && twoGraphMode == 2) { std::cout << "two-graph: main graph closes first" << std::endl; api->close(core); core = nullptr; api->close(donor); donor = nullptr; std::cout << "two-graph: both closed" << std::endl; }
     if (donor) api->close(donor);
     if (core) api->close(core);
+    bool warmOk = true;
+    if (warmWaitMs >= 0) {   // the second open of this process: what the first kept (NGX core, VideoSuperRes model) must be reused
+        PushCore* again = api->open(&cfg, &si, device.Get(), err, sizeof(err));
+        std::cout << "WARM reopen open " << (again ? "ok" : "FAILED") << std::endl;
+        if (again) api->close(again);
+        std::ifstream log(logFile, std::ios::binary);
+        size_t prewarmed = 0, coreHit = 0, poolHit = 0;
+        for (std::string l; std::getline(log, l);) {
+            prewarmed += l.find("fast start: D3D12 device ready") != std::string::npos;
+            coreHit += l.find("ngx-core-cache") != std::string::npos && l.find("event=hit") != std::string::npos;
+            poolHit += l.find("VideoSuperRes ") != std::string::npos && l.find("reused: model already loaded") != std::string::npos;
+        }
+        warmOk = warmRc == PUSHCORE_OK && again && prewarmed >= 1 && coreHit + poolHit >= 1;
+        std::cout << "WARM prewarm done " << prewarmed << "\nWARM NGX core reused " << coreHit << "\nWARM pool hit " << poolHit << "\nWARM " << (warmOk ? "PASS" : "FAIL") << std::endl;
+    }
     av_frame_free(&decoded); av_packet_free(&pkt);
     avcodec_free_context(&dec); av_buffer_unref(&hwdev); avformat_close_input(&fmt);
     CoUninitialize();
-    return pass ? 0 : 1;
+    return pass && warmOk ? 0 : 1;
 }

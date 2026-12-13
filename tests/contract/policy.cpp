@@ -7,7 +7,7 @@
 #include "logic/auto/policy.h"
 #include "logic/auto/policy_builtin.h"
 #include "logic/auto/policy_set.h"   // S13: Listed, InstallDefault
-#include "engine/include/pushmpc/eabi_settings.h"
+#include "logic/settings/eabi_rules.h"
 #include <fstream>
 #include <sstream>
 

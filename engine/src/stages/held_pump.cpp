@@ -19,8 +19,8 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
     using namespace pushmpc::held;
     HeldReads& testReads = *on_.reads; HeldRoute& route = *on_.route; TransientState& marks = *on_.marks;
     SourceRepairStage& repair = *on_.repair; FramePlanner& planner = *on_.planner; HoldComposeStage& hold = on_.hold->hold; RouteFeed& gateFeed = *on_.feed;
-    PushCoreStats& st = on_.counters->st; const bool& haveSettings = on_.config->haveSettings; const auto& settings = on_.config->settings;
-    const uint32_t& multiplier = on_.shape->multiplier; const auto& graph = on_.graph->graph; const DrainGate& drainGate = on_.drain->drainGate;
+    const bool& haveSettings = on_.config->haveSettings; const auto& settings = on_.config->settings;
+    const uint32_t& multiplier = on_.shape->multiplier; Calls& core = *on_.calls;
     while (!pendingIn.empty()) {
         if (noRead) break;   // TEST ONLY (PUSHMPC_TEST_ARMED_READ_DEFER, submit's tail pump): no result read here; the graph feed below runs
 
@@ -29,22 +29,22 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
         bool isHeld = false, have2 = false, repeat = false;
         const bool lazy = route.transientOnly(routeReads());
         if (lazy) {
-            const bool ahead = !final && testReads.aheadOn() && on_.pastDeadline(SourceIntervalMs(*on_.config, *on_.interval));
-            const bool wait = TransientReadMustWait(final, ahead, pendingIn.size() + on_.grain->gmQHeldN(), pushmpc::HeldDetector::kResults);
-            testReads.aheadWait(ahead && !TransientReadMustWait(final, false, pendingIn.size() + on_.grain->gmQHeldN(), pushmpc::HeldDetector::kResults));
-            auto r1 = [&](DiffStats& x, bool w) { return testReads.read(*on_.device, route.held, p.seq, p.test11, x, w); };
-            auto r2 = [&](DiffStats& x, bool w) { return testReads.read(*on_.device, route.held2, p.seq, p.test11, x, w); };
+            const bool ahead = !final && testReads.aheadOn() && core.deadlineDue(true);
+            const bool wait = TransientReadMustWait(final, ahead, pendingIn.size() + core.grainHeld(), pushmpc::HeldDetector::kResults);
+            testReads.aheadWait(ahead && !TransientReadMustWait(final, false, pendingIn.size() + core.grainHeld(), pushmpc::HeldDetector::kResults));
+            auto r1 = [&](DiffStats& x, bool w) { return testReads.read(route.held, p.seq, p.test11, x, w); };
+            auto r2 = [&](DiffStats& x, bool w) { return testReads.read(route.held2, p.seq, p.test11, x, w); };
             if (!ReadTransientPair(p.tread, p.compared, p.compared2, wait, r1, r2, d, d2, have2)) break;
-            repeat = on_.repeatOf(p.compared && d.valid, d);
+            repeat = core.repeatOf(p.compared && d.valid, d);
             if (p.compared) {
                 isHeld = IsHeld(d, route.heldTolerant());
                 route.heldRatio.Push(isHeld);
                 isHeld = isHeld || repeat;
-                if (isHeld) ++st.heldFrames;
+                if (isHeld) ++route.heldCounts.frames;
             }
         } else if (p.compared) {
             const bool oldestQueued = waiting.empty() && !repair.busy();
-            const ArmedReadMode mode = ArmedReadModeOf(final, deadlineOnly, oldestQueued, pendingIn.size() + on_.grain->gmQHeldN(), pushmpc::HeldDetector::kResults);
+            const ArmedReadMode mode = ArmedReadModeOf(final, deadlineOnly, oldestQueued, pendingIn.size() + core.grainHeld(), pushmpc::HeldDetector::kResults);
             const bool wait = mode == ArmedReadMode::Wait;
             CellGrid grid;
             const bool wantGrid = (repair.runs() || hold.sides().on) && route.retimingOn(routeReads());
@@ -52,7 +52,7 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
             else if (!route.held.pending(p.seq)) { d = {}; testReads.absent(); }
             else {
                 const uint64_t waitedBefore = testReads.waited();
-                if (!testReads.read(*on_.device, route.held, p.seq, p.test11, d, wait, wantGrid ? &grid : nullptr)) {
+                if (!testReads.read(route.held, p.seq, p.test11, d, wait, wantGrid ? &grid : nullptr)) {
                     if (mode == ArmedReadMode::Later) {
                         if (testReads.later(p.seq) && final && deadlineOnly) testReads.deadlineSkipped(p.seq, p.pts, false);
                         break;
@@ -63,18 +63,18 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
                 if (testReads.waited() != waitedBefore) testReads.waitedAt(final);
             }
             isHeld = IsHeld(d, route.heldTolerant());
-            repeat = on_.repeatOf(d.valid, d);
+            repeat = core.repeatOf(d.valid, d);
             if (wantGrid) { planner.queueClassify(p.seq, std::move(grid), IsHeld(d) || repeat, p.pts, repeat); }
             route.heldRatio.Push(isHeld);   // a repeat is no drawing hold (round 16: no anime-only processing from it)
             isHeld = isHeld || repeat;
-            if (isHeld) ++st.heldFrames;
+            if (isHeld) ++route.heldCounts.frames;
         } else route.repeatCad.Reset();   // no result: the repeat's phase lock starts over
         if (hold.transientsWanted()) {
             // the whole-frame numbers of the live transient test (kept in both modes: a switch keeps its history)
             FrameStat f;
             if (p.compared && d.valid) { f.valid = true; f.mean = float(d.meanLuma()); f.diff = float(d.meanCodes()); f.share = d.share8(); f.moved = d.movedShare(); }
             if (lazy) { if (f.valid && have2 && d2.valid) f.skip = float(d2.meanCodes()); }
-            else if (f.valid && p.compared2 && testReads.read(*on_.device, route.held2, p.seq, p.test11, d2, !(final && deadlineOnly)) && d2.valid) f.skip = float(d2.meanCodes());   // P351: no wait in the deadline state
+            else if (f.valid && p.compared2 && testReads.read(route.held2, p.seq, p.test11, d2, !(final && deadlineOnly)) && d2.valid) f.skip = float(d2.meanCodes());   // P351: no wait in the deadline state
             marks.transientPush(p.seq, f);
         }
         gateFeed.feed(RouteFeed::kSiteQueue, p.compared && d.valid, p.compared && (IsHeld(d) || repeat), p.seq, p.pts);   // may disarm: the rest goes as it is
@@ -86,24 +86,24 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
         // path dropped 264 frames and changed 9 real slots (frames whose small real change the strict test calls held).
         const bool dropOk = RepairGate(haveSettings && route.animationGate(settings.heldFrames), true, repeat, route.cadenceLockedSeq.count(seq) != 0) != RepairGateWhy::Closed;
         for (const auto& [gone, pts] : tested(isHeld && route.retimingOn(routeReads()) && !repairMode() && holdRetimeWanted() && dropOk, multiplier)) {
-            ++st.heldDropped;
+            ++route.heldCounts.dropped;
             if (!pts) continue;
             route.routeProof(gone, *pts, "a wholly held frame, its span re-timed whole");
             if (planner.trace()) veyra::log::info("pushcore", std::format("repair trace: re-timer drop of source frame {} (pts {:.3f} s)", gone, double(*pts) / 1e7));
         }
     }
     if (final) releaseHeld(multiplier);
-    st.heldSpans = retimer.Spans();
+    route.heldCounts.spans = retimer.Spans();
     int heldBy = kHeadFree;   // round 14 (log only): what kept the queue's head from the graph at the end of this pump
     for (;;) {
-        if (!(graph && graph->nextFrameSlotAvailable())) { heldBy = kHeadSlot; break; }
+        if (!core.graphSlotFree()) { heldBy = kHeadSlot; break; }
         if (repair.busy()) {
             bool done = false;
             if (const int rr = repair.repairAdvance(done); rr != PUSHCORE_OK) return rr;
             if (!done) { heldBy = kHeadRepair; break; }
             auto [p, r] = repair.take();
             on_.hold->holdAnimNow = route.retimingOn(routeReads()) && route.animationGate(settings.heldFrames);   // round 17: no whole-frame share alone (DrawnEvidence)
-            const int rc = on_.toGraph(p, r);
+            const int rc = core.toGraph(p, r);
             if (rc != PUSHCORE_OK) return rc;
             continue;
         }
@@ -111,10 +111,10 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
         const ReadyGraph r = readyGraph.front();
         // pastDeadline() is asked only while draining (HeldFrames.h PlanGateDeadline)
         if (repairMode() || route.holdActive(routeReads())) {
-            const bool draining = drainGate.On();
-            const bool planDeadline = PlanGateDeadline(final, deadlineOnly, draining, draining && on_.pastDeadline(0.0));
+            const bool draining = core.drainOn();
+            const bool planDeadline = PlanGateDeadline(final, deadlineOnly, draining, draining && core.deadlineDue(false));
             const uint64_t goneBefore = planner.deadlineGone();
-            if (!on_.planReady(r.seq, final, planDeadline)) {
+            if (!core.planReady(r.seq, final, planDeadline)) {
                 heldBy = kHeadPlan;
                 if (draining && p437Seq != r.seq) { p437Seq = r.seq; p437Since = Clock::now(); }
                 break;
@@ -148,11 +148,11 @@ int HeldPump::pump(bool final, bool noRead, bool deadlineOnly) {
             hold.taken(p.seq, tp, tp);
         }
         on_.hold->holdAnimNow = route.retimingOn(routeReads()) && route.animationGate(settings.heldFrames);
-        const int rc = on_.toGraph(p, r);
+        const int rc = core.toGraph(p, r);
         if (rc != PUSHCORE_OK) return rc;
     }
     headHeldAccount(queued(repair.busy()) ? heldBy : kHeadFree);
-    if (drainGate.On() && heldBy > 0 && queued(repair.busy())) {
+    if (core.drainOn() && heldBy > 0 && queued(repair.busy())) {
         const uint64_t hs = !readyGraph.empty() ? readyGraph.front().seq : repair.busy() ? repair.frame().seq : !pendingIn.empty() ? pendingIn.front().seq : UINT64_MAX;
         if (hs != p437HeadSeq || heldBy != p437HeadWhy) { p437HeadSeq = hs; p437HeadWhy = heldBy; p437HeadSince = Clock::now(); p437HeadLogged = false; }
         else if (!p437HeadLogged && msSince(p437HeadSince) > kP437LogMs) {
