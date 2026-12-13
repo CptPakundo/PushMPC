@@ -101,7 +101,8 @@ LOGIC_MODULE(pmml) {
     struct Set { const char* id; bool (*has)(const Row&); };
     const Set kSets[] = { { "all", [](const Row&) { return true; } }, { "novfg", [](const Row& r) { return !pmml::isVfgTier(r.tier); } },
         { "float", [](const Row& r) { return std::string(r.ep) != "qnn-split" && !pmml::isVfgTier(r.tier); } },
-        { "low", [](const Row& r) { return std::string(r.ep) == "qnn-split" || std::string(r.tier) == "fast"; } } };
+        { "low", [](const Row& r) { return std::string(r.ep) == "qnn-split" || std::string(r.tier) == "fast"; } },
+        { "once", [](const Row& r) { return r.once; } } };   // per t failed: the 2x flow-once rule decides alone
     std::string t = "id,ok,key,k\n";
     for (const auto& set : kSets) for (double s : { 0.1, 0.2, 0.35, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0 }) {
         std::vector<pmml::ProbeResult> rs;
