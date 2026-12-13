@@ -514,6 +514,8 @@ inline bool LadderAskRaised(int ask, int acted) { return ask > acted; }
 // recovery's lowered ask: its dearer graph applies at once, else the measured-cost path's 10 s / 20 s gates outlast the 10 s pending timer).
 // A move with nothing pending (a give-up's fall back, a landing, a source change, taken 1 -> 0) follows silently: no new swap at once
 inline bool LadderAskInput(int ask, int acted, bool pending) { return pending && ask != acted; }
+// lowered = the recovery's pending ask below the one acted on (P756 C1: its dearer per-frame plan applies at once)
+inline bool LadderAskLowered(int ask, int acted, bool pending) { return pending && ask < acted; }
 // the delivery tick's signal for the pending cost rung: landed = the capped plan runs on a later graph than the ask's; sameGraph = Auto's
 // plan under the ask is the graph that ran at the ask (nothing cheaper: give up); swapOpened = a swap is open, the graph moved, or Auto
 // applied under the ask on the ask's graph (its rebuild is outstanding: the 30 s timer, not the 10 s one; P694: the explicit applied bit,
