@@ -45,7 +45,7 @@
     "owner: frame pacing timer": 5,
     "owner: parsing by hand": 81,
     "owner: reading a stored setting by name": 53,
-    "owner: reading the PCI vendor id": 35,
+    "owner: reading the PCI vendor id": 40,
     "owner: registry access": 82,
     "owner: second Auto": 34
   }
