@@ -82,7 +82,10 @@ public:
             device_ = ncnn::get_gpu_info(o.backend.device).device_name();
         }
         net_.register_custom_layer("rife.Warp", RifeWarpCreator);
-        if (net_.load_param((stem + ".param").c_str()) != 0 || net_.load_model((stem + ".bin").c_str()) != 0) { if (err) *err = "ncnn cannot load " + stem; return false; }
+        std::FILE* const files[] = { pm::stored::Open(stem + ".param", "rb"), pm::stored::Open(stem + ".bin", "rb") };   // ncnn's own open is narrow
+        const bool loaded = files[0] && files[1] && net_.load_param(files[0]) == 0 && net_.load_model(files[1]) == 0;
+        for (std::FILE* f : files) if (f) std::fclose(f);
+        if (!loaded) { if (err) *err = "ncnn cannot load " + stem; return false; }
 #if NCNN_VULKAN
         const char* cpuRebuild = std::getenv("PMML_NCNN_CPU_REBUILD");
         gpuRebuild_ = vulkan && !(cpuRebuild && std::string(cpuRebuild) == "1");
@@ -262,7 +265,7 @@ private:
     // the blobs PushFlow's rebuild needs, read from the param text: the flow inputs of the last two rife.Warp layers
     // (frame 0, frame 1) and the Sigmoid's output (the blend weight of frame 0)
     bool findBlobs(const std::string& param, std::string* err) {
-        std::ifstream f(param);
+        std::ifstream f(pm::stored::Path(param));
         std::string line, warpA, warpB;
         std::vector<std::pair<std::string, std::string>> warps;   // (image input, flow input)
         while (std::getline(f, line)) {

@@ -8,7 +8,10 @@
 #include "logic_test.h"
 #include "../../filter/src/PushMpcSettings.h"
 #include "../../filter/src/PushMpcPageRows.h"
+#include "../../vsplugin/src/platform.h"   // ReadSetting: the hosts' reader by name
 #include <cstdlib>
+#include <format>
+#include <fstream>
 #include <map>
 #include <set>
 #include <vector>
@@ -17,9 +20,10 @@
 using namespace pm;
 
 namespace {
-// a stored value: '#' = REG_DWORD, '%' = REG_EXPAND_SZ, '$' = REG_BINARY (the text's bytes), '~' = REG_SZ of 300 'A'
-// (longer than RegReadStr's buffer); anything else = REG_SZ as written
+// a stored value: '#' = REG_DWORD, '%' = REG_EXPAND_SZ, '$' = REG_BINARY (the text's bytes), '~' = REG_SZ of kLong (as long as a
+// long path); anything else = REG_SZ as written
 struct In { const wchar_t* name; std::wstring v; };
+const std::wstring kLong(1000, L'A');
 
 std::string N(const std::wstring& w) {
     std::string s(WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr), '\0');
@@ -27,17 +31,21 @@ std::string N(const std::wstring& w) {
     return s;
 }
 std::string G(double v) { char b[40]; std::snprintf(b, sizeof b, "%.9g", v); return b; }
-std::string Shown(const std::wstring& s) { return s.size() > 40 ? "\"" + N(s.substr(0, 4)) + "...\"(" + std::to_string(s.size()) + ")" : "\"" + N(s) + "\""; }
+std::string Shown(const std::wstring& s) {   // a long text: its start, length and FNV-1a of every character, so a line holds it whole
+    unsigned long long h = 14695981039346656037ull;
+    for (const wchar_t c : s) h = (h ^ c) * 1099511628211ull;
+    return s.size() > 40 ? "\"" + N(s.substr(0, 4)) + "...\"(" + std::to_string(s.size()) + " #" + std::format("{:016x}", h) + ")" : "\"" + N(s) + "\"";
+}
 std::string ShowIn(const In& i) {
     const wchar_t c = i.v.empty() ? 0 : i.v[0];
     const std::wstring r = c ? i.v.substr(1) : i.v;
     return N(i.name) + "=" + (c == L'#' ? "DWORD:" + N(r) : c == L'%' ? "EXPAND:" + Shown(r) : c == L'$' ? "BINARY:" + Shown(r)
-                              : c == L'~' ? "SZ:" + Shown(std::wstring(300, L'A')) : "SZ:" + Shown(i.v));
+                              : c == L'~' ? "SZ:" + Shown(kLong) : "SZ:" + Shown(i.v));
 }
 void Put(HKEY k, const In& i) {
     const wchar_t c = i.v.empty() ? 0 : i.v[0];
     if (c == L'#') { const DWORD d = std::wcstoul(i.v.c_str() + 1, nullptr, 10); RegSetValueExW(k, i.name, 0, REG_DWORD, (const BYTE*)&d, sizeof d); return; }
-    const std::wstring s = c == L'~' ? std::wstring(300, L'A') : c == L'%' || c == L'$' ? i.v.substr(1) : i.v;
+    const std::wstring s = c == L'~' ? kLong : c == L'%' || c == L'$' ? i.v.substr(1) : i.v;
     const DWORD type = c == L'%' ? REG_EXPAND_SZ : c == L'$' ? REG_BINARY : REG_SZ;
     RegSetValueExW(k, i.name, 0, type, (const BYTE*)s.c_str(), DWORD((s.size() + (type == REG_BINARY ? 0 : 1)) * sizeof(wchar_t)));
 }
@@ -111,6 +119,7 @@ const std::vector<std::pair<const wchar_t*, std::vector<const wchar_t*>>> kTable
     { L"NrPriority", { L"Visuals", L"Performance", L"PreferVisuals", L"PreferPerformance", L"performance" } },
     { L"OnBattery", { L"Light", L"Same", L"same" } },
     { L"FrameLog", { L"0", L"1", L"On", L"#7" } },
+    { L"MlRuntime", { L"C:\\Programme\\Caf\u00e9\\\u30e9\u30f3\u30bf\u30a4\u30e0" } }, { L"MlModels", { L"Mod\u00e8les\\\u30e2\u30c7\u30eb" } },
 };
 // Neural Rendering: the drop-down and its legacy mirror are read together (the row's mirror): their cross product, nullptr = absent
 const std::vector<const wchar_t*> kNr = { nullptr, L"Off", L"Auto", L"Custom", L"On", L"1", L"0", L"junk" };
@@ -158,7 +167,7 @@ LOGIC_MODULE(settings) {
     const FILETIME before = RealKeyStamp();
     std::string text = "# settings round-trip corpus: LoadSettings -> SaveSettings -> LoadSettings (tests/contract/settings_corpus.cpp)\n"
                        "# row: stored version | stored values | Load: fields unlike the defaults | Save: values unlike the defaults' Save | reload\n"
-                       "# '#' before a number = REG_DWORD; \"AAAA...\"(300) = a string longer than the reader's buffer\n";
+                       "# '#' before a number = REG_DWORD; \"AAAA...\"(1000 #h) = a string of 1000 characters, h its hash\n";
     std::map<std::string, int> perVersion, perName;
     {
         Redirect r;
@@ -231,6 +240,33 @@ LOGIC_MODULE(settings) {
         }
         CHECK(bad == 0 && n > wire::kRowCount);
         CHECK_EQ(pageLost, std::string());
+        {   // the hosts' reader by name hands back the stored text as UTF-8, without loss, at any size (D17): short, empty, several
+            // scripts, the old 512-byte buffer's edge, long; the stored text's one conversion keeps bytes that are not UTF-8 (D5)
+            HKEY k = nullptr; RegCreateKeyExW(r.root, SettingsKey().c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr);
+            const std::wstring u = L"café Ω 中 \U0001F600";
+            for (const std::wstring& v : { std::wstring(L"x"), std::wstring(), u, std::wstring(510, L'A'), std::wstring(511, L'A'), std::wstring(512, L'A'), kLong }) {
+                Put(k, { L"MlRuntime", v }); Put(k, { L"NvidiaVfxRuntime", v });   // a row (read through the row only) and a key read by name (D30)
+                const std::string want = v == u ? "caf\xC3\xA9 \xCE\xA9 \xE4\xB8\xAD \xF0\x9F\x98\x80" : std::string(v.begin(), v.end());
+                CHECK_EQ(std::to_string(v.size()) + ": " + Shown(stored::Wide(pmvs::ReadSetting("NvidiaVfxRuntime"))), std::to_string(v.size()) + ": " + Shown(stored::Wide(want)));
+                CHECK_EQ(pmvs::LoadPortableSettings().runtime, want);   // a path row's text comes back as it went in (D5)
+            }
+            RegCloseKey(k);
+            const std::string raw = "\xFF\xC0\xAF\xED\xB2\x80 caf\xC3\xA9 \xF0\x9F\x98\x80";   // not UTF-8 (a stray byte, an overlong, a surrogate), then UTF-8
+            CHECK(stored::Bytes(stored::Wide(raw)) == raw && stored::Wide("caf\xC3\xA9 \xF0\x9F\x98\x80") == L"café \U0001F600");
+        }
+        {   // a text names its file whatever its characters (D20): the folder made by a wide name, opened through the one home from its
+            // UTF-8 bytes (Open, Path) and given back as them (Text); a narrow open reads the bytes through the code page and misses it
+            const std::wstring pid = std::to_wstring(GetCurrentProcessId());
+            const std::filesystem::path dir = std::filesystem::temp_directory_path() / (L"pm-caf\u00e9-\u4e2d-" + pid);
+            std::filesystem::create_directories(dir);
+            std::ofstream(dir / L"m.param", std::ios::binary) << "7767517";
+            const std::string text = stored::Text(dir.parent_path()) + "\\pm-caf\xC3\xA9-\xE4\xB8\xAD-" + stored::Bytes(pid), acp = std::to_string(GetACP()) + ": ";
+            std::string viaOpen(7, ' '), viaPath;
+            if (std::FILE* f = stored::Open(text + "/m.param", "rb")) { viaOpen.resize(std::fread(viaOpen.data(), 1, 7, f)); std::fclose(f); }
+            std::getline(std::ifstream(stored::Path(text + "/m.param")), viaPath);
+            CHECK_EQ(acp + viaOpen + " " + viaPath + (stored::Text(dir) == text ? "" : " Text differs"), acp + "7767517 7767517");
+            std::filesystem::remove_all(dir);
+        }
         // the page shows the defaults, every stored value changes behind it, the user changes one row: only that row is applied
         const Settings shown; Settings stored; settings::Poison(stored); Settings want = stored; want.deband = kOff;
         PageMap page{ false }; PageRows(PageShow<PageMap>{ page }, shown, false);

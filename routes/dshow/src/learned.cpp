@@ -269,7 +269,7 @@ void CPushMpcFilter::LearnCosts()
     if (hdr.size() >= kLeastSamples) { const double x = p95(hdr) / pix; if (!c.learnedHdr) c.hdr4k = x; else ema(c.hdr4k, x); c.learnedHdr = true; m_sessionLearned[L"Hdr4kMs"] = c.hdr4k; }
     // (not while new settings wait for their graph: the samples are still the running graph's, the applied hold flags
     // not yet: round 12b, the sign hold's samples must never reach base4k)
-    if (rest.size() >= kLeastSamples && !m_settingsPending && !m_reloading) {
+    if (rest.size() >= kLeastSamples && !m_settingsPending && !m_facts->reloading) {
         // base4k: what the model adds besides the stages it times (Decide: base4k x size x card, the guard's test and flow, deband)
         const double guard = a.multiplier >= 2 ? c.guardScore * c.card + (m_choice.guardFlow ? c.guardFlow * c.card : 0.0) : 0.0;
         const double deb = a.deband && m_visW && m_visH ? pm::DebandCost(c, int(a.debandStrength), m_visW, m_visH) : 0.0;

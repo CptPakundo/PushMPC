@@ -19,7 +19,7 @@
 #     cut, a seek), the calibration; artifact_meter_test (pushmpc/artifact_meter.h on synthetic frames);
 #   - HUD Lock (every OS): hud_lock_test (the rule's golden hash on this compiler, the CPU engine against the rule bit
 #     for bit, Auto, the release order); Linux: the CPU engine's fidelity run (tests/hud-lock-run-engine.sh: the
-#     synthetic scenes of intel-video's "Live HUD Lock on WARP", scored by tests/hud-lock-score.py) and the lock's cost
+#     synthetic scenes of vendor.yml's "Live HUD Lock on WARP", scored by tests/hud-lock-score.py) and the lock's cost
 #     against the engine's own at 448x256 and 1920x1080 (Battery Light's numbers; this runner's CPU);
 #   - Linux and macOS: the mpv.conf integration's fake-HOME tests (POSIX sh and dash);
 #   - Linux and macOS: pushmpc_vs.so / .dylib built with the headers of the pinned VapourSynth wheel, then the portable
@@ -61,10 +61,10 @@ name: vsplugin
 on:
   push:
     paths: ['logic/**', 'vsplugin/**', 'routes/vapoursynth/**', 'engines/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'capture/shaders/**', 'routes/capture/shaders/**', 'capture/spv/**', 'routes/capture/spv/**', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h',
-            'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp', 'tests/hud-lock-*', 'scripts/nvidia-vfx-*', '.github/workflows/vsplugin.yml']
+            'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp', 'tests/hud-lock-*', 'scripts/nvidia-vfx-*', '.github/workflows/vsplugin.yml', '.github/actions/apt/**']
   pull_request:
     paths: ['logic/**', 'vsplugin/**', 'routes/vapoursynth/**', 'engines/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h',
-            'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp', 'tests/hud-lock-*']
+            'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp', 'tests/hud-lock-*', '.github/actions/apt/**']
   workflow_dispatch:
     inputs:
       macos:
@@ -513,11 +513,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - { uses: ./.github/actions/apt, timeout-minutes: 8, with: { packages: mesa-vulkan-drivers vulkan-validationlayers vulkan-tools ffmpeg ninja-build } }
       - name: Packages (Mesa lavapipe, the validation layer, ffmpeg)
         timeout-minutes: 8
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers vulkan-validationlayers vulkan-tools ffmpeg ninja-build >/dev/null
           dpkg-query -W mesa-vulkan-drivers vulkan-validationlayers ffmpeg
           vulkaninfo --summary 2>/dev/null | sed -n '1,40p' || true
           ffmpeg -hide_banner -filters 2>/dev/null | grep -q libvmaf && echo "HAVE_VMAF=1" >> "$GITHUB_ENV" || echo "ffmpeg has no libvmaf"
@@ -601,7 +600,7 @@ jobs:
 
       # HUD Lock in the GPU engine (Config::hudLock; the rule: pushmpc/include/pushmpc/hud_lock.h). gpu_test above checks
       # the passes against the rule exactly (state, weights, count, composed planes; the golden hash); here the scenes of
-      # pushmpc/hud_scene.h go through the engine by the run plan of intel-video.yml's "Live HUD Lock on WARP"
+      # pushmpc/hud_scene.h go through the engine by the run plan of vendor.yml's "Live HUD Lock on WARP"
       # (tests/hud-lock-run-engine.sh), scored by tests/hud-lock-score.py: fidelity only, never speed (lavapipe).
       # The HUD shaders come from this build's glslang: until build/spv/hud*.h are checked in (the spv artifact), the
       # builds without glslang (Kodi, VLC, mpv's engine) report HUD Lock as not running.
@@ -840,12 +839,11 @@ jobs:
           ref: 85cef72af9a916bdfd7cc94a670c9cdfbf12d1ed
           path: transnetv2
           lfs: true
+      - { uses: ./.github/actions/apt, timeout-minutes: 15, with: { packages: mesa-vulkan-drivers ffmpeg ninja-build } }
       - name: Packages, pinned Python tools, deps
         timeout-minutes: 15
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers ffmpeg ninja-build >/dev/null
           python3 -m pip install -q $(python3 -c "import json; print(json.load(open('$PINS'))['cutset']['pip'])")
           d=$RUNNER_TEMP/deps; mkdir -p "$d"
           j() { python3 -c "import json,sys; v=json.load(open('$PINS')); [v:=v[k] for k in sys.argv[1:]]; print(v)" "$@"; }

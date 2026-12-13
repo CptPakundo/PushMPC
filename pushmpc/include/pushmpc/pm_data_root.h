@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include "pm_root.h"
+#include "../../../base/utf8.h"   // the folder as UTF-8 text, as every sink opens it (D20)
 namespace pm {
 
 #if defined(_WIN32)
@@ -75,9 +76,9 @@ inline std::filesystem::path MlRuntimeFolder(const std::filesystem::path& env, c
     return {};
 }
 
-// the stored MlRuntime setting: HKCU <root> MlRuntime on Windows; elsewhere none here (a host passes its settings file's value)
+// the stored MlRuntime row (Windows: LoadSettings, the one reader of HKCU <root>); elsewhere none here (a host passes its settings file's value)
 // The live pick, the same order on every OS and host: PMML_RUNTIME, the stored setting (default StoredMlRuntime(); a host
-// passes its own ReadSetting("MlRuntime")), the calling module (<install>\core\pushcore.dll -> <install>\pmml; Windows: the
+// passes its own MlRuntime row), the calling module (<install>\core\pushcore.dll -> <install>\pmml; Windows: the
 // binary that linked pm_data_root.cpp, whose StoredMlRuntime is the anchor), the data roots; usable = holds one of marks
 // (the host's check). A per-call option (a host's ml_runtime) stays above this.
 #if defined(_WIN32)
@@ -94,15 +95,15 @@ inline std::filesystem::path MlRuntimeFolder(const std::filesystem::path& stored
 }
 #endif
 
-// the same pick for a host's narrow file APIs. storedOffWindows: the host's ReadSetting("MlRuntime") (its settings file);
+// the same pick for a host's narrow file APIs. storedOffWindows: the host's MlRuntime row (its settings file);
 // on Windows that is the registry value StoredMlRuntime() reads wide. Empty when none is usable or the folder has no
 // narrow form.
 inline std::string MlRuntimeDirA(const MlMarks& marks, [[maybe_unused]] const std::string& storedOffWindows = {})
 {
 #if defined(_WIN32)
-    try { return MlRuntimeFolder(StoredMlRuntime(), marks).string(); } catch (...) { return {}; }
+    try { return stored::Text(MlRuntimeFolder(StoredMlRuntime(), marks)); } catch (...) { return {}; }
 #else
-    return MlRuntimeFolder(storedOffWindows, marks).string();
+    return stored::Text(MlRuntimeFolder(storedOffWindows, marks));
 #endif
 }
 

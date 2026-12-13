@@ -269,7 +269,7 @@ private:
     bool TryApplyLive(int64_t t0);
     // the drain before a rebuild (copier thread; DrainBeforeReload, pm::reload::DrainVerdict)
     bool DrainBeforeReload();
-    int64_t m_drainQpc = 0;                       // when this drain started (0 = none)
+    std::atomic<int64_t> m_drainQpc = 0;          // when this reload's drain started (0 = none); the copier writes it, Stop after the join; the trace reads it (R49)
     REFERENCE_TIME m_drainLastPts = INT64_MIN;    // the last source frame given to pushcore when it started
     uint64_t m_drainFrom = 0;                     // pushcore's pending frames then
     std::atomic<bool> m_liveApplied = false;      // the live path took the change: no reload follows
@@ -289,8 +289,11 @@ private:
     void ProbeBitrate();
     pm::Choice DecideNow(const pm::Settings& s, const pm::Display& d);
     // what runs now, for every plan (the Auto loop's tick passes its own read of the word); m_autoLock held
-    pm::Running RunningNow(const pm::LadderWord& w) const { return pm::step::State{ m_mode == Mode::Active, m_fgRun, m_applied, m_rung2Avail.load(), m_ladSwapLatch, w.costAsk, w.cap }.running(); }
     struct PlanSettings : PushCoreSettings { uint32_t plan = 0; };   // CAD-3b7: + part B's plan multiplier (pm::PlanMult), copied with the settings in the same statement + lock (not in the ABI struct)
+    // What a decision reads of the graph and of what was learned, one read under m_autoLock for the Auto tick's plan and for DecideNow
+    struct PlanRead { pm::Costs costs; pm::Gpu g; PlanSettings applied; bool active = false, rung2Avail = false; uint32_t fgRun = 0; };
+    PlanRead PlanReadLocked() const { return { m_costs, m_gpu, m_applied, m_facts->mode == Mode::Active, m_rung2Avail.load(), m_fgRun }; }
+    pm::step::GraphFacts GraphNow() const { return { m_facts->mode == Mode::Active, m_facts->reloading, m_settingsPending, m_faulted }; }   // a09 1171: the route read and the apply guard
     PlanSettings ToCore(const pm::Settings& s, const pm::Choice& c, const pm::Display& d); void AskCore(const PlanSettings& ps) { if (m_core) m_api->setSettings(m_core, &ps); m_asked = ps; }   // CAD-3b9: the ONE ask (m_coreLock), m_asked = the ask the core got (CAD-3b10: Receive's per-pair k sets a copy and puts m_asked back)
     void PublishNotes(const pm::Settings& s, const pm::Choice& c);
     void LogChoice(const char* why, const pm::Choice& c);
@@ -311,7 +314,9 @@ private:
 
     Config m_cfg;
     Runtime m_rt;
-    std::atomic<Mode> m_mode = Mode::None;
+    // R9: the facts the admission tick reads have one owner (pm::step::Facts); read as m_facts->x, a writer runs its row (m_facts.Run)
+    using TickFacts = pm::step::Facts<Mode, PushCore*>; using FactsChange = TickFacts::Change; using FactsBy = pm::step::Writer;   // R14: a site runs its row of pm::step::kWriters
+    TickFacts m_facts; uint32_t m_factsSeen = 0, m_factsLogged = 0;   // the tick's view of the gate; the writer rows logged as run (delivery thread only)
     std::wstring m_passWhy, m_lastRefusal;
     std::vector<OutFmt> m_offered;   // processed formats offered at connect time, in order
     ComPtr<IBaseFilter> m_down;      // the renderer (processed mode): its state is checked before each Deliver
@@ -454,7 +459,6 @@ private:
     std::shared_ptr<OpenJob> m_job;
     // fast start, quick-start handover: the quick graph (oldCore) delivers up to and including the real frame at handoverPts,
     // the full graph (m_core) got that same source frame as its first one, and its outputs up to it are dropped
-    PushCore* m_oldCore = nullptr;
     REFERENCE_TIME m_handoverPts = 0, m_discardUpTo = INT64_MIN;
     std::atomic<bool> m_quickPhase = false;   // the quick graph runs (Auto and reloads wait until the full graph took over)
     int64_t m_quickQpc = 0;
@@ -479,9 +483,8 @@ private:
     // m_coreLock) while the running one keeps playing; m_quickPhase is set meanwhile (Auto and further reloads wait, as at
     // the quick start), and the new graph takes over at a source frame like the quick start's full graph (TrySwapHandover)
     std::shared_ptr<OpenJob> m_swapJob;
-    bool m_swap = false;                       // the handover in progress is a swap, not the quick start (under m_coreLock)
     int64_t m_swapQpc = 0;
-    uint32_t m_swapMult = 0;                   // the new graph's multiplier: m_mult changes once the old graph sent its last frame
+    uint32_t m_swapMult = 0;                   // the new graph's multiplier: m_facts->mult changes once the old graph sent its last frame
     PlanSettings m_swapPs = {};            // the settings the new graph opens with
     std::atomic<bool> m_noSwapOnce = false;    // the next settings rebuild tears down (display change, step back with no generated frames)
     PlanSettings m_runSettings = {}, m_asked = {};   // what the running graph was built with (put back on it while a swap builds); m_asked: what the core was last given (AskCore, seeded at start / handover)
@@ -513,16 +516,15 @@ private:
     // the open's display: an answer for where the window is now, so the first plan is right (it waits only while there is none; DisplayReader::Now)
     pm::Display DisplayForPlan();
     void Prewarm();
-    std::atomic<bool> m_reloading = false, m_faulted = false, m_deviceLostSeen = false;
+    std::atomic<bool> m_faulted = false, m_deviceLostSeen = false;
     std::string m_openError;
     bool OpenFinished(); // takes the opened instance from the job
     bool m_coreDisc = true, m_firstAfterFlush = false;
-    std::atomic<uint32_t> m_mult = 4;   // the plan's multiplier (on-screen rate / plan fps); every writer goes through PlanMult, part B's per-pair k never lands here
     static uint32_t PlanMult(const PushCoreOutputInfo& oi, const PlanSettings& run) { return pm::PlanMult(oi.multiplier, run.plan); }   // run = the settings that graph was asked for
     int64_t m_openQpc = 0, m_activeQpc = 0, m_flushStartQpc = 0, m_lastSubmitQpc = 0;
     std::atomic<int64_t> m_lastCoreOutQpc = 0;   // the last pushcore frame copied for delivery (output health: lastOut)
     int m_capKeepFor = 0; bool m_capKeepLogged = false;   // P461: the cap whose step kept the quality / VSR level (Auto loop)
-    pm::DeliveryCap m_capState; int m_autoCap = 0; int64_t m_capWinQpc = 0; uint64_t m_capLate = 0, m_capGen = 0;   // the delivery check (Auto loop)
+    pm::step::CapState m_cap; int m_autoCap = 0;   // the delivery check (Auto loop): the window step's state (logic/auto/step/cap.h), the cap Decide gets
     REFERENCE_TIME m_lastSubmitPts = INT64_MIN;
     std::atomic<double> m_ptsStepMs = 0, m_planStepMs = 0;
     double m_uploadMs = 0, m_submitMs = 0;
@@ -532,7 +534,7 @@ private:
     std::thread m_copier, m_deliverer, m_watcher;
     std::atomic<bool> m_quit = false, m_stopReq = false, m_flushing = false, m_eos = false, m_needPreroll = true, m_threadsRunning = false, m_inDeliver = false;
     std::atomic<bool> m_reloadWanted = false, m_discNext = true;
-    std::atomic<uint32_t> m_flushGen = 0, m_copierAck = 0, m_reloadSeen = 0;
+    std::atomic<uint32_t> m_flushGen = 0, m_copierAck = 0;
     std::atomic<uint64_t> m_delivered = 0;
     HANDLE m_hWake = nullptr, m_hLease = nullptr, m_hSubmit = nullptr, m_hTimer = nullptr, m_hWatchStop = nullptr;
     std::mutex m_readyLock;
@@ -581,12 +583,16 @@ private:
     // P376: the held-on-time rule's safety net (delivery thread; m_heldNetOn mirrors it for the counting and the Auto thread)
     pm::HeldShareNet m_heldNet; std::atomic<bool> m_heldNetOn = false; int64_t m_heldNetQpc = 0; uint64_t m_heldNetRawAt = 0, m_heldNetHeldAt = 0;
     // P376 (P375 critic a): the old rule's counterfactual step-down (a shadow history fed with the old count) and Auto cap
-    uint64_t m_oldWouldStep = 0, m_oldWouldCap = 0, m_capLateOld = 0;
+    uint64_t m_oldWouldStep = 0, m_oldWouldCap = 0;
     pm::LogGate m_oldStepGate, m_oldCapGate;
     std::atomic<bool> m_qpPollReq = false;   // P370: read the renderer's IQualProp now (an arm / disarm, log-only)
-    std::atomic<int> m_admGrace = 2;
+    // a05: the admission tick's grace windows (delivery thread only). Other threads post (pm::step::Posted: a new graph, a grace at least n);
+    // the tick top takes the posts
+    int m_admGrace = 2;
+    std::atomic<uint64_t> m_admPosted = 0;
+    void AdmPost(const pm::step::Posted& p, bool nextGraph = false) { pm::step::PostAdd(m_admPosted, p, pm::LadderUnpack(m_ladWord.load()).epoch + (nextGraph ? 1u : 0u)); }   // R2: keyed by the graph word it belongs to (nextGraph: the word this writer moves to after the post)
     // P659: the ladder's published state is ONE word (pm::LadderWord: graph epoch, cap, level, half, rung 2). Writers: the
-    // admission tick (LadderStore: compare-exchange against the word it read) and the copier's new graph (Rung2NewGraph: epoch + 1).
+    // admission tick (LadderStore: compare-exchange against the word it read) and the copier's new graph (NewGraph: epoch + 1).
     // The read-only views below keep the old names for the readers (a write through them does not compile)
     std::atomic<uint64_t> m_ladWord = 0;
     uint64_t m_ladSeen = 0;   // the admission tick's view of m_ladWord (delivery thread only)
@@ -602,16 +608,15 @@ private:
     std::atomic<bool> m_rung2Avail = false;
     // P659 (critic): readers that combine fields take them from ONE load of the word
     pm::LadderWord LadNow() const { return pm::LadderUnpack(m_ladWord.load()); }
-    bool LadLiveOn() const { const pm::LadderWord w = LadNow(); return w.pos.rung2On || w.pos.level > 0 || w.pos.halfOn; }   // P648 LadderLiveRungOn
     int64_t m_lateLoadT0 = 0;    // P504 TEST ONLY: the first admission tick that saw a delivered generated frame
     // P498 (c): a new graph (swap retire, quick retire, handover, live multiplier, reload) starts on the normal model at full
     // groups like every other admission state; rung 2 availability is re-read from the new graph's next locked window
     // P659: one atomic step: epoch + 1, rung 2 / half / cap cleared, the level set (level < 0 keeps it: handover without a change)
-    void Rung2NewGraph(const char* where, int level);
+    void NewGraph(FactsChange&, pm::step::Graph site, int level, int grace = -1);   // R1: the site's row (pm::step::kGraphRules) says what starts over; grace: the new graph's, where the row sets it
     // P699 (orchestrator 12-06): the per-frame-cost step's live landing keeps the FG graph: the epoch only (no ladder reset, rung 2
     // availability, the half-dead flag, the carried cap and the half's evenness kept); Auto republishes its next cost code
     std::atomic<uint32_t> m_ladEpochOnlyTo = 0;
-    void LadderEpochOnly();
+    void LadderEpochOnly(FactsChange&);
     std::atomic<uint32_t> m_ladWakeSerial = 0;   // P745: bumped at every ladder new graph / epoch-only landing; wakes Auto's tick (as m_rateSerial does)
     std::atomic<int64_t> m_ladLandQpc = 0;       // P749: the last landing's clock (stored before the serial bump)
     std::atomic<uint32_t> m_ladCostPubFor = 0;   // P749: the landing serial Auto read at the top of the tick that last published the cost code
@@ -619,7 +624,7 @@ private:
     // P640 (part 8b-1): the ladder state on the delivery thread; the cap and the half flag are published (in m_ladWord) for the Auto tick
     // P497: the last change into or out of rung 2; P508: the last return from rung 2 and the re-trips since; P756: the last cost-ask lowering and the re-asks soon after one
     pm::step::Rungs m_rungs;
-    std::atomic<bool> m_ladderReset = false;     // P645: Rung2NewGraph's request, consumed at the admission tick top
+    std::atomic<bool> m_ladderReset = false;     // P645: NewGraph's request, consumed at the admission tick top
     // P663: the half-step's sources (pm::LadderHalfSrc; k = the running GRAPH k, m_halfGraphK). Auto publishes what only it knows (written every Auto tick after the
     // display and source are read); the delivery tick caches its last locked stats (its stats call runs only with the lock)
     std::atomic<bool> m_autoOwnsMult = false;    // Auto: s.smoother == pm::kAuto (a pinned multiplier never half-steps)
@@ -645,7 +650,7 @@ private:
     void LadCostRemember() { m_ladCostMem = pm::LadderCostMemOf(m_rungs.ctl, m_ladCostMem, pm::LadderUnpack(m_ladSeen).epoch); }
     std::atomic<int> m_halfLiveMax = 0, m_halfGraphK = 0; int m_halfPlanK = 0; bool m_halfHandover = false; bool m_halfStatsOk = false; uint32_t m_halfStatsEpoch = 0;   // delivery thread: the last locked stats
     int m_ladHalfPub = 0; int m_ladHalfFor = 0;  // delivery thread: the last published half (prevHalf) and the applied multiplier it came from (P667)
-    std::atomic<int> m_capAtLastLiveApply = 0;   // P667: the ladder cap the last live multiplier change carried (copier; Rung2NewGraph zeroes)
+    std::atomic<int> m_capAtLastLiveApply = 0;   // P667: the ladder cap the last live multiplier change carried (copier; NewGraph zeroes)
     int m_pendingLadCap = 0; uint32_t m_pendingLadEpoch = 0;   // P667 (m_autoLock, with m_pending): the ladder cap that apply carried + the word's epoch
     int m_pendingLadAsk = 0; bool m_pendingLadPend = false;   // P765 (m_autoLock, with m_pending): the word's cost ask + pending bit the plan was made under
     std::atomic<uint32_t> m_planDropSerial = 0;   // P765: bumped when the copier drops a plan at the swap start (Auto's next tick clears its apply state)
@@ -669,8 +674,10 @@ private:
     int64_t m_admQpc = 0;
     pm::step::Evidence m_ev; pm::step::Pace m_pace;   // the stepper's state on the delivery thread (logic/auto/step/window.h)
     uint64_t m_admGenPresented = 0, m_admGenLate = 0, m_admGenDropped = 0;
-    int RecFlags() const { return (m_cfg.admission ? pm::kRecAdmOn : 0) | (m_reloading ? pm::kRecReloading : 0) | (m_mode == Mode::Active ? pm::kRecActive : 0) | (m_State == State_Running ? pm::kRecRunning : 0); }   // S2a
-    // P324: admission windows in a row whose try-lock of m_coreLock failed (pm::kAdmBusyJudgeAfter, delivery thread only)
+    int RecFlags() const { return (m_cfg.admission ? pm::kRecAdmOn : 0) | (m_facts->reloading ? pm::kRecReloading : 0) | (m_facts->mode == Mode::Active ? pm::kRecActive : 0) | (m_State == State_Running ? pm::kRecRunning : 0) | (m_drainQpc ? pm::kRecDraining : 0); }   // S2a
+    void RecRow(const char* ev, int flags, const double* dec, const char* action, const char* why) {   // a record row that is no window: the Auto tick's plan row, Stop's end mark (R45)
+        pm::AdmCsvRow r; pm::AdmRec x; x.ev = ev; x.flags = RecFlags() | flags; x.ladWord = m_ladWord.load(); r.qpcMs = QpcMs(Qpc()); r.level = m_fgLevel.load(); r.mult = m_facts->mult.load(); r.refreshHz = m_leadHz.load(); x.dec = dec; pm::AdmRecWrite(m_admCsv, r, x, action, why); }
+    // P324: admission windows in a row whose try-lock of m_coreLock failed (pm::step::TickEntry, delivery thread only)
     int m_admBusyRun = 0;
     bool m_admLastSwapOpen = false, m_admLastOldAttached = false;
     uint32_t m_admLastPlan = 0;   // CAD-5: the running plan at the last locked tick (a busy window keeps it; a change = straddle)
@@ -688,7 +695,7 @@ private:
     uint32_t m_admExcuseLogs = 0;
     uint32_t m_admSwapLogs = 0, m_admSwapWins = 0;   // P278: the swap's excused windows (lines logged, windows), per swap
     uint64_t m_admSwapLate = 0;                      // P278: late generated frames excused in this swap
-    // P282: the swap admission trace (trace only; behaviour keeps reading m_swap under m_coreLock): the swap's open state
+    // P282: the swap admission trace (trace only; behaviour keeps reading m_facts->swap under m_coreLock): the swap's open state
     // and times mirrored in atomics, so a tick whose try-lock is busy is still traced; two shadow histories of the normal
     // rules without the swap excuse (PushMpcAdmission.h AdmShadow), seeded at the swap's first traced window
     std::atomic<bool> m_trSwapOpen = false;
@@ -701,11 +708,16 @@ private:
     bool m_trRetired = false;
     pm::AdmShadow m_trBuilt, m_trDesigned;
     void SwapTraceEnd() { if (m_trSwapOpen.exchange(false)) { m_trEndQpc = Qpc(); MarkTeardown("the swap or quick start ended (retire or abandon)"); } }   // the swap ends (retire or abandon)
+    void SwapEnd(FactsChange& ch) { ch.swap = false; SwapTraceEnd(); }   // under m_coreLock: no swap is open any more (retired, abandoned, closed)
+    void SwapEnd() { m_facts.Run(FactsBy::SwapEnd, [&](char, FactsChange& ch) { SwapEnd(ch); }); }
+    PushCore* TakeOld() { PushCore* o = m_facts->old; m_facts.Run(FactsBy::OldGone, [](char, FactsChange& ch) { ch.old = nullptr; }); return o; }   // under m_coreLock: the old graph is the caller's to close
+    void SetMode(Mode m) { m_facts.Run(FactsBy::Mode, [&](char, FactsChange& ch) { ch.mode = m; }); }
+    void SetReloading(bool on) { m_facts.Run(FactsBy::Reloading, [&](char, FactsChange& ch) { ch.reloading = on; }); }
     // P455: the screen-confirmed step-down gate (PushMpcAdmission.h ScreenGate; delivery thread only, except the teardown stamp)
     // P460: the screen evidence for Auto's delivery check (pushed on the delivery thread; the atomics are what the Auto loop reads)
     pm::CapScreen m_capScr;
     std::atomic<uint64_t> m_capScrValidA = 0, m_capScrConfA = 0, m_capScrExpA = 0, m_capScrMissA = 0;
-    uint64_t m_capScrValid0 = 0, m_capScrConf0 = 0, m_capScrExp0 = 0, m_capScrMiss0 = 0, m_capUnconfirmed = 0;   // Auto loop only
+    uint64_t m_capUnconfirmed = 0;   // Auto loop only
     pm::LogGate m_capUnconfGate;
     std::atomic<int64_t> m_lastTeardownQpc = 0;   // a retire, quick handover, idle / parked graph close: no step-down for kScrTeardownMs
     int m_admQpDrawn = -1, m_admQpDropped = -1;   // the renderer's counts at the last admission window (-1 = no baseline)

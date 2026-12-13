@@ -167,8 +167,7 @@ void MKeepUp(MInst* d, int64_t s, int srcW, int srcH)
     const double fps = d->inVi.fpsNum > 0 && d->inVi.fpsDen > 0 ? double(d->inVi.fpsNum) / double(d->inVi.fpsDen) : 23.976, frameMs = 1000.0 / fps;
     const pm::AnimeKeepUp::Trip trip = d->upGuard.FeedMs(d->upMs, frameMs, double(s) / fps, MNowS());
     if (trip == pm::AnimeKeepUp::Trip::None) return;
-    const std::wstring wasW = pm::AnimeSrModel(d->upModel).id;
-    const std::string was(wasW.begin(), wasW.end());
+    const std::string was = pm::stored::Bytes(pm::AnimeSrModel(d->upModel).id);
     const std::string counts = std::format("{} of the last {} frames ({:.1f} s) over a source frame (median of those {:.1f} ms of {:.1f})", d->upGuard.LastLate(), d->upGuard.LastSeen(),
                                            d->upGuard.LastWindowS(), d->upGuard.LastMedianMs(), frameMs);
     const std::string kind = std::format("trip {}, {}", d->upGuard.Trips(), trip == pm::AnimeKeepUp::Trip::Real ? "the long wait" : "transient");
@@ -405,8 +404,6 @@ void VS_CC MFree(void* inst, VSCore*, const VSAPI* a)
     delete d;
 }
 
-std::string Env(const char* n) { const char* v = std::getenv(n); return v ? v : ""; }
-
 // the measurements of this size in the autobench cache (any card entry; `pmml_cli auto` writes one per card + driver)
 std::vector<pmml::ProbeResult> CachedResults(const std::string& file, int w, int h)
 {
@@ -438,8 +435,8 @@ static void KeepVfg(std::vector<pmml::ProbeResult>* r)
     r->erase(std::remove_if(r->begin(), r->end(), [](const pmml::ProbeResult& x) { return x.candidate.tier.rfind("vfg", 0) != 0; }), r->end());
 }
 
-// VFG-EMA's off switch (backend.h VfgEmaSwitchedOff): environment PUSHMPC_DISABLE_DMLVFG=1 or Unlocks DmlVfg = 0
-bool MlVfgSwitchedOff() { return VfgEmaSwitchedOff(Env("PUSHMPC_DISABLE_DMLVFG"), ReadUnlockSetting("DmlVfg")); }
+// VFG-EMA's off switch: the unlock DmlVfg Off (environment PUSHMPC_DISABLE_DMLVFG=1 or Unlocks DmlVfg = 0)
+bool MlVfgSwitchedOff() { return ReadUnlockSetting(pmu::Unlock::DmlVfg) == pmu::UnlockMode::Off; }
 // ... drops its candidates from Auto's measurements
 static void DropVfg(std::vector<pmml::ProbeResult>* r)
 {
@@ -498,7 +495,7 @@ int MlMeasuredMultiplier(const std::string& runtimeDir, int width, int height, d
     // a pinned VFG-EMA below real time: x2 or the asked multiplier, as MlCreate runs it (backend.h VfgPinnedMultiplier;
     // pre-gate rows never count)
     const bool pinned = VfgRowsFor(method, MlVfgSwitchedOff(), true) == VfgRows::Pinned;
-    const int pinK = fixedK >= 2 ? wantK : 2;
+    const int pinK = MlPinK(fixedK, wantK);
     const bool gatePassed = pinned && BestGatePassed(results, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); }) != nullptr;
     // P759/P770: a real-time fit among the rows MlCreate's pin keeps (the same set as K above), not the forced pinK (the Mac text)
     if (fits) *fits = c.ok;
@@ -517,7 +514,7 @@ bool MlRuntimePresent(const std::string& dir)
 std::string MlRuntimeDir(const VSMap* in, const VSAPI* a)
 {
     const std::string d = in ? MArg(in, a, "ml_runtime") : std::string();
-    return d.empty() ? pm::MlRuntimeDirA(pm::GraphMarks(), ReadSetting("MlRuntime")) : d;
+    return d.empty() ? pm::MlRuntimeDirA(pm::GraphMarks(), LoadPortableSettings().runtime) : d;
 }
 
 // false only with vfgOnly when VFG-EMA cannot run this clip (no measurement of it at this size, none that fits at the
@@ -544,8 +541,8 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     // encode may pass display_fps for its frame rate)
     int errPlayback = 0;
     const bool realtime = a->mapGetInt(in, "playback", 0, &errPlayback) != 0 && !errPlayback;
-    const std::string smoother = MArg(in, a, "smoother");
-    const int fixedK = smoother.empty() ? 0 : std::atoi(smoother.c_str());
+    const PortableSettings ps = PortableSettingsWith([&](const char* n) { return MArg(in, a, n); }, pm::kRouteVsMl);   // the settings, then the arguments (smoother: the argument alone)
+    const int fixedK = ps.smoother;
     const int wantK = MlWantK(fixedK, srcFps, err ? 0.0 : displayHz);
     // the anime upscaler (upscaler=anime [anime_model=<id>], or upscaler=auto with animation=on): enlarged pictures only
     const std::string upArg = MArg(in, a, "upscaler"), modelArg = MArg(in, a, "anime_model"), animArg = MArg(in, a, "animation");
@@ -595,8 +592,7 @@ bool MlCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode*
     const std::string reqBackend = MArg(in, a, "ml_backend"), reqTier = MArg(in, a, "ml_tier");
     // fg_method (argument, else the FgMethod setting): DmlVfg / VFG-EMA / VfgPort pins VFG-EMA (its measured, gate-passed
     // candidates only), PushFlow keeps it out
-    std::string method = MArg(in, a, "fg_method");
-    if (method.empty()) method = ReadSetting("FgMethod");
+    const std::string method = ps.fgMethod;
     const bool vfgOff = MlVfgSwitchedOff();
     bool vfgPinned = IsVfgEmaMethod(method) && reqBackend.empty();
     const bool pushflowPinned = IsPushFlowMethod(method);
@@ -645,7 +641,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (V
     // pinned VFG-EMA that does not keep up at the measured cost: still VFG-EMA (the best-ranked candidate that passed
     // its correctness gate: backend.h BestGatePassed, the cheaper one on an equal rank), at x2 or the asked multiplier
     if (vfgPinned && decision.empty()) {
-        const int pinK = fixedK >= 2 ? wantK : 2;
+        const int pinK = MlPinK(fixedK, wantK);
         const pmml::ProbeResult* best = BestGatePassed(results, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
         if (!best) return fail(VfgPinNoGateMessage(method, chooseWhy));
         o.backend = best->candidate.backend; o.tier = best->candidate.tier; o.vfgVariant = best->candidate.variant; flowOnce = best->candidate.flowOnce;
@@ -667,12 +663,12 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (V
                 if (it != devs.end()) { o.backend = it->backend; break; }
             }
             o.tier = "fast";
-            k = fixedK >= 2 ? wantK : 2;
+            k = MlPinK(fixedK, wantK);
             decision = "Auto (not measured yet: run pmml_cli auto): " + o.backend.key() + ", Fast, x" + std::to_string(k);
         } else if (vfgBackendPin && !vfgRetried) {
             // ml_backend + fg_method VFG-EMA (both yours): its best gate-passed row on that backend, else PushFlow there (logged).
             // No device number in ml_backend: the rows measured on the adapter in use (backend.h PinBackendMatches)
-            const int pinK = fixedK >= 2 ? wantK : 2;
+            const int pinK = MlPinK(fixedK, wantK);
             std::vector<pmml::ProbeResult> on;
             for (const auto& x : results) if (x.candidate.tier.rfind("vfg", 0) == 0 && PinBackendMatches(reqBackend, o.backend, x.candidate.backend, kMlInUseDevice)) on.push_back(x);
             const pmml::ProbeResult* best = BestGatePassed(on, [](const pmml::Candidate& x) { return pmml::qualityRank(x); }, [pinK](const pmml::ProbeResult& x) { return x.costMs(pinK); });
@@ -695,10 +691,10 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (V
         flowOnce = vfgRowFlowOnce >= 0 ? vfgRowFlowOnce != 0 : k > 2;
     }
     if (!reqTier.empty()) o.tier = reqTier;
-    if (const std::string v = MArg(in, a, "ml_flow_once"); !v.empty()) flowOnce = ParseBool(v, flowOnce);
+    if (ps.flowOnce >= 0) flowOnce = ps.flowOnce != 0;   // ml_flow_once
     // line-art protection (anime round 5, pmml synth_line): ml_line_art=1 (off unless asked: the held-share gate of the
     // portable path decides it after the anime-g22 merge)
-    if (const std::string v = MArg(in, a, "ml_line_art"); !v.empty()) o.lineArt = ParseBool(v, false);
+    o.lineArt = ps.lineArt;
     std::string e;
     std::unique_ptr<pmml::Upscaler> up;
     pmml::UpscaleOptions upOpts;
@@ -743,9 +739,7 @@ choose_again:   // VFG-EMA picked by Auto did not start: once more without it (V
     d->be.bits = bits;
     d->be.flowOnce = flowOnce;
     // HUD Lock: the setting (HudLock), then the argument
-    int hudTri = ParseTri(ReadSetting("HudLock"), -1);
-    if (const std::string v = MArg(in, a, "hud_lock"); !v.empty()) hudTri = ParseTri(v, hudTri);
-    d->be.hudLock = hudlock::FromTri(hudTri);
+    d->be.hudLock = hudlock::FromTri(ps.hudLock);
     d->be.fullRange = range != 0;
     d->pipe.Init(k, vi->numFrames, SrcDur100ns(vi->fpsNum, vi->fpsDen));
     // the held-drawing repair (HeldRepair.h; PUSHMPC_REGION_REPAIR=0 off): outputs 3 source frames late; off for VFG-EMA

@@ -25,7 +25,7 @@
     });
     greys.push(() => {
       const n = (x.needs || []).find(n => { const v = byKey.get(n.key).value; return n.is ? !n.is.includes(v) : n.not.includes(v); }), by = n && byKey.get(n.key);
-      f.still(!s.writable || !!n);
+      f.still(!!n);
       f.dataset.tip = tip + (n ? ' No effect while ' + by.label + ' is ' + said(by, by.value) + '.' : '');
     });
     put();
@@ -52,7 +52,7 @@
     if (c.label) { el.setAttribute('role', 'group'); el.setAttribute('aria-label', c.label); }
     if (c.label) el.append(h(c.fold ? 'summary' : 'h2', '', c.label));
     el.append(grid);
-    c.rows.forEach(r => typeof r === 'string' ? grid.append(...row(byKey.get(r), byKey)) : el.append(blocks[r.block]));
+    c.rows.forEach(r => typeof r === 'string' ? grid.append(...row(byKey.get(r), byKey)) : (blocks[r.block].dataset.holds = r.holds, el.append(blocks[r.block])));   // a block names the keys it draws
     return el;
   };
   function draw(byKey) {

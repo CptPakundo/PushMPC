@@ -20,6 +20,7 @@
 #include <iterator>
 #include <string>
 #include "../../pushmpc/include/pushmpc/pm_root.h"
+#include "../../base/utf8.h"   // the one UTF-8 conversion (D20)
 #pragma comment(lib, "dxgi.lib")
 
 namespace pm::hdr {
@@ -56,22 +57,10 @@ struct Mscms {
     bool Writes() const { return add && remove && setDefault; }
     static const Mscms& Get() { static const Mscms s; return s; }
 };
-inline std::wstring Wide(const std::string& s)
-{
-    std::wstring w(size_t(s.empty() ? 0 : MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0)), L'\0');
-    if (!w.empty()) MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), &w[0], int(w.size()));
-    return w;
-}
-inline std::string Utf8(const std::wstring& w)
-{
-    std::string s(size_t(w.empty() ? 0 : WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr)), '\0');
-    if (!s.empty()) WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), &s[0], int(s.size()), nullptr, nullptr);
-    return s;
-}
 // a raw REG_MULTI_SZ holds name (case-insensitive, as the OS's two lists spell names differently; critic #18)
 inline bool ListHas(const std::vector<uint8_t>& raw, const std::string& name)
 {
-    const std::wstring n = Wide(name);
+    const std::wstring n = stored::Wide(name);
     const wchar_t* p = reinterpret_cast<const wchar_t*>(raw.data());
     for (size_t i = 0, len = raw.size() / sizeof(wchar_t), k; i < len && p[i]; i += k + 1) {
         k = wcsnlen(p + i, len - i);   // bounded: the raw bytes need not end in a terminator
@@ -97,7 +86,7 @@ inline std::vector<Profile> ReadProfiles(const std::filesystem::path& dir)
         if (std::error_code e; !f.is_regular_file(e)) continue;
         std::ifstream in(f.path(), std::ios::binary);
         const std::vector<uint8_t> b((std::istreambuf_iterator<char>(in)), {});
-        Profile p{ detail::Utf8(f.path().filename().wstring()), ParseProfileLum(b.data(), b.size()) };
+        Profile p{ stored::Bytes(f.path().filename().wstring()), ParseProfileLum(b.data(), b.size()) };
         WIN32_FILE_ATTRIBUTE_DATA fa = {};
         if (!p.lum.mhc2 || !GetFileAttributesExW(f.path().c_str(), GetFileExInfoStandard, &fa)) continue;
         auto ms = [](FILETIME t) { return int64_t((uint64_t(t.dwHighDateTime) << 32 | t.dwLowDateTime) - 116444736000000000ull) / 10000; };
@@ -133,7 +122,7 @@ inline HdrDefault ReadHdrDefault(const ActiveDisplay& a)
 inline bool IcmKeyPath(const std::string& instance, std::wstring& path)
 {
     static const DEVPROPKEY kDriver = { { 0xa45c254e, 0xdf1c, 0x4efd, { 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0 } }, 11 };
-    std::wstring id = detail::Wide(instance);
+    std::wstring id = stored::Wide(instance);
     DEVINST dev = 0;
     if (id.empty() || CM_Locate_DevNodeW(&dev, &id[0], CM_LOCATE_DEVNODE_PHANTOM) != CR_SUCCESS) return false;
     wchar_t drv[256] = {}; DEVPROPTYPE type = 0; ULONG size = sizeof(drv) - sizeof(wchar_t);
@@ -169,12 +158,12 @@ inline bool UndoPin(const ActiveDisplay& a, const PinRecord& r)
     const auto& m = detail::Mscms::Get();
     const HdrDefault now = ReadHdrDefault(a);
     if (!m.Writes() || !now.api || !r.snapshotTaken) return false;
-    const std::string cur = detail::Utf8(now.osDefault);
+    const std::string cur = stored::Bytes(now.osDefault);
     bool ours = cur.empty() || SameText(cur, r.lastWritten) || SameText(cur, r.prevDefault);
     for (const auto& w : r.written) ours |= SameText(cur, w);
-    for (const auto& w : r.written) m.remove(detail::kUser, detail::Wide(w).c_str(), a.adapter, a.sourceId, TRUE);
+    for (const auto& w : r.written) m.remove(detail::kUser, stored::Wide(w).c_str(), a.adapter, a.sourceId, TRUE);
     if (!ours) return true;
-    if (!r.prevDefault.empty() && FAILED(m.setDefault(detail::kUser, detail::Wide(r.prevDefault).c_str(), detail::kIcc, detail::kExtended, a.adapter, a.sourceId))) return false;
+    if (!r.prevDefault.empty() && FAILED(m.setDefault(detail::kUser, stored::Wide(r.prevDefault).c_str(), detail::kIcc, detail::kExtended, a.adapter, a.sourceId))) return false;
     bool present = false; std::vector<uint8_t> list;
     return ReadIcmList(r.instance, present, list) && present == r.listPresent && list == r.list;
 }
@@ -219,7 +208,7 @@ inline bool LoadPinStore(PinStore& st)
     if (rc == ERROR_FILE_NOT_FOUND) return true;   // never paired: an empty store
     if (rc != ERROR_SUCCESS) return false;
     w.resize(wcsnlen(w.c_str(), w.size()));
-    return LoadStore(detail::Utf8(w), st);
+    return LoadStore(stored::Bytes(w), st);
 }
 // An unreadable store is kept beside it, raw (type + bytes), as HdrPinStore.bad: one copy, newest wins, never deleted.
 inline bool KeepDamagedStore()
@@ -233,7 +222,7 @@ inline bool KeepDamagedStore()
 }
 inline bool WritePinStore(const PinStore& st)   // only under UpdatePinStore's lock
 {
-    const std::wstring t = detail::Wide(SaveStore(st));
+    const std::wstring t = stored::Wide(SaveStore(st));
     return RegSetKeyValueW(HKEY_CURRENT_USER, Root().c_str(), L"HdrPinStore", REG_SZ, t.c_str(), DWORD((t.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
 }
 // The ONE writer (player hook records, the page's picks, the give-back button): load -> fn -> save when fn changed it,
@@ -262,11 +251,11 @@ inline PinOs WinPinOs(const std::vector<ActiveDisplay>& live)
 {
     PinOs os;
     os.profiles = [] { return ReadProfiles(ColorDir()); };
-    os.now = [&live](size_t i) { const HdrDefault d = ReadHdrDefault(live[i]); return PinOs::Now{ d.api && detail::Mscms::Get().Writes(), d.userScope, detail::Utf8(d.osDefault) }; };
+    os.now = [&live](size_t i) { const HdrDefault d = ReadHdrDefault(live[i]); return PinOs::Now{ d.api && detail::Mscms::Get().Writes(), d.userScope, stored::Bytes(d.osDefault) }; };
     os.snapshot = [](size_t, PinRecord& r) { return ReadIcmList(r.instance, r.listPresent, r.list); };
     os.listed = [](const PinRecord& r, const std::string& name) { return detail::ListHas(r.list, name); };
     os.save = &WritePinStore;
-    os.makeDefault = [&live](size_t i, const std::string& name) { return SUCCEEDED(detail::Mscms::Get().add(detail::kUser, detail::Wide(name).c_str(), live[i].adapter, live[i].sourceId, TRUE, TRUE)); };
+    os.makeDefault = [&live](size_t i, const std::string& name) { return SUCCEEDED(detail::Mscms::Get().add(detail::kUser, stored::Wide(name).c_str(), live[i].adapter, live[i].sourceId, TRUE, TRUE)); };
     os.clock = &UnixMs;
     return os;
 }

@@ -2,7 +2,7 @@
 #   -DVLC_PLUGIN_INCLUDE=<dir with vlc_common.h>   (Linux: /usr/include/vlc/plugins; Windows/macOS: <vlc-win64-7z>/sdk/include/vlc/plugins)
 #   -DVLC_CORE_LIB=<libvlccore import library>      (Windows: <sdk>/lib/libvlccore.dll.a; Linux: libvlccore.so; macOS: none,
 #                                                    symbols resolve from VLC's libvlccore at load)
-#   -DPM_ALT_ENTRY=<entry name>                     (the plug-in entry name the headers do not define; see pushmpc_vlc.c)
+#   -DPM_ALT_ENTRY=<entry name>                     (the plug-in entry name the headers do not define; see routes/vlc/src/pushmpc_vlc.c)
 # The engine is vsplugin's portable engine (PushFPS's portable core, GPL-3), linked statically, with the C++ runtime
 # linked statically too, so the plugin only depends on libvlccore and the C library.
 cmake_minimum_required(VERSION 3.20)
@@ -123,7 +123,7 @@ if(TARGET pm_engine_gpu AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 message(STATUS "PushMPC VLC: zero copy (VA-API dmabuf -> GPU engine) ${PM_ZEROCOPY}")
 
-add_library(pushmpc_plugin SHARED src/pushmpc_vlc.c src/display_hz.c src/engine_pushcore.c src/pm_snap_boot.c src/pm_hw.c src/pm_content.c)
+add_library(pushmpc_plugin SHARED src/display_hz.c src/engine_pushcore.c src/pm_snap_boot.c src/pm_hw.c src/pm_content.c)
 pm_folder_sources(pushmpc_plugin routes/vlc/src/*.c EXCEPT pm_cvpx)
 set_target_properties(pushmpc_plugin PROPERTIES PREFIX "lib" OUTPUT_NAME "pushmpc_plugin")
 target_include_directories(pushmpc_plugin PRIVATE "${VLC_PLUGIN_INCLUDE}" src "${CMAKE_CURRENT_SOURCE_DIR}/../pushmpc/content-shim/include")

@@ -4,33 +4,34 @@
 // Debug and test values stay in HKCU\Software\PushMPC\Filter (ReadConfig, routes/dshow/src/config.cpp).
 #pragma once
 #include <windows.h>
-#include "logic/settings/stored.h"
-#include "platform/os/writer_lock.h"
+#include "../../logic/settings/stored.h"   // path-independent, as stored.h: hosts without the root on their include path read here too
+#include "../os/writer_lock.h"
 
 namespace pm {
 
 // the settings key is the root itself (pm::Root(), names table kRegRoot)
 inline std::wstring SettingsKey() { return Root(); }
 
-// a value as text: REG_SZ / REG_EXPAND_SZ as it is (longer than the buffer = none), REG_DWORD in decimal, any other type = none
+// a value as text, read at its own size (how long a row's text may be is the row's maxLen, stored.h): REG_SZ / REG_EXPAND_SZ as
+// it is, REG_DWORD in decimal, any other type = none
 inline stored::Value RegRead(HKEY k, const wchar_t* name)
 {
-    wchar_t buf[256] = {};
-    DWORD sz = sizeof(buf) - 2, type = 0, d = 0;
-    if (!k) return {};
-    if (RegQueryValueExW(k, name, nullptr, &type, (BYTE*)buf, &sz) == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ)) return { buf };
-    if (type != REG_DWORD) return {};
-    sz = sizeof(d);
-    if (RegQueryValueExW(k, name, nullptr, &type, (BYTE*)&d, &sz) != ERROR_SUCCESS) return {};
-    return { std::to_wstring(d), true };
+    DWORD sz = 0, type = 0;
+    if (!k || RegQueryValueExW(k, name, nullptr, &type, nullptr, &sz) != ERROR_SUCCESS) return {};
+    std::wstring s(sz / sizeof(wchar_t) + 2, L'\0');   // + a DWORD's tail and the text's end
+    sz = DWORD(s.size() * sizeof(wchar_t));
+    if (RegQueryValueExW(k, name, nullptr, &type, (BYTE*)s.data(), &sz) != ERROR_SUCCESS) return {};
+    if (type == REG_DWORD) return { std::to_wstring(*(const DWORD*)s.data()), true };
+    return type == REG_SZ || type == REG_EXPAND_SZ ? stored::Value{ s.c_str() } : stored::Value{};
 }
 inline std::wstring RegReadStr(HKEY k, const wchar_t* name) { return RegRead(k, name).text; }
-inline Settings LoadSettings()
+// store, route: as stored::Read (the hosts read it as a typed store, for their player route: platform.h StoredSettings)
+inline Settings LoadSettings(stored::Store store = stored::kRegistry, RouteId route = kRouteCount)
 {
-    HKEY k = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, SettingsKey().c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return {};
-    const Settings s = stored::Read([&](const char* name) { return RegRead(k, stored::Wide(name).c_str()); });
-    RegCloseKey(k);
+    HKEY k = nullptr;   // no key: every value absent (RegRead)
+    RegOpenKeyExW(HKEY_CURRENT_USER, SettingsKey().c_str(), 0, KEY_READ, &k);
+    const Settings s = stored::Read([&](const char* name) { return RegRead(k, stored::Wide(name).c_str()); }, settings::kTable, store, route);
+    if (k) RegCloseKey(k);
     return s;
 }
 namespace detail {
@@ -49,6 +50,6 @@ inline bool SaveAll(const Settings& s)   // the whole set; only UpdateSettings c
 }  // namespace detail
 
 // The ONE writer of the settings (the property page, the companion app): fn(Settings&) gets them as stored now, under the lock
-template <class F> StoreSave UpdateSettings(F&& fn) { return UpdateStored(names::kSettingsWriteMutexWin, LoadSettings, detail::SaveAll, fn); }
+template <class F> StoreSave UpdateSettings(F&& fn) { return UpdateStored(names::kSettingsWriteMutexWin, [] { return LoadSettings(); }, detail::SaveAll, fn); }
 
 }  // namespace pm

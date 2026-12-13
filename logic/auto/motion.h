@@ -44,11 +44,12 @@ constexpr Trait kTraits[] = {
 // each: NVIDIA's OFA node 3.47 ms serial on the span (span 9.74 vs 6.03 ms); FidelityFX's flow inside 3D busy (6.04 vs 6.19).
 // The pair is a DIFFERENCE: FidelityFX's own flow cost was not isolated (it sits inside 3D busy), so it is the 0 reference.
 struct Cost { costs::Estimate at[size_t(Provider::Count)]; };
+constexpr double kM2bNvidiaFlowMs = 3.47;   // M2b above: the OFA node, serial on the span
 inline Cost m2bPrior()
 {
     Cost c;
     c.at[size_t(Provider::FidelityFx)].ms = 0.0;  c.at[size_t(Provider::FidelityFx)].confidence = costs::Confidence::Measured;
-    c.at[size_t(Provider::Nvidia)].ms = 3.47;     c.at[size_t(Provider::Nvidia)].confidence = costs::Confidence::Measured;
+    c.at[size_t(Provider::Nvidia)].ms = kM2bNvidiaFlowMs;     c.at[size_t(Provider::Nvidia)].confidence = costs::Confidence::Measured;
     return c;
 }
 

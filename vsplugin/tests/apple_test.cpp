@@ -380,8 +380,6 @@ static void TestSelection()
         nv.mlVfgPinned = true;
         CHECK(PickInterp(nv, &w) == "ml" && w.find("x1 at this rate") != std::string::npos && w.find("no measured fit") == std::string::npos, "pinned, mlK 1: x1 at this rate: %s", w.c_str());
     }
-    CHECK(VfgEmaSwitchedOff("1", "") && VfgEmaSwitchedOff("", "0") && VfgEmaSwitchedOff(" 1\n", "") && VfgEmaSwitchedOff("", " 0 "), "off: env 1 or setting 0");
-    CHECK(!VfgEmaSwitchedOff("", "") && !VfgEmaSwitchedOff("0", "") && !VfgEmaSwitchedOff("", "1") && !VfgEmaSwitchedOff("yes", "off"), "not off: absent, env 0, setting 1 (never a bypass), other text");
     // P734: one VFG-EMA row rule for MlMeasuredMultiplier and MlCreate from the same fg_method (VfgRowsFor), the create-fail
     // retry (VfgRetryWithoutIt) and ml_backend + a VFG word (VfgPinOnBackend)
     CHECK(VfgRowsFor("PushFlow", false, true) == VfgRows::None && VfgRowsFor(" pushflow ", false, true) == VfgRows::None, "PushFlow argument: no VFG-EMA rows in the multiplier");
@@ -737,20 +735,13 @@ static void TestRecovery()
     CHECK(Residual(1023) == 3 && Residual(2) == -2 && Residual(1) == 1 && To8(1023) == 255, "residual range");
 }
 
-// the temporal noise filter's setting: Auto and absent are off (grain is picture), On takes the strength names or 0..1
+// the temporal noise filter: off unless asked (grain is picture), strength 0 is off (the words are the settings rows')
 static void TestDenoise()
 {
-    CHECK(!DecideDenoise("auto", "").on, "Auto is off");
-    CHECK(!DecideDenoise("", "strong").on, "absent is off");
-    CHECK(!DecideDenoise("Off", "strong").on, "Off");
-    const DenoisePick on = DecideDenoise("On", "");
-    CHECK(on.on && std::fabs(on.strength - 0.5f) < 1e-6f, "On without a strength: balanced 0.5 (%.2f)", double(on.strength));
-    CHECK(std::fabs(DecideDenoise("on", "Subtle").strength - 0.25f) < 1e-6f, "subtle 0.25");
-    CHECK(std::fabs(DecideDenoise("on", "STRONG").strength - 0.75f) < 1e-6f, "strong 0.75");
-    CHECK(std::fabs(DecideDenoise("1", "0.9").strength - 0.9f) < 1e-6f, "a number");
-    CHECK(std::fabs(DecideDenoise("on", "7").strength - 1.0f) < 1e-6f, "clamped to 1");
-    CHECK(std::fabs(DecideDenoise("on", "junk").strength - 0.5f) < 1e-6f, "junk keeps balanced");
-    CHECK(!DecideDenoise("on", "0").on, "strength 0 is off");
+    CHECK(!DecideDenoise(false, 0.75f).on, "Off");
+    const DenoisePick on = DecideDenoise(true, 0.5f);
+    CHECK(on.on && std::fabs(on.strength - 0.5f) < 1e-6f, "On: the strength given (%.2f)", double(on.strength));
+    CHECK(!DecideDenoise(true, 0.0f).on, "strength 0 is off");
 }
 
 static void TestSrOrder()

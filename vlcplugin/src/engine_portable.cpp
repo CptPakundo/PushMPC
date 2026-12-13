@@ -7,7 +7,9 @@
 // made on push and each request takes its slot round(t * k). Order: apple, then the GPU engine (MoltenVK), then the CPU.
 // The held-drawing repair (engine_portable.h): pairs lag kLookahead source frames behind the checks, so each held part
 // can be laid in from its own pair first (in the GPU engine's slots, or on the CPU for the CPU and apple engines).
+#include "hud_planes.h"   // hudlock::FromTri / ModeName (first path to the rule: it sets how it compiles)
 #include "pm_engine.h"
+#include "../../logic/settings/core_wire.h"   // FromAbi: pm_engine_cfg.hud_lock as the HudLock row's value
 #include "engine_portable.h"
 #include "portable_engine.h"
 #include "backend.h"   // pmvs::DecidePortableK: the same Auto rule as the mpv route
@@ -113,8 +115,8 @@ static void SetErr(char *err, size_t n, const std::string &s)
     if (err && n) { std::snprintf(err, n, "%s", s.c_str()); }
 }
 // HUD Lock: pm_engine_cfg::hud_lock -> pushmpc::hud::Mode (0 off, 1 on, 2 Auto), and its name
-static int HudMode(int pm) { return pm == PM_HUD_LOCK_ON ? 1 : pm == PM_HUD_LOCK_OFF ? 0 : 2; }
-static const char *HudName(int pm) { return pm == PM_HUD_LOCK_ON ? "on" : pm == PM_HUD_LOCK_OFF ? "off" : "auto"; }
+static int HudMode(int pm) { return pmvs::hudlock::FromTri(pm::wire::FromAbi(pm::settings::kAbi_hudLock, pm)); }   // as Kodi's engine
+static const char *HudName(int pm) { return pmvs::hudlock::ModeName(HudMode(pm)); }
 
 #ifdef PMVS_GPU
 static bool OpenGpu(pm_engine *e, const pm_engine_cfg *cfg, std::string &why, bool repair = false)
@@ -191,10 +193,10 @@ static pme::Backend *OpenApple(pm_engine *e, int smoother, double fps, double hz
     st.width = uint32_t(e->width); st.height = uint32_t(e->height); st.fmt = e->bits == 10 ? PMENG_FMT_YUV420P10 : PMENG_FMT_YUV420P;
     if (fps > 0) { st.fps_num = int32_t(fps * 1000 + 0.5); st.fps_den = 1000; }
     pme::Options o;
-    o["smoother"] = smoother == 0 ? "auto" : std::to_string(smoother);
+    o["smoother"] = smoother == PM_SMOOTHER_AUTO ? "auto" : std::to_string(smoother);
     o["hud_lock"] = HudName(e->hudLock);   // HUD Lock in the apple engine (pme_apple options)
     if (hz > 0) o["display_fps"] = std::to_string(hz);
-    o["cleanup"] = "off";   // no denoise: VLC shows its own real frames, so denoised generated ones would alternate with noisy ones
+    o["noise_filter"] = "off";   // no denoise: VLC shows its own real frames, so denoised generated ones would alternate with noisy ones
     std::memset(&out, 0, sizeof(out)); out.struct_size = sizeof(out);
     return fn(&st, &o, &out, &why, nullptr);
 }
@@ -457,7 +459,7 @@ extern "C" int pm_engine_decide(pm_engine *e, int smoother, double src_fps, doub
 #ifdef PM_APPLE_MODULE
     // Auto: VideoToolbox first (its own self-test and multiplier rule); else the engine opened above
     std::string appleWhy;
-    if (e->engineReq == PM_ENGINE_AUTO && smoother != 1 && !std::getenv("PUSHMPC_VLC_NO_APPLE")) {
+    if (e->engineReq == PM_ENGINE_AUTO && smoother != PM_SMOOTHER_OFF && !std::getenv("PUSHMPC_VLC_NO_APPLE")) {
         AppleClose(e);
         pmeng_output out{};
         e->ap = OpenApple(e, smoother, src_fps, display_hz, out, appleWhy);
@@ -475,7 +477,7 @@ extern "C" int pm_engine_decide(pm_engine *e, int smoother, double src_fps, doub
     static std::map<std::tuple<bool, int, int, int, int, int>, std::pair<double, double>> cache;
     double me = 0, gen = 0;
     bool ok = true;
-    if (smoother != 1) {
+    if (smoother != PM_SMOOTHER_OFF) {
         std::lock_guard<std::mutex> lock(mu);
         auto key = std::make_tuple(e->gpu, e->width, e->height, e->bits, e->threads, e->quality);
         auto it = cache.find(key);
@@ -510,7 +512,7 @@ extern "C" int pm_engine_decide_k(int smoother, double src_fps, double display_h
     static std::mutex mu;
     static std::map<std::tuple<int, int, int, int, int>, pmvs::portable::Calibration> cache;
     pmvs::portable::Calibration cal;
-    if (smoother != 1) {
+    if (smoother != PM_SMOOTHER_OFF) {
         std::lock_guard<std::mutex> lock(mu);
         auto key = std::make_tuple(width, height, bits, threads, quality);
         auto it = cache.find(key);

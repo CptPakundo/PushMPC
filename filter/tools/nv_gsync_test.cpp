@@ -15,6 +15,7 @@
 #include "../src/PushMpcAuto.h"
 #include "../src/PushMpcExtras.h"
 #include "../../logic/vrr/policy.h"
+#include "../../base/utf8.h"   // the one UTF-8 conversion (D20)
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -37,15 +38,7 @@ std::wstring Value(const DrsSetting& st, const detail::DrsValue& v)
     default: return std::format(L"type {}", st.type);
     }
 }
-std::string Utf8(const std::wstring& w)
-{
-    if (w.empty()) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(size_t(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
-}
-void Out(const std::wstring& w) { std::printf("%s\n", Utf8(w).c_str()); }
+void Out(const std::wstring& w) { std::printf("%s\n", pm::stored::Bytes(w).c_str()); }
 
 struct Session {
     nvp::Api a; void* s = nullptr; bool ok = false;
@@ -71,8 +64,8 @@ int Dump(const wchar_t* file)
         if (r != 0) { std::fprintf(f, "ENUM PROFILE %u FAILED %d\n", i, r); break; }
         nvp::ProfileFacts pf; nvp::Facts(x.a, x.s, p, pf);
         std::wstring apps; for (const auto& n : pf.names) apps += L" [" + n + L"]";
-        std::fprintf(f, "P \"%s\" predefined %d%s%s apps %u%s\n", Utf8(pf.name).c_str(), pf.predefined ? 1 : 0, p == g ? " GLOBAL" : "",
-                     p == b ? " BASE" : "", pf.apps, Utf8(apps).c_str());
+        std::fprintf(f, "P \"%s\" predefined %d%s%s apps %u%s\n", pm::stored::Bytes(pf.name).c_str(), pf.predefined ? 1 : 0, p == g ? " GLOBAL" : "",
+                     p == b ? " BASE" : "", pf.apps, pm::stored::Bytes(apps).c_str());
         ++profiles;
         for (uint32_t start = 0; ; ) {
             for (auto& st : sts) { st = {}; st.version = uint32_t(sizeof(DrsSetting)) | (1u << 16); }
@@ -82,7 +75,7 @@ int Dump(const wchar_t* file)
             if (e != 0) { std::fprintf(f, "  ENUM SETTINGS FAILED %d\n", e); break; }
             for (uint32_t k = 0; k < n; ++k) {
                 const auto& st = sts[k];
-                std::fprintf(f, "  S %08X loc %u isDefault %u %s\n", st.id, st.location, st.predefined, Utf8(Value(st, st.current)).c_str());
+                std::fprintf(f, "  S %08X loc %u isDefault %u %s\n", st.id, st.location, st.predefined, pm::stored::Bytes(Value(st, st.current)).c_str());
                 ++settings;
             }
             start += n;
