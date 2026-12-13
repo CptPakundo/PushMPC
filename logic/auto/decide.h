@@ -230,6 +230,7 @@ inline FgPick PickMethodIn(const PlanState& p, FgMethod only)
 // PushFlow / HelixFG, not above our VFG model; between FSR 4 FG and VFG the fidelity re-measure decides later
 inline FgPick PickMethod(const PlanState& p)
 {
+    if (p.run.halfHold && p.run.fgRunningMethod && p.s.fgMethod == FgMethod::Auto) return PickMethodIn(p, FgMethod(p.run.fgRunningMethod));   // ruling S8c-1
     FgPick k = PickMethodIn(p, FgMethod::Auto);
     if (p.g.family != kRdna4 || !p.g.has(kCapFsr4Fg) || p.s.fgMethod != FgMethod::Auto || p.s.smoother != kAuto) return k;
     if (k.m == FgMethod::Fsr || k.mult > 2 || (k.m == FgMethod::Vfg && k.mult >= 2)) return k;

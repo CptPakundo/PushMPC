@@ -117,6 +117,9 @@ struct Running {
     // NRS7: NR's work size (PushCoreSettings.nrSize, -1 = no NR running / unknown): NR priority Performance needs kNrSizeUpSpareMs
     // more to plan a size above it, with no FG tier hold and no margin waiver (so a raise does not bounce)
     int nrRunningSize = -1;
+    // ruling S8c-1: the FG ladder's half is on (its cap, no swap latch): the re-plan keeps the running non-multiplier tiers, so the
+    // half lands as the live multiplier change
+    bool halfHold = false;
     int atLeast = 2;   // Decide's own, no host sets it: the multiplier a method or upscaler must reach to be taken before a later one
 };
 

@@ -154,6 +154,15 @@ struct Grid {
                 Costs l = c; l.card *= load; const int with = Decide(s, src, d, l, g, run).multiplier, without = Decide(s, src, d, l, g).multiplier;
                 Expect("run.keeps", "what runs never lowers Auto's multiplier", true, with >= without, id + " M " + std::to_string(with) + " vs " + std::to_string(without) + " running " + std::to_string(run.fgRunningMethod) + " q" + std::to_string(run.fgRunningQ) + " load " + std::to_string(load));
             }
+        // ruling S8c-1: the FG ladder's half (word cap = the next lower k, no latch), its first tick through the real step, keeps the running tiers
+        CoreIn hin; hin.display = &d; hin.visW = src.w; hin.visH = src.h;
+        if (const PushCoreSettings cur = ToCore<PushCoreSettings>(s, r, hin); autoM && fg && LadderNextLowerMult(int(cur.multiplier), int(PlanOf(r))) >= 2) {
+            step::PlanState st; const step::PlanFacts f{ 1000, 1000.0, LadderPos{ 0, false, true }, LadderNextLowerMult(int(cur.multiplier), int(PlanOf(r))), 0, false, 0, false, false, false, 0, true, cur.fgBackend, false, cur };
+            const Choice o = step::PlanTick(st, f, { s, src, d, c, g }).choice;
+            Settings h = s; h.autoCap = st.capRead.resolved; const PushCoreSettings n = ToCore<PushCoreSettings>(h, o, hin);
+            const std::string what = id + " k" + std::to_string(cur.multiplier) + "->" + std::to_string(n.multiplier) + " fg " + std::to_string(cur.fgBackend) + "->" + std::to_string(n.fgBackend) + " nr " + std::to_string(cur.nrSize) + "->" + std::to_string(n.nrSize);
+            Expect("half.method", "the FG ladder's half re-plans at the running FG method", true, n.fgBackend == cur.fgBackend, what);
+        }
         // CAD-6 (0 -> 1 seen cadence): one seen cadence (it is the stream's fps: StepTracker::Plan = min(seen)) asks the core what none asks
         // (ToCore's multiplier and plan by AskMultOf; built too), so a new stream's first sustained cadence is no swap
         { Source one = src; one.cad[0] = fps; one.nCad = 1; const Choice o = Decide(s, one, d, c, g); struct { uint32_t multiplier, plan; } a{}, b{}; AskMultOf(a, r, core.Max()); AskMultOf(b, o, core.Max());
