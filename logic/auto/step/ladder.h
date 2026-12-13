@@ -137,6 +137,14 @@ inline bool LadderLiveRungOn(const LadderPos& p) { return LadderRank(p) > 0; }
 inline bool UpgradeWatchArms(bool up, bool inputs, bool heldEnd) { return up && !inputs && !heldEnd; }
 inline int64_t UpgradeWatchStart(int64_t upgradeQpc, int64_t lateAdoptQpc, bool sameGraph) { return upgradeQpc && lateAdoptQpc > upgradeQpc && sameGraph ? lateAdoptQpc : upgradeQpc; }
 inline bool UpgradeDidNotHold(bool armed, double sinceMs, const LadderPos& p) { return armed && sinceMs > step::kParams.upgradeWatchFromMs && sinceMs < step::kParams.upgradeWatchMs && LadderLiveRungOn(p); }
+// P501/P756: no Auto upgrade while the ladder is off full (rung 2 carries the load, the half-step, level > 0: 2X or no generated
+// frames): the upgrade waits (re-decided on a later tick) instead of counting as "not an upgrade" (which would skip the budget check
+// and the 5-minute block). An input that is ONLY the delivery cap's change (a ladder cap lift) does not bypass it while level > 0;
+// any other input (settings, display, frame rate, the cost ask) and every step-down apply. true = hold the upgrade now (S2d: moved here from PushMpcAdmission.h, AutoGate's rule)
+inline bool AutoUpgradeHeldLadder(bool up, bool inputs, bool capOnlyInput, const LadderPos& p)
+{
+    return up && (inputs ? (capOnlyInput && p.level > 0) : (p.rung2On || p.halfOn || p.level > 0));
+}
 // P713 (orchestrator 12-06 (d)): the R-RATE1 rate-graph restore and store bypass the upscaler cap and the hold: off while the word
 // carries a cost ask; also while the hold is latched (P713 addition: the new-graph gap, where the word's ask reads 0)
 inline bool LadderRateRestoreOk(int costAsk, int holdLatched) { return costAsk <= 0 && holdLatched < 2; }

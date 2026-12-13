@@ -83,14 +83,6 @@ inline bool LadderAutoWaits(const LadderLift& l, bool p501Held, bool failedBlock
 // Left c: the P461 VSR clamp (filter ~7031) as a pure function: while the keep is armed and the graph is the same but the VSR level,
 // no raise
 inline int CapKeepSrClamp(bool keepArmed, bool sameButSr, int nextSrQ, int curSrQ) { return keepArmed && sameButSr && nextSrQ > curSrQ ? curSrQ : nextSrQ; }
-// P501/P756: no Auto upgrade while the ladder is off full (rung 2 carries the load, the half-step, level > 0: 2X or no generated
-// frames): the upgrade waits (re-decided on a later tick) instead of counting as "not an upgrade" (which would skip the budget check
-// and the 5-minute block). An input that is ONLY the delivery cap's change (a ladder cap lift) does not bypass it while level > 0;
-// any other input (settings, display, frame rate, the cost ask) and every step-down apply. true = hold the upgrade now
-inline bool AutoUpgradeHeldLadder(bool up, bool inputs, bool capOnlyInput, const LadderPos& p)
-{
-    return up && (inputs ? (capOnlyInput && p.level > 0) : (p.rung2On || p.halfOn || p.level > 0));
-}
 // P504 TEST ONLY: PUSHMPC_TEST_LATE_LOAD="<startS>:<durS>:<pct>[:persist]" counts pct % of a window's generated frames late
 // from +start s for dur s after the first delivered frame, so a test row can show the ladder (rung 2) without a real load.
 // Unset or invalid = off (identity). Not on rung 2 unless persist (models a load the fast model absorbs).

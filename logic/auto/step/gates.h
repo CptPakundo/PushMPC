@@ -7,6 +7,7 @@
 #include "../methods.h"                 // MethodOf
 #include "../plan_types.h"              // Display
 #include "window.h"                     // kParams
+#include "ladder.h"                     // LadderPlanStale, UpgradeDidNotHold, AutoUpgradeHeldLadder (AutoGate)
 #include "../../settings/settings.h"   // NrAutoPick
 #include "../nr_cost.h"                 // NrSizeRank (IsUpgrade)
 
@@ -205,14 +206,15 @@ struct SpeedTestFacts { int multiplier; FgMethod method; bool weakPf; };
 inline bool SpeedTestDue(const SpeedTestFacts& f) { return f.multiplier >= 2 && (f.method == FgMethod::PushFlow || f.weakPf); }
 
 // a10 (S2b): the 1 s Auto tick's exits in its order (its 13 early `continue`s, then the apply) as one pure step. The host fills what each
-// gate reads as it computes it (an unreached gate keeps its passing default); the gates still read in the host's headers (the ladder
-// word's staleness, the upgrade watch, the same-graph tick, the ladder's upgrade hold, the swap retry) come in as their results. Until a12
+// gate reads as it computes it (an unreached gate keeps its passing default); S2d: the staleness, upgrade watch, same-graph leave and
+// upgrade hold are ruled here from their facts; only the swap retry comes in as its result (its state lives in pm::reload). Until a12
 // the host's own composition decides and this runs beside it. NrKeepDue: Neural Rendering's switch-off at the cut keeps all else (W3c-2)
 enum class AutoExit : uint8_t { Unset, Quick, NoDisplay, NotSteady, Dropped, Stale, UpgradeBack, RouteStays, SameLeave, Lateral, UpgradeHeld, RetryHold, RouteBarred, CostWaits, Apply };
 struct AutoFacts {
-    bool quick = false, display = true; GraphFacts graph{ true, false, false, false }; bool legacy = false, health = false, dropped = false, stale = false, upgradeBack = false;
-    bool inputs = false, gone = false, routeDue = false, growStep = false, nrDue = false, same = false, sameLeave = false, heldEnd = false;
-    bool lateral = false, contentChange = false, overNow = false, upgradeHeld = false, retryHold = false, retryDue = false, partSame = true;
+    bool quick = false, display = true; GraphFacts graph{ true, false, false, false }; bool legacy = false, health = false, dropped = false;
+    LadderWord tickWord{}, nowWord{}; bool upArmed = false; double upSinceMs = 0.0; LadderPos upPos{};   // the tick's word read, the stale gate's read; the upgrade watch
+    bool inputs = false, gone = false, routeDue = false, growStep = false, nrDue = false, same = false, heldEnd = false;
+    bool lateral = false, contentChange = false, overNow = false, up = false, capOnlyInput = false, askLowered = false, inputsBase = false, retryHold = false, retryDue = false, partSame = true;
     bool failed = false; double sinceFailedMs = 0.0; CostWaitFacts cost{};
 };
 inline bool NrKeepDue(bool inputs, bool routeDue, bool growStep, bool nrDue) { return ApplyPathOf(inputs, routeDue, growStep, nrDue, false) == ApplyPath::NrCut; }
@@ -222,12 +224,13 @@ inline AutoExit AutoGate(const AutoFacts& f)
     if (!f.display) return AutoExit::NoDisplay;
     if (!GraphSteady(f.graph) || f.legacy || f.health) return AutoExit::NotSteady;
     if (f.dropped) return AutoExit::Dropped;
-    if (f.stale) return AutoExit::Stale;
-    if (f.upgradeBack) return AutoExit::UpgradeBack;
+    const LadderWord& t = f.tickWord; const LadderWord& n = f.nowWord;
+    if (LadderPlanStale(t.epoch, t.cap, t.costAsk, t.costPending, n.epoch, n.cap, n.costAsk, n.costPending)) return AutoExit::Stale;
+    if (UpgradeDidNotHold(f.upArmed, f.upSinceMs, f.upPos)) return AutoExit::UpgradeBack;
     if (RouteVerdictsOf(false, false, false, false, f.inputs, f.gone, f.nrDue).stays) return AutoExit::RouteStays;
-    if (f.same && f.sameLeave) return AutoExit::SameLeave;
+    if (f.same) return AutoExit::SameLeave;   // P718: the same-graph tick always ends there (LadderSameGraphTick's leave)
     if (f.lateral && !LateralApplies(f.inputs || f.heldEnd, f.contentChange, f.overNow)) return AutoExit::Lateral;
-    if (f.upgradeHeld) return AutoExit::UpgradeHeld;
+    if (AutoUpgradeHeldLadder(f.up, f.inputs || f.heldEnd, f.capOnlyInput || (f.askLowered && !f.inputsBase) || f.heldEnd, t.pos)) return AutoExit::UpgradeHeld;
     if (f.retryHold) return AutoExit::RetryHold;
     const ApplyPath path = ApplyPathOf(f.inputs, f.routeDue, f.growStep, f.nrDue, f.heldEnd);
     if (path == ApplyPath::Route && FailedUpgradeBarred(f.failed, f.sinceFailedMs)) return AutoExit::RouteBarred;
