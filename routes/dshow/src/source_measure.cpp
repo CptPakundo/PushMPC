@@ -34,7 +34,6 @@ pm::Source CPushMpcFilter::SourceInfo()
     // bits per pixel per frame at the measured frame rate (a "29.97" tag on a 24p body would make it 25 % low)
     s.bppEq = pm::BitsPerPixel(m_bitrate, s.w, s.h, step > 1.0 ? 1000.0 / m_baseStepMs.load() : 1e7 / double(m_atpf > 0 ? m_atpf : kFrame24p), m_fourcc);
     m_bppNow = s.bppEq;
-    s.heldShare = m_heldShare.load();
     s.contentClass = m_contentClass.load(); s.contentConf = m_contentConf.load(); s.contentCg = m_contentCg.load();
     // the page may set this show's choice while it plays (Shows\<key>\Choice)
     if (!m_showKey.empty()) m_showChoice = pm::ReadShow(m_showKey).choice;

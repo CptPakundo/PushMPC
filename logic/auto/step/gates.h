@@ -6,6 +6,7 @@
 #include <cstdint>
 #include "../methods.h"                 // MethodOf
 #include "../plan_types.h"              // Display
+#include "window.h"                     // kParams
 #include "../../settings/settings.h"   // NrAutoPick
 
 namespace pm {
@@ -123,6 +124,8 @@ inline bool CapAlone(const Settings& s, const Settings& applied, const Display& 
 inline bool CapOnlyInput(bool capAlone, bool askInput, int sourceMoved) { return capAlone && !askInput && sourceMoved == 0; }
 // The anime upscaler runs (the tick shows its model and time, else none): the stats answered, the core has the feature, a model of the table, a time measured
 inline bool AnimeSrRuns(bool stats, bool feature, uint32_t model, double ms) { return stats && feature && model < uint32_t(kAnimeSrModels) && ms > 0; }
+// The core's held share counts (for the log only): the core has held frames, the test runs on this graph and has seen kParams' floor of frames
+inline bool HeldShareCounts(bool feature, bool active, uint32_t tested) { return feature && active && tested >= kParams.heldShareMinTested; }
 
 // The running graph is steady: playback active, and no reload, pending settings or fault stands. The apply half applies only then (legacy
 // and an output-health incident are its own terms beside it); the route watch counts only then a read of the running full graph: the stats

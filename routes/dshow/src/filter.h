@@ -801,9 +801,8 @@ private:
     std::atomic<uint32_t> m_fgRun = PUSHCORE_FG_NONE; uint32_t m_srRun = PUSHCORE_SR_METHOD_NONE; bool m_cutGuardRun = false; std::wstring m_fgRunNote;   // what pushcore runs
     uint32_t m_subtitleState = 0, m_subtitlePixels = 0;   // PushFPS Subtitle Hold as pushcore reports it (PushCoreStats)
     uint32_t m_hudState = 0, m_hudPixels = 0;             // Live HUD Lock ("Steady logos") as pushcore reports it (PushCoreStats)
-    // Animation Auto from the picture only: ContentDetect's class (fed on the streaming thread from every input sample)
-    // and pushcore's held-frame share (the latest, not sticky). The show key only addresses the user's own choice.
-    std::atomic<double> m_heldShare = -1.0;
+    // Animation Auto from the picture only: ContentDetect's class (fed on the streaming thread from every input sample).
+    // The show key only addresses the user's own choice.
     // round 10: the armed route's measured work as Decide counts it (Auto thread -> SourceInfo; m_routeLock: SourceInfo runs
     // under m_autoLock too); m_routeSeen = what of it the choice Auto last settled on counted (Auto thread only; round 12:
     // its generation too, so a term that grew after it was counted is decided again)

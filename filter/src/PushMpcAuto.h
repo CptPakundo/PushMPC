@@ -181,9 +181,7 @@ inline int NrMemoStart(int memoState, int64_t memoFile, int64_t file, bool nrAut
 }
 // Animation (cartoons, anime) is found in the picture, never from a file or folder name: ContentDetect's class (held cels
 // between drawing steps, hold lengths, flat colour, line and palette statistics, measured with evidence that builds up
-// per shot). Before it has decided, Auto keeps the animation extras off. kAnimationHeldShare is pushcore's whole-frame
-// held share, kept for the log only.
-inline constexpr double kAnimationHeldShare = 0.20;
+// per shot). Before it has decided, Auto keeps the animation extras off. pushcore's held share is log only (step::kParams).
 // P264: mid-play, a content class the running plan was not made with changes the plan only once SETTLED. P258's check
 // (the latest 0.5 s window's probability) was ~0.9-1.0 right after any flip, since a flip needs several confident
 // windows (P262: pk-a's wrong "not drawn" passed at 92 % and turned back 12 s later). Settledness is now a running

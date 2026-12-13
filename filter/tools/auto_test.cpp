@@ -523,14 +523,14 @@ int main()
             check(CoreFgFor(FgMethod::Nvof) == 5u, L"FgMethod::Nvof maps to PUSHCORE_FG_NVOF (5)");
             (void)fm;
         }
-        {   // Animation: measured only (ContentDetect's class, else the held-frame share), Off / On, DLSS-G behind PushFlow
+        {   // Animation: measured only (ContentDetect's class), Off / On, DLSS-G behind PushFlow
             Source s; s.fps = 23.976; Display d; d.refreshHz = 240; Gpu g = Family(kRtx40, L"NVIDIA GeForce RTX 4090"); g.available &= ~(1u << kCapVfg);
-            Source held = s; held.heldShare = 0.4; Source hint = s; hint.contentClass = 1; hint.contentConf = 0.8f; Source live = s; live.heldShare = 0.01;
+            Source held = s; Source hint = s; hint.contentClass = 1; hint.contentConf = 0.8f; Source live = s;
             Source liveHeld = held; liveHeld.contentClass = 3; liveHeld.contentConf = 0.7f;   // held frames on live action (a still shot): the class wins
             Settings off; off.animation = kOff; Settings on; on.animation = 1;
             const Choice a = Decide({}, held, d, {}, g), b = Decide({}, live, d, {}, g), c2 = Decide({}, hint, d, {}, g), e = Decide(off, held, d, {}, g), f = Decide(on, live, d, {}, g);
             const Choice lh = Decide({}, liveHeld, d, {}, g);
-            check(!a.animation && !b.animation && c2.animation && !lh.animation && !e.animation && f.animation, L"Animation Auto: the measured class only (held share alone: off until measured); Off / On fixed",
+            check(!a.animation && !b.animation && c2.animation && !lh.animation && !e.animation && f.animation, L"Animation Auto: the measured class only (nothing measured: off); Off / On fixed",
                   a.animNote + L" | " + c2.animNote + L" | " + lh.animNote);
             check(c2.fgMethod == FgMethod::PushFlow && b.fgMethod == FgMethod::Dlssg, L"animation without VFG: PushFlow before DLSS-G (live action keeps DLSS-G)",
                   std::wstring(FgMethodLabel(c2.fgMethod)) + L" / " + FgMethodLabel(b.fgMethod));
@@ -786,10 +786,10 @@ int main()
             const Gpu rdna3 = withAnime(Family(kRdna3, L"AMD Radeon RX 7900 XTX")), rtx50 = withAnime(Family(kRtx50, L"NVIDIA GeForce RTX 5090"));
             const Gpu rdnaNo = Family(kRdna3, L"AMD Radeon RX 7900 XTX");   // anime models not installed
             Display d; d.refreshHz = 240; d.width = 3840; d.height = 2160;
-            Source bd{ 1920, 1080, 23.976, false, 0.5 }; bd.heldShare = 0.4; bd.contentClass = 1; bd.contentConf = 0.9f;   // measured drawn
+            Source bd{ 1920, 1080, 23.976, false, 0.5 }; bd.contentClass = 1; bd.contentConf = 0.9f;   // measured drawn
             Source dvd = bd; dvd.w = 720; dvd.h = 480;
             Source p720 = bd; p720.w = 1280; p720.h = 720;
-            Source live = bd; live.heldShare = 0.01; live.contentClass = 3;
+            Source live = bd; live.contentClass = 3;
             Source uhd = bd; uhd.w = 3840; uhd.h = 2160;
             const Choice a = Decide({}, bd, d, {}, rdna3);
             check(a.srMethod == Upscaler::Anime && (a.animeModel == 3 || a.animeModel == 0), L"anime SR: 1080p animation on a GPU without RTX VSR: ArtCNN C (the best that fits)", a.animeSrNote);
