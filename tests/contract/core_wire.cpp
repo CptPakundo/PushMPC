@@ -8,7 +8,7 @@
 // the bit clear and compares as unset (a pin at def too: (2) counts 4 such words); (6) the flow fact as run (OfRun) and as a host compares it (MayOf: uncertain = holding);
 // (7) an outside integer (a Kodi saved code, an engine interface's) decodes when listed and round-trips through ToAbi; one no word, code or range names is not legal and leaves the value alone;
 // the Kodi rows whose Auto moved to kAuto still read Kodi's saved 0 as Auto (pages saved by older versions); (8) the quality words'
-// motion level, one list for every host (user card 12-13: mpv's, Auto 2, Fast 1, Balanced 2, High 2).
+// motion level, one list for every host (user card 12-13: mpv's, Auto 2, Fast 1, Balanced 2, High 2); (9) the portable engine interface's.
 #include "logic_test.h"
 #include "../../logic/settings/settings.h"
 #include "logic/settings/core_wire.h"
@@ -161,6 +161,8 @@ LOGIC_MODULE(core_wire) {
     }
     for (const st::KodiRow* k : {&st::kKodi_kodiUpscale, &st::kKodi_kodiEngine, &st::kKodi_kodiDisplayHz, &st::kKodi_portableThreads}) { int v = -99; CHECK(w::FromKodi(*k, 0, v) && v == w::kUnset); }
     CHECK(w::MotionLevel(w::kUnset) == 2 && w::MotionLevel(0) == 1 && w::MotionLevel(1) == 2 && w::MotionLevel(2) == 2);   // (8)
+    for (int q : {7, -2}) { int h = 99, v = q, hud = 3;   // (9) D-R1: an engine interface's unknown HUD Lock code / quality runs as its row's Auto, named
+        CHECK(w::EngineCfgHeld(h, v, hud) == "pm_engine: hud_lock 99, quality " + std::to_string(q) + " not known: Auto" && hud == w::kUnset && h == w::ToAbi(st::kAbi_hudLock, w::kUnset) && v == w::kUnset && w::CpuLevel(v) == 1); }
     for (const st::Abi* a : {&st::kAbi_smoother, &st::kAbi_hudLock}) {
         int stored = -99; CHECK(!w::Over(*a, 1 << 20, stored) && stored == -99);
         for (int i = 0; i < a->nCodes; ++i) { int v = -99; CHECK(w::FromAbi(*a, a->codes[i].saved, v) && w::ToAbi(*a, v) == a->codes[i].saved); }

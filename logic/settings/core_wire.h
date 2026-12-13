@@ -72,10 +72,16 @@ template <size_t N> constexpr int Level(const settings::Code (&c)[N], int row, i
 // the GPU motion engine's level (gpu::Config::quality: 0 quarter-size, 1 half, 2 full-size vectors) of the PortableQuality setting
 // (Auto, Fast, Balanced, High) in every host (user card 12-13: the speed words mean the same motion detail everywhere)
 inline constexpr int MotionLevel(int quality) { return Level(settings::kLevels_portableQuality, settings::kRow_portableQuality, quality); }
-// the portable engine interface (pm_engine_cfg): its HUD Lock code and quality as values the wire holds (hud: the row's value);
-// false = a bad configuration, which pm_engine_open refuses and names
-inline constexpr bool EngineCfgHeld(int hudLock, int quality, int& hud) {
-    return FromAbi(settings::kAbi_hudLock, hudLock, hud) && (quality == kUnset || Legal(settings::kTable[settings::kRow_portableQuality], quality));
+// the CPU engine's quality (portable::Config::quality: 0 fast, 1 balanced) of a PortableQuality value, from the one levels list: balanced
+// where the motion level is full (Auto, Balanced, High), as every host's CPU engine
+inline constexpr int CpuLevel(int quality) { return MotionLevel(quality) >= 2 ? 1 : 0; }
+// the portable engine interface (pm_engine_cfg): a HUD Lock code or quality the wire does not hold is refused for its row's Auto, rewritten
+// in place (D-R1: the video keeps PushMPC; pm_engine_open tells the note once); hud = the HudLock row's value. "" = both held
+inline std::string EngineCfgHeld(int& hudLock, int& quality, int& hud) {
+    std::string note;
+    if (!FromAbi(settings::kAbi_hudLock, hudLock, hud)) { note = "hud_lock " + std::to_string(hudLock); hud = kUnset; hudLock = ToAbi(settings::kAbi_hudLock, kUnset); }
+    if (quality != kUnset && !Legal(settings::kTable[settings::kRow_portableQuality], quality)) { note += (note.empty() ? "quality " : ", quality ") + std::to_string(quality); quality = kUnset; }
+    return note.empty() ? note : "pm_engine: " + note + " not known: Auto";
 }
 // a host's report of a value the wire found not legal: once per call site (each lambda its own flag), so it is never silent, never a flood
 template <class Log> void TellOnce(bool legal, Log&& log) { static std::atomic<bool> told{false}; if (!legal && !told.exchange(true)) log(); }

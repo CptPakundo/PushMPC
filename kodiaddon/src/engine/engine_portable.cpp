@@ -30,15 +30,14 @@ static void SetErr(char *err, size_t n, const std::string &s)
 
 extern "C" pm_engine *pm_engine_open(const pm_engine_cfg *cfg, char *err, size_t errsize)
 {
-    int hud = pm::wire::kUnset;
-    if (!cfg || cfg->width < 16 || cfg->height < 16 || cfg->bits < 8 || cfg->bits > 16 || !pm::wire::EngineCfgHeld(cfg->hud_lock, cfg->quality, hud)) {
-        SetErr(err, errsize, cfg ? "pm_engine: bad configuration (hud_lock " + std::to_string(cfg->hud_lock) + ", quality " + std::to_string(cfg->quality) + ")" : "pm_engine: no configuration");
-        return nullptr;
-    }
+    if (!cfg || cfg->width < 16 || cfg->height < 16 || cfg->bits < 8 || cfg->bits > 16) { SetErr(err, errsize, cfg ? "pm_engine: bad picture size" : "pm_engine: no configuration"); return nullptr; }
+    int hud = pm::wire::kUnset, hudLock = cfg->hud_lock, quality = cfg->quality;
+    const std::string note = pm::wire::EngineCfgHeld(hudLock, quality, hud);
+    pm::wire::TellOnce(note.empty(), [&] { SetErr(err, errsize, note); });
     pm_engine *e = new (std::nothrow) pm_engine();
     if (!e) { SetErr(err, errsize, "pm_engine: out of memory"); return nullptr; }
     pmvs::portable::Config c;
-    c.width = cfg->width; c.height = cfg->height; c.bits = cfg->bits; c.threads = cfg->threads; c.quality = cfg->quality;
+    c.width = cfg->width; c.height = cfg->height; c.bits = cfg->bits; c.threads = cfg->threads; c.quality = pm::wire::CpuLevel(quality);
     c.hudLock = pmvs::hudlock::FromTri(hud);   // HUD Lock in the CPU engine (hud::Mode)
     std::string why;
     if (!e->eng.Configure(c, why)) { SetErr(err, errsize, why); delete e; return nullptr; }
