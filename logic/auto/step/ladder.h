@@ -4,7 +4,11 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <string>
 #include "window.h"
+#include "../plan_types.h"        // kCostCodes, CostTier, CostCodeOf, AutoPreset
+#include "../policy.h"            // the walk (nextDown / nextUp)
+#include "../policy_builtin.h"    // the built-in policies
 
 namespace pm {
 
@@ -98,28 +102,10 @@ inline LadderState LadderDownBackstop(int level) { return { level + 1 > 2 ? 2 : 
 struct LadderPos { int level = 0; bool rung2On = false; bool halfOn = false; };
 inline bool operator==(const LadderPos& a, const LadderPos& b) { return a.level == b.level && a.rung2On == b.rung2On && a.halfOn == b.halfOn; }
 struct RungAvail { bool fast = false; int half = 0;   // half = the half-step multiplier (0 = none)
-                  int cost = 0; };   // P673: the per-frame-cost rung's ask (Auto-published code, 0 = no cheaper graph at this multiplier / pinned)
+                  int cost = 0;   // P673: the per-frame-cost rung's ask (Auto-published code, 0 = no cheaper graph at this multiplier / pinned)
+                  AutoPreset preset = AutoPreset::Visuals; };   // a15: the Auto preset whose policy orders the rungs (LadderWalk)
 // 0 full, 1 fast, 2 half, 3 2X, 4 none
 inline int LadderRank(const LadderPos& p) { return p.level >= 2 ? 4 : p.level == 1 ? kRank2X : p.halfOn ? 2 : p.rung2On ? 1 : 0; }
-// a15d: rung 2 (a live bridge), 2X and none (admission levels 1/2) are stepper mechanisms; the order of record is the policy's down list
-inline LadderPos LadderDownList(const LadderPos& p, const RungAvail& a)
-{
-    const int r = LadderRank(p);
-    if (r == 0 && a.fast) return { 0, true, false };
-    if (r <= 1 && a.half >= 2) return { 0, false, true };
-    if (r <= 2) return { 1, false, false };
-    return { 2, false, false };
-}
-// one rung up: none -> 2X -> half (where it exists) -> fast (where it exists) -> full; the caller gates each step with its own
-// clean-time rule (P508 damping on the returns from a live rung: Rung2UpCleanWinsFor)
-inline LadderPos LadderUpList(const LadderPos& p, const RungAvail& a)
-{
-    const int r = LadderRank(p);
-    if (r == 4) return { 1, false, false };
-    if (r == kRank2X) return a.half >= 2 ? LadderPos{ 0, false, true } : LadderPos{ 0, a.fast, false };
-    if (r == 2) return { 0, a.fast, false };
-    return { 0, false, false };
-}
 // CAD-18: the ladder's multiplier rung goes to the NEXT LOWER multiplier of the graph k: part B (plan below the graph) -> part A at the
 // plan (graph 5x, plan 4 -> 4x: 120 -> 96 fps on 24p, the same graph, live by liveMultiplierOk); part A (plan 0) -> k/2 (even k >= 4); else 0
 inline int LadderNextLowerMult(int k, int plan) { return plan >= 2 && k > plan ? plan : k >= 4 && !(k & 1) ? k / 2 : 0; }
@@ -322,7 +308,7 @@ inline constexpr double kPostLandHoldMs = 1000.0;
 inline bool LadderPostLandHeld(bool backstop, uint32_t landSerial, uint32_t pubFor, double sinceLandMs) { return !backstop && landSerial != pubFor && std::max(0.0, sinceLandMs) < kPostLandHoldMs; }
 // P738 (orchestrator 12-06 14:31): a pending cost ask whose swap is open past kSwapHoldMaxMs (or of unknown age, as P729) stays pending
 // (the swap is not cancelled; kCostSwapMaxMs still ends it), but a SEVERE window (GraceSevere: the P289 meaning, excuse ordinary windows,
-// never severe ones) releases its hold for that step: the down step may take the next rung (LadderDownList: rung 2, half, 2X or the
+// never severe ones) releases its hold for that step: the down step may take the next rung (LadderCtlDown: rung 2, half, 2X or the
 // frame-rate step); an ordinary window still waits for the landing. A pending half still holds
 inline bool LadderCostHoldReleased(bool costPending, bool anySwapOpen, double msOpen, bool severe)
 {
@@ -350,6 +336,57 @@ inline bool LadderPlanStale(uint32_t epT, int capT, int askT, bool pendT, uint32
 inline bool LadderSwapStartDrop(bool swapNow, int planAsk, bool planPend, int askN, bool pendN) { return swapNow && LadderPlanAskMoved(planAsk, planPend, askN, pendN); }
 // P667: the ladder cap a live apply carries (TryApplyLive's LadderMultStep): the raw ladder cap when it is the cap Decide got, else 0
 inline int LadderCapCarried(int raw, int resolved) { return raw > 0 && resolved == raw ? raw : 0; }
+// a15: the policy the ladder's order walks: the built-in of the user's preset (schema/auto, embedded by gen.js), read with this
+// binary's version (kBinaryVersion: gen.js copies it from filter/src/version.h), parsed once (a function-local static, safe from any
+// thread; the filter's start line makes the first use). err: why it failed (the start line reports it, S8b W1)
+struct LadderOrder { policy::Types types; policy::Policy policy; bool ok = false; std::string err; };
+inline LadderOrder LadderOrderParse(const std::string& tb, const std::string& pb, const std::string& version)
+{
+    LadderOrder o;
+    o.ok = policy::parseTypes(tb, version, nullptr, o.types, o.err) && policy::parsePolicy(pb, o.types, o.policy, o.err);
+    return o;
+}
+inline LadderOrder LadderOrderLoad(std::string_view id)
+{
+    std::string tb, pb, none;
+    for (auto& f : policy::builtin::kFiles) (std::string_view(f.id) == "types" ? tb : std::string_view(f.id) == id ? pb : none) = f.bytes;
+    LadderOrder o = LadderOrderParse(tb, pb, policy::builtin::kBinaryVersion);
+    if (!o.ok) o.err = std::string(id) + ": " + o.err;
+    return o;
+}
+inline const LadderOrder& LadderOrderOf(AutoPreset p)
+{
+    static const LadderOrder vis = LadderOrderLoad("visuals"), smo = LadderOrderLoad("smoothness");
+    return p == AutoPreset::Smoothness ? smo : vis;
+}
+// the start report: "ok", or each failed built-in with its error (without a policy the ladder has no cost step and no half)
+inline std::string LadderOrderReport()
+{
+    std::string r;
+    for (AutoPreset p : { AutoPreset::Visuals, AutoPreset::Smoothness }) if (!LadderOrderOf(p).ok) r += (r.empty() ? "" : "; ") + LadderOrderOf(p).err;
+    return r.empty() ? "ok" : "FAILED " + r;
+}
+// a15 (S8b): the delivery side's next policy edge (the walk and order Auto's cost step walks, LadderCostNext) from the ladder's state:
+// the cost types at the taken code's tiers; fg.multiplier = the graph's live list [k, half] (no half and not on it: one entry), at its bottom off
+// full. Facts: fg.on and nr.size (no path mid-video), and "cost types unreachable off full and off the bridge" (rank >= 2, or an ask
+// already pending), for two reasons: P673's timing rule (the ask holds the rate while pending: from full groups or the bridge only)
+// and DR-a15f (at the half a plan under the ask latches the halved multiplier and bakes it into the graph). A cost edge saves when
+// its code reaches Auto's published one (a.cost; below it Auto's walk passed it); the half is taken as it stands. "" = no edge (also
+// with no parsed policy, reported at start): the mechanisms below the policy act (rung 2 before it; 2X and none after it, a15d)
+inline std::string LadderWalk(const LadderCtl& c, const RungAvail& a, bool down)
+{
+    const LadderOrder& o = LadderOrderOf(a.preset);
+    if (!o.ok) return {};
+    const bool off = LadderRank(c.pos) >= 2;
+    policy::State s; s.facts = { { "fg.on", 0, 0 }, { "nr.size", 0, 0 } };
+    const int n = a.half >= 2 || c.pos.halfOn ? 2 : 1; s.levels["fg.multiplier"] = n; s.tier["fg.multiplier"] = off ? n - 1 : 0;
+    for (auto& k : kCostCodes) { const int t = CostTier(k.type, c.costTaken); s.tier[k.type] = t; if (off || c.costPending) s.facts.push_back({ k.type, t, t }); }
+    const auto eff = [&](const policy::Edge& e) {
+        const bool cost = CostRow(e.type) != nullptr, saves = cost && a.cost > 0 && CostCodeOf(e.type, e.to) >= a.cost;
+        return costs::Estimate{ double(saves), double(saves), cost ? costs::Confidence::Measured : costs::Confidence::None };
+    };
+    return (down ? policy::nextDown(o.types, o.policy, s, eff) : policy::nextUp(o.types, o.policy, s, eff)).edge.type;
+}
 // one step down. The backstop takes the old FG step at once (never waits for a pending half; a held cap stays, rank >= 2). Otherwise
 // nothing while the half is pending; entering the half sets the cap and the pending state and keeps rung 2 as it was.
 inline LadderCtl LadderCtlDown(LadderCtl c, RungAvail a, bool backstop, bool costRelease = false)
@@ -365,16 +402,16 @@ inline LadderCtl LadderCtlDown(LadderCtl c, RungAvail a, bool backstop, bool cos
     if (!c.pending && c.costPending && c.costHeld) return LadderCostWithdraw(c);
     if (c.pending || (c.costPending && !costRelease)) return c;   // P673: a pending cost rung holds the rate too (only the backstop steps); P738: unless released (severe, past the swap hold)
     a = LadderAvailNow(c, a);
-    {   // P673: the per-frame-cost gate: full with no fast model, or fast -> ask the cheaper per-frame graph first (pos unchanged); P738: never a re-ask while one is pending
-        const int r = LadderRank(c.pos);
-        if (!c.costPending && a.cost > 0 && ((r == 0 && !a.fast) || r == 1)) { c.costPending = true; c.costPendingMs = 0.0; c.costAsk = a.cost; return c; }
-    }
-    LadderPos n = LadderDownList(c.pos, a);
-    if (n.halfOn && !c.pos.halfOn) {
-        n.rung2On = c.pos.rung2On; c.cap = a.half; c.pending = true; c.pendingMs = 0.0;
+    const int r = LadderRank(c.pos);
+    if (r == 0 && a.fast) { c.pos = { 0, true, false }; return c; }   // rung 2: the live bridge, before the walk (a15d)
+    const std::string e = LadderWalk(c, a, true);
+    if (CostRow(e)) { c.costPending = true; c.costPendingMs = 0.0; c.costAsk = a.cost; return c; }   // P673: the cheaper per-frame graph (pos unchanged, rate held)
+    if (e == "fg.multiplier") {   // the half: the cap and the pending state; rung 2 kept as it was
+        c.pos = { 0, c.pos.rung2On, true }; c.cap = a.half; c.pending = true; c.pendingMs = 0.0;
         if (c.halfRetrips == 0) c.halfRetrips = Rung2RetripsAfterEntry(0, c.msSinceHalfUp);   // P629: a down entry soon after leaving it upward; CAD-21: sticky
+        return c;
     }
-    c.pos = n;
+    c.pos = { r <= 2 ? 1 : 2, false, false };   // the mechanisms below the policy: 2X, then none
     return c;
 }
 // the pending half per admission tick: Landed -> rung 2 off (NOT a return from rung 2: no return stamp, LadderRung2Returned);
@@ -435,7 +472,11 @@ inline LadderCtl LadderCtlUp(LadderCtl c, RungAvail a)
     if (!LadderUpOk(c)) return c;
     a = LadderAvailNow(c, a);
     if (c.cap > 0) a.half = c.cap;
-    const LadderPos n = LadderUpList(c.pos, a);
+    // one rung up (the caller's clean-time rule gates it, P508 damping): none -> 2X -> the half where it exists (mechanisms); off the half
+    // = the policy's fg.multiplier up edge, to rung 2 where it exists; else full
+    const int r = LadderRank(c.pos);
+    const LadderPos n = r == 4 ? LadderPos{ 1, false, false } : r == kRank2X ? (a.half >= 2 ? LadderPos{ 0, false, true } : LadderPos{ 0, a.fast, false })
+                      : LadderWalk(c, a, false) == "fg.multiplier" ? LadderPos{ 0, a.fast, false } : LadderPos{};
     if (LadderRank(c.pos) == 2) { c.liftedCap = c.cap; c.cap = 0; c.msSinceHalfUp = 0.0; }   // P629: left the half upward (gate: LadderHalfUpWins)
     else if (n.halfOn && c.cap <= 0) { c.cap = a.half; c.pending = true; c.pendingMs = 0.0; }   // CAD-21: an entry from below keeps the re-trip count
     c.pos = n;

@@ -463,6 +463,8 @@ LOGIC_MODULE(step_move)
         { "P667 lift window: the lift landed", "", "D 0 4 0;T 4 250 -;U 0 4 0;T 8 250 -", "liftedCap=0" },
         { "P673 no fast: the first step asks the cheaper graph", "", "D 0 4 3", "costPending=1 costAsk=3 level=0 rung2On=0 halfOn=0 cap=0 pending=0 kind=CostAsk" },
         { "P673 no fast: cost 0, the half", "", "D 0 4 0", "halfOn=1 cap=4" },
+        { "a15 S8b: the half with a code published, no fast -> 2X, no ask (cost unreachable off full)", "halfOn=1 cap=4", "D 0 4 2", "kind=Down level=1 costPending=0" },
+        { "a15 S8b: 2X with a code published -> none, no ask", "level=1", "D 0 0 2", "kind=Down level=2 costPending=0" },
         { "P673 fast: rung 2 first", "", "D 1 4 3", "rung2On=1 costPending=0" },
         { "P673 fast: then the cost ask, rung 2 kept", "", "D 1 4 3;D 1 4 3", "costPending=1 rung2On=1 halfOn=0" },
         { "P673 fast: landed", "", "D 1 4 3;D 1 4 3;T 8 250 l", "costPending=0 costTaken!=0 level=0 rung2On=1 halfOn=0" },

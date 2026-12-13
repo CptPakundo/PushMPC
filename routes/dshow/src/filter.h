@@ -629,7 +629,7 @@ private:
     std::atomic<int> m_halfEvenFor = 0;          // Auto: the applied ask's graph k whose next lower multiplier is even on the display, 0 = none
     // P676 (B1): Auto's next per-frame-cost cap code (pm::LadderCostNext: a cheaper plan at the running multiplier, method and
     // quality), 0 = none / pinned / not running FG. Written every Auto tick; the deliverer does not read it yet (B2: RungAvail.cost)
-    std::atomic<int> m_ladderCostNext = 0;
+    std::atomic<int> m_ladderCostNext = 0; std::atomic<int> m_ladPreset = 0;   // a15: + Auto's preset (AutoPreset) beside it: the order the delivery side's rungs walk
     // CAD-22: Auto's Decide without the ladder cap plans a k above the cap (measured costs, its budget margin): the half's lift fits.
     // Written every Auto tick (false with no cap); the half's up gate reads it after a re-trip (pm::LadderHalfUpOk)
     std::atomic<bool> m_ladLiftFits = false;

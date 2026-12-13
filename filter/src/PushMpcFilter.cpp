@@ -475,7 +475,7 @@ void CPushMpcFilter::AdmissionTick()
     {   // the move's facts (a06 / a07: Plan, the one store, then Commit, in the step)
         const uint32_t landSer = m_ladWakeSerial.load(); const int64_t landQ = m_ladLandQpc.load();   // P749: serial first, then the clock
         mf.level = level; mf.rung2On = m_rung2On.load(); mf.fast = m_rung2Avail.load();
-        mf.halfPub = m_ladHalfPub; mf.halfFor = m_ladHalfFor; mf.graphK = m_halfGraphK.load(); mf.costNext = m_ladderCostNext.load(); mf.anySwapOpen = trOpen || swapOpen;
+        mf.halfPub = m_ladHalfPub; mf.halfFor = m_ladHalfFor; mf.graphK = m_halfGraphK.load(); mf.costNext = m_ladderCostNext.load(); mf.preset = pm::AutoPreset(m_ladPreset.load()); mf.anySwapOpen = trOpen || swapOpen;
         mf.landSerial = landSer; mf.pubFor = m_ladCostPubFor.load(); mf.sinceLandMs = landQ ? QpcMs(q - landQ) : pm::kPostLandHoldMs;
         mf.liftFits = m_ladLiftFits.load(); mf.fullFits = fullFits; mf.rateChanged = rateChanged; mf.pres = pres; mf.late = late;
         mf.predictedFull = predictedFull; mf.budget = budget; mf.reducedWindowMs = st.reducedCostWindowMs; mf.routeMs = routeMs;
@@ -931,7 +931,7 @@ void CPushMpcFilter::AutoLoop()
             if (plan.capRead.raw != po.capRawWas) recTag(pm::CapJustTightened(plan.capRead.raw, po.capRawWas) ? pm::kActCapSet : pm::kActCapLift);   // S3b: the ladder's half-step cap move (its lines are the delivery side's [P648/P645])
             s.autoCap = plan.capRead.resolved;
             c = po.choice; recTag.In(serial, po.asked, src, d, m_learnSession, c);   // P707: the settings copy Decide saw (the hold in it)
-            m_ladderCostNext = po.costNext;
+            m_ladderCostNext = po.costNext; m_ladPreset = int(s.preset);   // a15: the walk's preset with its code
             m_ladCostPubFor = ladSerTick;   // P749: after the code (the delivery side's hold ends on this)
         }
         PublishNotes(s, c);

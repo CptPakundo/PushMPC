@@ -5223,7 +5223,7 @@ int main()
         Rows check;
         auto walk = [](RungAvail a, bool up, LadderPos from) {
             std::wstring s = std::to_wstring(LadderRank(from));
-            for (int i = 0; i < 6; ++i) { const LadderPos n = up ? LadderUpList(from, a) : LadderDownList(from, a); if (n == from) break; from = n; s += L">" + std::to_wstring(LadderRank(from)); }
+            for (int i = 0; i < 6; ++i) { const LadderPos n = up ? LadderCtlUp(LadderCtl{ from }, a).pos : LadderCtlDown(LadderCtl{ from }, a, false).pos; if (n == from) break; from = n; s += L">" + std::to_wstring(LadderRank(from)); }
             return s; };
         const LadderPos full{}, none{ 2, false, false };
         // ranks: 0 full, 1 fast, 2 half, 3 2X, 4 none
@@ -5236,9 +5236,9 @@ int main()
               L"P591 up mirrors down (none -> 2X -> half -> fast -> full, missing rungs skipped)", walk({ true, 4 }, true, none) + L" / " + walk({ false, 4 }, true, none));
         bool same = true;   // with no half-step the list IS the P497 ladder (LadderDown / LadderUp) for every state
         for (int lv = 0; lv <= 2; ++lv) for (int r2 = 0; r2 <= (lv == 0 ? 1 : 0); ++r2) for (int av = 0; av <= 1; ++av) {
-            const LadderState o = LadderDown(lv, r2 != 0, av != 0); const LadderPos n = LadderDownList({ lv, r2 != 0, false }, { av != 0, 0 });
+            const LadderState o = LadderDown(lv, r2 != 0, av != 0); const LadderPos n = LadderCtlDown(LadderCtl{ { lv, r2 != 0, false } }, { av != 0, 0 }, false).pos;
             same &= o.level == n.level && o.rung2On == n.rung2On && !n.halfOn;
-            if (lv > 0) { const LadderState u = LadderUp(lv, av != 0); const LadderPos m = LadderUpList({ lv, false, false }, { av != 0, 0 }); same &= u.level == m.level && u.rung2On == m.rung2On && !m.halfOn; }
+            if (lv > 0) { const LadderState u = LadderUp(lv, av != 0); const LadderPos m = LadderCtlUp(LadderCtl{ { lv, false, false } }, { av != 0, 0 }).pos; same &= u.level == m.level && u.rung2On == m.rung2On && !m.halfOn; }
         }
         check(same, L"P591 no half-step: the list equals the P497 LadderDown/LadderUp for every state");
         bool sent = true;   // the core still sees levels 0..3 only (the half-step is a multiplier, not a level)
@@ -5488,7 +5488,8 @@ int main()
                         if (++lateRun >= 2) {
                             lateRun = 0;
                             if (cfg.wrongDropRung2) {   // the OLD list alone: rung 2 dropped the moment the half is asked
-                                const LadderPos n = LadderDownList(ctl.pos, LadderAvailNow(ctl, av));
+                                LadderPos n = LadderCtlDown(LadderCtl{ ctl.pos }, LadderAvailNow(ctl, av), false).pos;
+                                if (n.halfOn) n.rung2On = false;   // the old list's half: rung 2 dropped at once (the fault this row plants)
                                 if (n.halfOn && !ctl.pos.halfOn && !ctl.pending) { ctl.cap = av.half; ctl.pending = true; ctl.pendingMs = 0; }
                                 if (!ctl.pending || n.halfOn) ctl.pos = n;
                             } else ctl = LadderCtlDown(ctl, av, false);
