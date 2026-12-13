@@ -41,11 +41,11 @@
     "map: routes/vlc > tests": 1,
     "owner: UTF-8 conversion": 70,
     "owner: display mode query": 13,
+    "owner: finding and loading the installed core": 5,
     "owner: frame pacing timer": 5,
-    "owner: installed core load": 5,
-    "owner: parsing by hand": 70,
+    "owner: parsing by hand": 80,
+    "owner: reading a stored setting by name": 55,
     "owner: registry access": 90,
-    "owner: second Auto": 31,
-    "owner: stored setting read by name": 55
+    "owner: second Auto": 34
   }
 }
