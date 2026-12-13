@@ -10,6 +10,8 @@
 #include "veyra/pipeline/VfgBackend.h"
 #include "veyra/pipeline/VfxSrBackend.h"
 #include "veyra/Log.h"
+#include "veyra/RuntimePaths.h"   // pushcore_prewarm2: the runtime folder as pushcore_open resolves it
+#include "pushmpc/src/PushCoreEabi.h"   // pushcore_prewarm2: the core's settings intake (eabi::Intake)
 #include "../../logic/auto/caps.h"
 #include "../../logic/settings/stored.h"
 #include <condition_variable>
@@ -102,6 +104,8 @@ struct Install { Install() { veyra::pipeline::pushMpcVfxSrTake = &take; veyra::p
 // with its context) and initialises CUDA with the device's primary context for VFG (~80 ms). A background thread does
 // both while the player is still connecting its filters and keeps them alive until the next open succeeded (the open
 // then holds its own references, so the device and the context are found ready) or 30 s passed.
+// what pushcore_prewarm2 asks for besides the device and the CUDA context (the NGX core and its runtime folder)
+struct PrewarmJob { bool want = false; std::wstring runtimeDir; };
 namespace prewarm {
 std::mutex lock;
 HANDLE release = nullptr;     // set by a successful open (or the timeout)
@@ -251,7 +255,8 @@ void returnCache(bool deviceLost) {
 }
 void purgeVfx(ID3D12Device* device, const char* why) { vfxpool::purge(device, why); }
 
-int startPrewarm(uint64_t adapterLuid, PrewarmJob job) {
+namespace {
+int startPrewarm(uint64_t adapterLuid, PrewarmJob job) {   // PUSHCORE_OK / PUSHCORE_ERROR
     try {
         veyra::pipeline::pushMpcBeforeNgxCore = &prewarm::waitNgx;
         std::lock_guard<std::mutex> lk(prewarm::lock);
@@ -275,6 +280,7 @@ void releasePrewarm() {   // a successful open: it holds its own references now
     std::lock_guard<std::mutex> lk(prewarm::lock);
     if (prewarm::running && prewarm::release) SetEvent(prewarm::release);
 }
+}  // namespace
 void logPrewarm() {
     std::lock_guard<std::mutex> lk(prewarm::lock);
     if (!prewarm::note.empty()) { veyra::log::info("prewarm", prewarm::note); prewarm::note.clear(); }
@@ -285,3 +291,29 @@ void openDone() {
 }
 
 }  // namespace pushmpc::core::warm
+
+// ---------------------------------------------------------------------------------------------
+// C ABI: the fast start
+extern "C" {
+using namespace pushmpc::core;
+// the player's filter is going away: nothing of the prewarm may stay (thread, device, CUDA context)
+int pushcore_prewarmRelease(void) { try { warm::releasePrewarm(); } catch (...) {} return PUSHCORE_OK; }
+int pushcore_prewarm(uint64_t adapterLuid) { return warm::startPrewarm(adapterLuid, {}); }
+int pushcore_prewarm2(const PushCoreConfig* config, const PushCoreSettings* settings, uint64_t adapterLuid) {
+    warm::PrewarmJob job;
+    try {
+        PushCoreSettings ps{};
+        if (config && config->structSize >= sizeof(PushCoreConfig) && pushmpc::eabi::Intake(settings, ps)) {
+            // the NGX core is wanted when the full graph has an NGX stage and DLSS-G (keyed by its multiplier) is not the method
+            job.want = ((ps.sr && ps.srMethod == PUSHCORE_SR_METHOD_RTX) || ps.nr || ps.videoHdr) && !(ps.multiplier > 1 && ps.fgBackend == PUSHCORE_FG_DLSSG);
+            if (job.want) {
+                // the runtime folder as pushcore_open resolves it (RuntimePaths override first)
+                const std::filesystem::path root = config->pushfpsDir && *config->pushfpsDir ? std::filesystem::path(config->pushfpsDir) : moduleDirectory();
+                veyra::runtime::setApplicationRootOverride(root);
+                job.runtimeDir = config->runtimeDir && *config->runtimeDir ? std::wstring(config->runtimeDir) : veyra::runtime::localRuntimeDirectory().wstring();
+            }
+        }
+    } catch (...) { job.want = false; }
+    return warm::startPrewarm(adapterLuid, job);
+}
+}  // extern "C"

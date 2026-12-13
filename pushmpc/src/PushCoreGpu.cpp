@@ -47,7 +47,6 @@
 #include "VfgFastModel.h"          // P477/P583: the per-pair VFG fast model rules (on by default; PUSHMPC_TEST_VFG_FAST=0 = off)
 #include "../../base/utf8.h"   // the one UTF-8 conversion (D20)
 #include "../../logic/auto/caps.h"   // the GPU family table: the one place vendor ids are read (FamilyOf)
-#include "../../logic/picture/grain.h"   // grain removal: the strength rule (GrainStrength x measured level)
 #include "CaughtOnce.h"             // an exception a caller survives: logged once per site and text, safe value kept
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
 #include "PushCoreEgress.h"             // HDRC-2d3: the copy + curve rings, their list and flushCopies
@@ -242,27 +241,13 @@ bool armedReadDefer() {
     return on;
 }
 
+// a graph's settings: the core's intake (eabi::Intake) and the TEST ONLY route switches above
 bool copySettings(const PushCoreSettings* in, PushCoreSettings& out) {
-    if (!in || in->structSize < PUSHCORE_SETTINGS_SIZE_BASE) return false;
-    PushCoreSettings s{};
-    s.srFamily = PUSHCORE_SR_FAMILY_STANDARD; s.deband = 0; s.debandStrength = PUSHCORE_DEBAND_MEDIUM;
-    s.fgBackend = PUSHCORE_FG_VFG; s.fgTier = 1; s.srMethod = PUSHCORE_SR_METHOD_RTX; s.cutGuard = 1; s.fgLite = 0; s.heldFrames = 0;
-    s.grainRemoval = 0; s.grainStrength = PUSHCORE_GRAIN_STRENGTH_DEFAULT;
-    std::memcpy(&s, in, std::min<size_t>(in->structSize, sizeof(PushCoreSettings)));
-    s.structSize = sizeof(PushCoreSettings);
-    // E-ABI: only the bits whose field the caller's struct holds (unknown bits dropped); 0 for a struct before the block
-    s.extMask = pushmpc::eabi::ClampMask(s.extMask, in->structSize);
-    // HDR curve: an old host (or the bit clear) = off; the id is a host buffer, terminated here before any lookup
-    if (!(s.extMask & PUSHCORE_EXT_HDR_CURVE)) { std::memset(s.hdrCurve, 0, sizeof(s.hdrCurve)); s.hdrCurvePeakNits = 0; }
-    s.hdrCurve[sizeof(s.hdrCurve) - 1] = 0;
-    // grain removal (engine/src/stages/grain.h grainOn): clamp to 0..2 and a sane factor
-    if (s.grainRemoval < 0 || s.grainRemoval > 2) s.grainRemoval = 0;
-    s.grainStrength = float(pm::grain::StrengthOf(s.grainStrength));   // the one strength rule (logic/picture/grain.h)
-    if (testOff("lineart")) s.holdFlags &= ~PUSHCORE_HOLD_LINE_ART;
-    if (testOff("signs")) s.holdFlags &= ~(PUSHCORE_HOLD_SIGNS | PUSHCORE_HOLD_SIGNS_STRICT);
-    if (testOff("hold")) s.holdFlags = 0;
-    if (testOff("hud")) s.hudLock = 0;
-    out = s;
+    if (!pushmpc::eabi::Intake(in, out)) return false;
+    if (testOff("lineart")) out.holdFlags &= ~PUSHCORE_HOLD_LINE_ART;
+    if (testOff("signs")) out.holdFlags &= ~(PUSHCORE_HOLD_SIGNS | PUSHCORE_HOLD_SIGNS_STRICT);
+    if (testOff("hold")) out.holdFlags = 0;
+    if (testOff("hud")) out.hudLock = 0;
     return true;
 }
 
@@ -2663,27 +2648,6 @@ __declspec(dllexport) int pushcore_debugPhase(PushCore* core, char* buffer, uint
     const size_t n = std::min<size_t>(line.size(), size - 1);
     std::memcpy(buffer, line.data(), n); buffer[n] = 0;
     return PUSHCORE_OK;
-}
-
-// the player's filter is going away: nothing of the prewarm may stay (thread, device, CUDA context)
-int pushcore_prewarmRelease(void) { try { warm::releasePrewarm(); } catch (...) {} return PUSHCORE_OK; }
-int pushcore_prewarm(uint64_t adapterLuid) { return warm::startPrewarm(adapterLuid, {}); }
-int pushcore_prewarm2(const PushCoreConfig* config, const PushCoreSettings* settings, uint64_t adapterLuid) {
-    warm::PrewarmJob job;
-    try {
-        if (config && config->structSize >= sizeof(PushCoreConfig) && settings && copySettings(settings, job.settings)) {
-            const PushCoreSettings& ps = job.settings;
-            // the NGX core is wanted when the full graph has an NGX stage and DLSS-G (keyed by its multiplier) is not the method
-            job.want = ((ps.sr && ps.srMethod == PUSHCORE_SR_METHOD_RTX) || ps.nr || ps.videoHdr) && !(ps.multiplier > 1 && ps.fgBackend == PUSHCORE_FG_DLSSG);
-            if (job.want) {
-                // the runtime folder as pushcore_open resolves it (RuntimePaths override first)
-                const std::filesystem::path root = config->pushfpsDir && *config->pushfpsDir ? std::filesystem::path(config->pushfpsDir) : moduleDirectory();
-                veyra::runtime::setApplicationRootOverride(root);
-                job.runtimeDir = config->runtimeDir && *config->runtimeDir ? std::wstring(config->runtimeDir) : veyra::runtime::localRuntimeDirectory().wstring();
-            }
-        }
-    } catch (...) { job.want = false; }
-    return warm::startPrewarm(adapterLuid, job);
 }
 
 static std::atomic<int> gOpenInstances{0};   // host process GPU priority goes back to Normal with the last one

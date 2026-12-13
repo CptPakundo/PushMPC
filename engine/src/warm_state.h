@@ -23,10 +23,7 @@ void returnCache(bool deviceLost);
 // P25: the kept VideoSuperRes models of `device` go (a lost device)
 void purgeVfx(ID3D12Device* device, const char* why);
 
-// Fast start: what pushcore_prewarm2 asks for besides the device and the CUDA context (the NGX core and its runtime folder)
-struct PrewarmJob { bool want = false; std::wstring runtimeDir; PushCoreSettings settings{}; };
-int startPrewarm(uint64_t adapterLuid, PrewarmJob job);   // PUSHCORE_OK / PUSHCORE_ERROR (pushcore_prewarm*)
-void releasePrewarm();   // pushcore_prewarmRelease, and a successful open: it holds its own references now
+// Fast start: its three exports (pushcore_prewarm / prewarm2 / prewarmRelease) stand in warm_state.cpp
 void logPrewarm();       // the prewarm's note into the open's log (the log file is opened there)
 void openDone();         // a successful open: releasePrewarm, and later graphs wait for a running NGX prewarm
 
