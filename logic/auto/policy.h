@@ -13,12 +13,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <limits>
 #include <map>
 #include <set>
 #include <string>
 #include <vector>
 #include "../json.h"
+#include "costs.h"
 
 namespace pm::policy {
 
@@ -510,5 +512,14 @@ inline std::string format(const Policy& p) {
     add(r, "limits", lim); add(r, "holds", hs);
     return document(r);
 }
+
+// ------------------------------------------------------------------ the evaluator (a15e, spec notes-p4 A)
+struct Edge { std::string type; int from = -1, to = -1; bool set() const { return !type.empty(); } };   // one adjacent tier move
+struct Answer { Edge edge; std::string why; };
+struct State { std::map<std::string, int> tier, levels; };
+using Effective = std::function<costs::Estimate(const Edge&)>;
+inline Answer nextDown(const Types&, const Policy&, const State&, const Effective&) { return {}; }   // S7b red-first stub
+inline Answer nextUp(const Types&, const Policy&, const State&, const Effective&) { return {}; }     // S7b red-first stub
+inline State fill(const Types&, const Policy&, State s, double, const Effective&) { return s; }       // S7b red-first stub
 
 }  // namespace pm::policy
