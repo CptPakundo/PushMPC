@@ -42,6 +42,7 @@
 #include "engine/src/stages/route_feed.h"
 #include "engine/src/stages/source_repair.h"
 #include "engine/src/stages/xefg_route.h"   // the XeFG route behind the graph (owns its state: XefgState)
+#include "engine/src/stages/egress.h"   // the one handout, the copy + curve rings, the host's leases (owns its state: EgressRings)
 #include "engine/src/warm_state.h"   // the process warm state: graph lock, NGX core cache, VideoSuperRes pool, fast start
 #include "veyra/gfx/FsrSrBackend.h"         // its provider override: XeSS SR in the graph's temporal upscaler slot
 #include "VfgFastModel.h"          // P477/P583: the per-pair VFG fast model rules (on by default; PUSHMPC_TEST_VFG_FAST=0 = off)
@@ -50,7 +51,6 @@
 #include "../../logic/settings/core_intake.h"   // the core's settings intake (eabi::Intake, copySettings)
 #include "CaughtOnce.h"             // an exception a caller survives: logged once per site and text, safe value kept
 #include "pushmpc/stats_copy.h"    // pushcore_stats' copy rule (both directions tested in reload_test)
-#include "PushCoreEgress.h"             // HDRC-2d3: the copy + curve rings, their list and flushCopies
 #include "d3d11_built.h"                   // generated (shaders/d3d11.cmake): every core D3D11 pass's shaders as bytecode
 namespace sh = pushmpc::shaders::built;
 #include "PushCoreDlssgPort.h"          // DLSS-G on RTX 20 / GTX 16 / RTX 30 through the community port (sdli1995/dlssg_for_sm86)
@@ -295,13 +295,12 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
 }
 
 // The core's state is its base list (explicit structs, core_types.h); the order is the order it is made in and, backwards, destroyed in.
-struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + their list: PushCoreEgress.h
-                  OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBridge, IntelState, ZludaState, GpuWork,
+struct PushCore : OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBridge, IntelState, ZludaState, GpuWork,
                   GraphState, PlaybackShape, AdmissionState, SourceCopies, IngressRing, DebandState,
                   GrainHoldState, GrainState, QuickVsrState, HeldRoute, HeldPumpState, TransientState, DeadlineClock, RepairState,
                   PlannerState, HoldState, StageTiming, SourceInterval,
-                  FrameInput, EgressState, LeaseState, XefgRouteState, StreamCounters, CommunityState, BuiltGraph,
-                  DrainState, HeldReadsState, PumpLedger, RouteFeedState, LoadedState, HeldPump::Calls, XefgRoute::Calls {
+                  FrameInput, EgressState, EgressUnit, XefgRouteState, StreamCounters, CommunityState, BuiltGraph,
+                  DrainState, HeldReadsState, PumpLedger, RouteFeedState, LoadedState, HeldPump::Calls, XefgRoute::Calls, Egress::Calls {
     void setPhase(const char* p) {
         phase.store(p);
         phaseAt.store(Clock::now().time_since_epoch().count());
@@ -503,10 +502,16 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     size_t grainHeld() const override { return gmQHeldN(); }
     // the XeFG route's asks (XefgRoute::Calls, xefg_route.h): the one handout, its copy pass, its room, a dropped output
     int xefgHandOut(PushCoreFrame* frames, uint32_t& count, const PushCoreFrame& f, uint32_t slot, const pushmpc::hdrcurve::Constants* curve,
-                    ID3D12Resource* src) override { return handOut(frames, count, f, Lease{.xefgSlot = int(slot)}, nullptr, curve, src); }
-    int xefgFlush(PushCoreFrame* frames) override { return flushCopies(frames); }
-    uint32_t xefgRoom() const override { return curveRoom(curveRingSize()); }
+                    ID3D12Resource* src) override { return egress.handOut(frames, count, f, Lease{.xefgSlot = int(slot)}, nullptr, curve, src); }
+    int xefgFlush(PushCoreFrame* frames) override { return egress.flushCopies(frames); }
+    uint32_t xefgRoom() const override { return egress.room(); }
     void xefgDropped() override { ++st.skippedGenerated; }
+    // the egress's asks (Egress::Calls, egress.h): a producer's slot back on presented, the HDR info after a failed curve ring
+    void egressReleased(const Lease& l, bool drawn) override {
+        if (l.xefgSlot >= 0) xroute.release(uint32_t(l.xefgSlot), drawn ? fence11in12.Get() : nullptr, drawn ? value11 : 0);
+        if (l.vplSlot >= 0) vpl.released(l.vplSlot, drawn ? value11 : 0);
+    }
+    void egressCurveOff() override { resolveHdrHint(); }
     template <class Pass> void describeOff(const char* name, const Pass& p) { if (!p.ready() && !p.why().empty()) description += std::format("; {} off: {}", name, p.why()); }
 
 
@@ -1484,7 +1489,13 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         if (animeRun) description += std::format("; upscaler {} ({})", animeSr->name(), graph->externalSrActive() ? animeSr->describe() : std::string("not active"));
 #endif
         veyra::log::info("pushcore", std::format("graph ready in {:.0f} ms: {}", msSince(t), description));
-        const int er = buildEgress();
+        if (xessSrOn) description += std::format("; upscaler {} (Intel XeSS SR)", graph->fsrSrProviderVersion());
+        const int er = egress.build(gd.shareableOutputs, xroute.on());
+        if (er == PUSHCORE_OK && xroute.on()) {   // XeFG route: XefgStage's captured outputs are the egress (shared textures, one copy each)
+            cutGuardOn = xroute.guardOn();
+            description += "; " + xroute.describe();
+            veyra::log::info("pushcore", std::format("egress: XeFG's {} captured output textures; {}", xroute.slotCount(), description));
+        }
         // P44: initHold before the source repair: its start reads the hold's sides().on, which only initHold sets for this graph (before,
         // it read the graph before's value: a cold open ran the source repair in Camera only, a warm reload did not)
         if (er == PUSHCORE_OK) { resolveHdrHint(); planner.reads(*this, *this); hold.reads(*this, *this, planner.cells()); hold.modes(flashOnly(), testOff("budget")); initHold();
@@ -1513,7 +1524,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     // multiplier) and a failed curve pass (Egress::curveReady, poll thread); a new generation only when the content changed
     void resolveHdrHint() {
         hdrInfo.Publish(graph && graph->hdr10Output(), gd.hdrInput, stream.masteringPeakNits, stream.maxCllNits, stream.maxFallNits, multiplier,
-                        [this](const pushmpc::hdrcurve::Constants& k) { return curveMode(&k); });
+                        [this](const pushmpc::hdrcurve::Constants& k) { return egress.curveMode(&k); });
     }
 
 
@@ -1623,14 +1634,13 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
 
     // the newest source frame with nothing left to come becomes the span block's: no timer holds a span of it and its outputs are out
     void collectSpans() {
-        repair.collectRepairTimes(); collectCurveTimes();
+        repair.collectRepairTimes(); egress.collectTimes();
         if (const int64_t now = Now100(); now - calibratedAt >= 10000000) {   // each second; what the clocks drift in one is measured (spanClockErrorMs)
             uint64_t tick = 0, hz = 0; int64_t at = 0;
             if (QueueNow(ring.queue(), tick, hz, at)) spans.clock(pushmpc::stagecost::Queue::Graph).calibrated(tick, hz, at);
             calibratedAt = now;
         }
-        spans.publish(std::min({ routeTimer.oldest(), deband.pass().oldest(), repair.oldest(), curveTimer.oldest(),
-                                 copyJobs.empty() ? kNoFrame : copyJobs.front().frame, batches.empty() ? kNoFrame : batches.front().sourceIndex }));
+        spans.publish(std::min({ routeTimer.oldest(), deband.pass().oldest(), repair.oldest(), egress.oldest(), batches.empty() ? kNoFrame : batches.front().sourceIndex }));
     }
     void collectTimings() {
         if (!graph) return;
@@ -2223,7 +2233,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         testReads.logTotals(tPairs != 0);
         setPhase("teardown: span streams (VFG Low / flow / midpoint)");
         repair.close();
-        opened.clear(); clearRings();
+        egress.reset();
         setPhase("teardown: Intel VPL / VSR");
         vpl.shutdown(); vplOn = false; ivsr.reset(); ivsrOn = false;
         if (graph) setPhase("teardown: graph shutdown (NGX features, VFG, RTX VSR, CUDA frees)");
@@ -2345,7 +2355,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     std::string multText() const { return multiplier == graphMultiplier ? std::format("{}X", multiplier) : std::format("{}X (graph {}X)", multiplier, graphMultiplier); }
 
     int reload() {
-        if (!leases.empty()) return PUSHCORE_BUSY;
+        if (egress.leasesOpen()) return PUSHCORE_BUSY;
         gmHeldDrop("reload without a drain first (pushcore_drain hands it on; the graph is torn down here)");   // P423 TEST ONLY
         // a host that drained first (pushcore_drain) has nothing inside any more; without it the rest is dropped, as before
         if (const uint64_t left = pendingOut(); left)
@@ -2419,7 +2429,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         auto drainSome = [&](uint32_t timeoutMs) {
             PushCoreFrame f[16]; uint32_t n = 0;
             if (poll(f, 16, &n, timeoutMs) != PUSHCORE_OK) return false;
-            for (uint32_t k = 0; k < n; ++k) { presented(f[k].lease, gpuOnly ? nullptr : imm.Get()); ++outputs; }
+            for (uint32_t k = 0; k < n; ++k) { egress.presented(f[k].lease, gpuOnly ? nullptr : imm.Get()); ++outputs; }
             return true;
         };
         for (int i = 0; i < warmFrames && ok; ++i) {
@@ -2430,11 +2440,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         }
         const auto deadline = Clock::now() + std::chrono::seconds(3);
         while (ok && !batches.empty() && Clock::now() < deadline) ok = drainSome(10);
-        if (!leases.empty()) {
-            std::vector<uint64_t> left;
-            for (auto& kv : leases) left.push_back(kv.first);
-            for (auto l : left) presented(l, nullptr);
-        }
+        egress.presentAll();
         if (!gpuOnly) imm4->Flush();
         if (ring.initialized()) ring.drainQueue();
         dropQueued();
@@ -2449,7 +2455,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
     }
 
     void close() {
-        leases.clear();
+        egress.dropLeases();
         gmHeldDrop("close without a drain first (pushcore_drain hands it on; nothing is polled after close)");   // P423 TEST ONLY
         {
             GraphHold lk(this, "close: waiting for the graph lock (another instance builds or closes)", "close: graph lock taken");
@@ -2474,8 +2480,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         grain.drain(deviceLost);
         gmHeldDrop("close"); grain.close();   // an open shot the drain did not finish is dropped (logged by the worker)
         clearHeldQueues(); held = pushmpc::HeldDetector{}; held2 = pushmpc::HeldDetector{}; heldEligible = held2Ok = false;
-        copyList.Reset();
-        for (auto& a : copyAlloc) a.Reset();
+        egress.shutdown();
         if (ring.initialized()) ring.shutdown();
         vpl.shutdown(); ivsr.reset();
         fence11inBridge.Reset(); fence12inBridge.Reset();
@@ -2578,6 +2583,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         core->gateFeed.reads({ core, core, core, &core->pump, core, core, &core->repair, &core->planner, &core->hold });   // the route's gate feed (route_feed.h)
         core->pump.reads({ core, &core->testReads, core, core, &core->repair, &core->planner, core, &core->gateFeed, core, core });   // the held pump (held_pump.h)
         core->xroute.reads({ core, core, core });   // the XeFG route (xefg_route.h)
+        core->egress.reads({ core, core, core, core, &core->st, &core->stage, &core->spans, &core->hold.composeAfter11 });   // the egress (egress.h)
         core->stream = *stream; core->intervalMeter.Reset(); core->measuredIntervalMs = 0.0;
         core->dataDir = config->dataDir ? std::wstring(config->dataDir) : (veyra::runtime::userDataDirectory() / L"user-data-2.0.0").wstring();
         core->runtimeDir = config->runtimeDir && *config->runtimeDir ? std::wstring(config->runtimeDir) : veyra::runtime::localRuntimeDirectory().wstring();
@@ -2660,7 +2666,7 @@ int pushcore_poll(PushCore* core, PushCoreFrame* frames, uint32_t capacity, uint
     *count = 0;
     PUSHCORE_GUARD(core, core->poll(frames, capacity, count, timeoutMs));
 }
-int pushcore_presented(PushCore* core, uint64_t lease, ID3D11DeviceContext* c) { PUSHCORE_GUARD(core, core->presented(lease, c)); }
+int pushcore_presented(PushCore* core, uint64_t lease, ID3D11DeviceContext* c) { PUSHCORE_GUARD(core, core->egress.presented(lease, c)); }
 int pushcore_reload(PushCore* core) { PUSHCORE_GUARD(core, core->reload()); }
 int pushcore_applySettings(PushCore* core) { PUSHCORE_GUARD(core, core->applySettingsLive()); }
 int pushcore_flush(PushCore* core) { PUSHCORE_GUARD(core, core->flush()); }
@@ -2724,7 +2730,7 @@ int pushcore_outputInfo(PushCore* core, PushCoreOutputInfo* info) {
     info->width = core->graph->workWidth(); info->height = core->graph->workHeight();
     info->dxgiFormat = uint32_t(core->graph->outputFormat());
     info->multiplier = core->multiplier;
-    info->egressMode = core->egressMode;
+    info->egressMode = core->egress.mode();
     info->adapterLuid = core->ctx.adapter().luid;
     info->hdrInput = core->hdrIn ? 1 : 0;
     info->hdrOutput = core->graph->hdr10Output() ? 1 : 0;
@@ -2739,7 +2745,7 @@ int pushcore_stats(PushCore* core, PushCoreStats* s) {
     core->st.structSize = size;
     core->st.debandActive = core->deband.active(*core) ? 1u : 0u;
     core->st.debandMs = core->st.debandActive ? core->deband.pass().medianMs() : -1.0;
-    core->st.leasesOut = core->leases.size();
+    core->st.leasesOut = core->egress.leaseCount();
     core->st.pendingFrames = core->pendingOut();   // batches not handed out, XeFG's, the source frames pushcore holds for re-timing
     core->st.heldActive = core->heldDetecting(core->routeReads()) && !core->flashOnly() ? 1u : 0u;   // the test runs (the route itself may wait for held drawings; P40: not Animation Off's flash test)
     core->st.heldTested = core->flashOnly() ? 0u : uint32_t(core->heldRatio.Size());

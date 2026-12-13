@@ -1,59 +1,8 @@
-// core_egress.inl: the core's side of the egress (its rings: pushmpc/src/PushCoreEgress.h): the one handout, the poll's one pass,
-// the poll, the host's release of a handed-out frame and a seek's drop. Included INSIDE struct PushCore (moved verbatim from PushCoreGpu.cpp).
-    // The ONE handout (HDRC-2d): every output producer (the graph's DIRECT and COPY egress, Intel VPL, XeFG) hands a
-    // finished frame to the host here. o = the frame as its producer made it (ready fence + value, kind, pts, source,
-    // subframe; texture = its D3D11 texture); graphLease = a graph pool frame, which goes out zero-copy (DIRECT: the opened
-    // D3D11 texture) or into the copy ring (COPY: a job for flushCopies, its readyValue set there). Nothing is touched
-    // before the two early returns: kHandoutFull = the caller holds the whole copy ring (return frames first).
-    // HDRC-6/8/9: the ONE answer "the curve pass runs on this output" (handOut, the poll's ring wait), no side effects: every
-    // route's outputs (graph, XeFG, Intel VPL FI), HDR in FP16/R10, ring + pass not failed. -1 = none. handOut makes the ring
-    int curveMode(const pushmpc::hdrcurve::Constants* k) const {
-        return curveFailed ? -1 : pushmpc::hdrcurve::Mode(k, hdrOut, graph->outputFormat());
-    }
-    uint32_t curveRingSize() const { return 2 * std::max(graphMultiplier, multiplier) + 2; }   // outputs per source frame (VPL/XeFG: theirs)
-    // HDRC-2d2b/8: curve = the source frame's record; src = the D3D12 frame the pass reads (graph lease, XeFG capture, VPL slot)
-    int handOut(PushCoreFrame* frames, uint32_t& count, PushCoreFrame o, Lease l, std::shared_ptr<veyra::pipeline::FrameLease>* graphLease = nullptr,
-                const pushmpc::hdrcurve::Constants* curve = nullptr, ID3D12Resource* src = nullptr) {
-        if (graphLease) src = (*graphLease)->texture.Get();
-        int mode = src ? curveMode(curve) : -1;
-        if (mode >= 0 && !curveReady(curveRingSize())) mode = -1;   // not made: logged once, frames go out without the curve
-        if (mode >= 0 || (graphLease && egressMode == PUSHCORE_EGRESS_COPY)) {
-            auto& r = mode >= 0 ? curveSlots : outSlots;
-            auto& next = mode >= 0 ? curveNext : outNext;
-            auto& slot = r[next % r.size()];
-            if (slot.held) return kHandoutFull;
-            (mode >= 0 ? l.curveSlot : l.outSlot) = int(next++ % r.size());
-            slot.held = true;
-            o.texture = slot.tex.Get();
-            o.readyFence = fence12in11.Get();   // the flush's signal (a DIRECT hold compose is waited there: composeAfter11)
-            copyJobs.push_back({src, &slot, mode, mode >= 0 ? *curve : pushmpc::hdrcurve::Constants{}, o.sourceIndex});
-            copyWaiting.push_back(count);
-            if (graphLease) pendingCopyLeases.push_back(std::move(*graphLease));   // may go once the copy is queued (same queue, in order)
-        } else if (graphLease) {
-            ID3D12Resource* src = (*graphLease)->texture.Get();
-            auto it = opened.find(src);
-            if (it == opened.end()) {
-                const auto to = Clock::now(); const bool od = openDirect(src); p419Open += p419Ms(to);
-                if (!od) return PUSHCORE_ERROR;   // e.g. an exclusion texture
-                it = opened.find(src);
-            }
-            o.texture = it->second.Get();
-            l.graphLease = std::move(*graphLease);
-        }
-        o.width = graph->workWidth(); o.height = graph->workHeight();
-        l.kind = o.kind;
-        o.lease = nextLease++;
-        leases.emplace(o.lease, std::move(l));
-        frames[count++] = o;
-        ++st.outputs;
-        if (o.kind == PUSHCORE_FRAME_REAL) ++st.real; else ++st.generated;
-        return PUSHCORE_OK;
-    }
-
+// core_egress.inl: the core's side of the egress (the egress itself: engine/src/stages/egress.h): the poll's one pass, the poll and a
+// seek's drop. Included INSIDE struct PushCore (moved verbatim from PushCoreGpu.cpp).
     int pollOnce(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
         using namespace veyra::pipeline;
-        copyJobs.clear();
-        copyWaiting.clear();
+        egress.beginPoll();
         while (count < capacity && !batches.empty()) {
             auto& b = batches.front();
             if (b.next >= b.out.batch.count) { batches.pop_front(); continue; }
@@ -102,7 +51,7 @@
                     const PushCoreFrame o{.texture = g.texture, .readyFence = fence12in11.Get(), .readyValue = b.vplReady,
                         .pts100ns = b.prevPts + (b.realPts - b.prevPts) * int64_t(sub) / int64_t(m), .sourceIndex = b.sourceIndex,
                         .kind = PUSHCORE_FRAME_GENERATED, .subframe = sub};
-                    const int rv = handOut(frames, count, o, Lease{.vplSlot = g.slot & 0xFFFF}, nullptr, &b.curve, g.res);
+                    const int rv = egress.handOut(frames, count, o, Lease{.vplSlot = g.slot & 0xFFFF}, nullptr, &b.curve, g.res);
                     if (rv == kHandoutFull) { --b.vplNext; break; }   // the host holds the curve ring: this frame next poll
                     if (rv != PUSHCORE_OK) return PUSHCORE_ERROR;
                 }
@@ -119,12 +68,12 @@
                 testRecord(portTest, true, std::format("DLSS-G ran on the community port: {} valid generated frames", kPortSelfTestFrames));
             // a deferred hold compose: its own D3D11 fence value (the GPU had the batch before it was issued); a copied
             // frame's value is the copy's (flushCopies)
-            const bool composed = egressMode == PUSHCORE_EGRESS_DIRECT && b.hold.done11;
+            const bool composed = egress.mode() == PUSHCORE_EGRESS_DIRECT && b.hold.done11;
             const bool real = f.kind == FrameKind::Real;
             const PushCoreFrame o{.readyFence = composed ? fence11.Get() : fence12in11.Get(),
                 .readyValue = composed ? b.hold.done11 : b.readyValue, .pts100ns = real ? b.realPts : f.pts100ns,
                 .sourceIndex = b.sourceIndex, .kind = uint32_t(real ? PUSHCORE_FRAME_REAL : PUSHCORE_FRAME_GENERATED), .subframe = f.subframe};
-            const int rh = handOut(frames, count, o, Lease{.parity = uint32_t(f.lease->slot)}, &f.lease, &b.curve);
+            const int rh = egress.handOut(frames, count, o, Lease{.parity = uint32_t(f.lease->slot)}, &f.lease, &b.curve);
             if (rh == kHandoutFull) break;   // caller holds the whole ring: return frames first
             if (rh != PUSHCORE_OK) return PUSHCORE_ERROR;
             ++b.next;
@@ -133,7 +82,7 @@
                 lateDiag(b.sourceIndex, b.toGraphMs, b.handoff, o.subframe, o.pts100ns);
             }
         }
-        if (flushCopies(frames) != PUSHCORE_OK) return PUSHCORE_ERROR;
+        if (egress.flushCopies(frames) != PUSHCORE_OK) return PUSHCORE_ERROR;
         while (!batches.empty() && batches.front().next >= batches.front().out.batch.count) batches.pop_front();
         return PUSHCORE_OK;
     }
@@ -145,36 +94,11 @@
         vpl.dropJobs();
     }
 
-    int presented(uint64_t token, ID3D11DeviceContext* c) {
-        auto it = leases.find(token);
-        if (it == leases.end()) return fail("unknown lease");
-        if (c) {
-            if (c != lastPresentCtx) {
-                lastPresentCtx4.Reset();
-                if (FAILED(c->QueryInterface(IID_PPV_ARGS(&lastPresentCtx4)))) return fail("context lacks ID3D11DeviceContext4");
-                lastPresentCtx = c;
-            }
-            if (hrFail(lastPresentCtx4->Signal(fence11.Get(), ++value11), "D3D11 Signal(presented)")) return PUSHCORE_ERROR;
-        }
-        // HDRC-9: ONE release: the producer's slot (XeFG capture / VPL frame: reusable once the caller's draw, signalled above,
-        // is done) AND the ring slot the frame went out in (curve or copy ring)
-        auto& l = it->second;
-        if (l.xefgSlot >= 0) xroute.release(uint32_t(l.xefgSlot), c ? fence11in12.Get() : nullptr, c ? value11 : 0);
-        if (l.vplSlot >= 0) vpl.released(l.vplSlot, c ? value11 : 0);
-        if (l.curveSlot >= 0 || l.outSlot >= 0) release(l.curveSlot, l.outSlot, value11);
-        else if (egressMode == PUSHCORE_EGRESS_DIRECT && l.graphLease) {
-            // The real frame comes last in its batch, so its value also covers the batch's generated reads.
-            if (l.kind == PUSHCORE_FRAME_REAL && value11) graph->presentationSubmitted(l.parity, fence11in12.Get(), value11);
-        }
-        leases.erase(it);
-        return PUSHCORE_OK;
-    }
-
     void dropQueued() {
         vpl.dropJobs();
         batches.clear();
         hold.holdSnapRing.Release();   // their deferred composes never come (the read values stay for the next copies)
-        pendingCopyLeases.clear();
+        egress.dropPending();
         xroute.flush();
         clearHeldQueues();
         needReset = true;
@@ -187,7 +111,7 @@
 #if defined(PUSHMPC_HAVE_PMML) && PUSHMPC_HAVE_PMML && PUSHMPC_HAVE_EXTERNAL_SR
         if (animeSr) animeSr->reset();   // AnimeSR's carry starts again after a seek
 #endif
-        if (!leases.empty()) return PUSHCORE_BUSY;
+        if (egress.leasesOpen()) return PUSHCORE_BUSY;
         dropQueued();
         return PUSHCORE_OK;
     }
@@ -195,7 +119,7 @@
     int poll(PushCoreFrame* frames, uint32_t capacity, uint32_t* countOut, uint32_t timeoutMs) {
         if (!graph) return fail("not open");
         uint32_t count = 0;
-        const auto p0 = Clock::now(); double tPump = 0, tOnce = 0, tTim = 0; p419Compose = p419Resolve = p419Open = 0;   // P419
+        const auto p0 = Clock::now(); double tPump = 0, tOnce = 0, tTim = 0; p419Compose = p419Resolve = 0; egress.openDirectMs(true);   // P419
         // the queue: every poll moves it on as far as the test results and plans allow (a caller that polls until the
         // outputs of what it submitted are out, the VapourSynth route, needs no further submit for that); final = the
         // frames waiting for look-ahead go as they are: the queue switched off, the presentation deadline reached
@@ -246,7 +170,7 @@
                 vpl.waitDone(uint32_t(std::max<long long>(1, left)));
             } else if (f.lease && !f.lease->ready() && f.lease->readyFenceObject) {
                 if (waitFence(f.lease->readyFenceObject.Get(), f.lease->readyFence, DWORD(std::max<long long>(1, left))) == pushmpc::fence::Wait::Lost) return fail("poll: the device was removed");
-            } else if (ringFull(curveMode(&b.curve), egressMode == PUSHCORE_EGRESS_COPY)) {
+            } else if (egress.ringFull(&b.curve)) {
                 break;   // nothing will change until the caller returns frames
             } else {
                 Sleep(0);
@@ -255,37 +179,12 @@
         if (const double ms = p419Ms(p0), thr = p419Threshold(); ms > (thr <= 0.0 ? thr : thr + timeoutMs) && (thr <= 0.0 || p419Ms(p419Last) >= kP419LogGapMs)) {
             p419Last = Clock::now();
             veyra::log::info("pushcore", std::format("P419 slow poll {:.1f} ms (timeout {} ms): pumpHeld {:.1f} (final {}), pollOnce {:.1f} (compose {:.1f}, resolveFrame {:.1f}, openDirect {:.1f}), collectTimings {:.1f}; handed out {}",
-                ms, timeoutMs, tPump, fin, tOnce, p419Compose, p419Resolve, p419Open, tTim, count));
+                ms, timeoutMs, tPump, fin, tOnce, p419Compose, p419Resolve, egress.openDirectMs(false), tTim, count));
         }
         *countOut = count;
         return PUSHCORE_OK;
     }
 
-    int buildEgress() {
-        opened.clear(); clearRings();
-        egressMode = gd.shareableOutputs ? PUSHCORE_EGRESS_DIRECT : PUSHCORE_EGRESS_COPY;
-        if (xessSrOn) description += std::format("; upscaler {} (Intel XeSS SR)", graph->fsrSrProviderVersion());
-        if (xroute.on()) {   // XeFG route: XefgStage's captured outputs are the egress (shared textures, one copy each)
-            cutGuardOn = xroute.guardOn();
-            description += "; " + xroute.describe();
-            veyra::log::info("pushcore", std::format("egress: XeFG's {} captured output textures; {}", xroute.slotCount(), description));
-            return PUSHCORE_OK;
-        }
-        if (egressMode == PUSHCORE_EGRESS_DIRECT) {
-            // Open the whole pool now so the hot path never creates handles.
-            std::vector<ID3D12Resource*> pool{graph->videoFrameResource(0), graph->videoFrameResource(1)};
-            for (uint32_t i = 0; i < veyra::pipeline::kGeneratedPoolSlots; ++i) pool.push_back(graph->generatedFrameResource(i));
-            for (auto* r : pool)
-                if (r && r->GetDesc().Width == graph->workWidth() && r->GetDesc().Height == graph->workHeight() && !openDirect(r))
-                    return PUSHCORE_ERROR;
-            veyra::log::info("pushcore", std::format("egress direct: {} graph output textures opened in D3D11", opened.size()));
-            return PUSHCORE_OK;
-        }
-        const uint32_t count = 2 * graphMultiplier + 2;
-        if (!makeRing(outSlots, count, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) return PUSHCORE_ERROR;   // D3D11 refuses to open it otherwise
-        veyra::log::info("pushcore", std::format("egress copy ring: {} shared textures", count));
-        return PUSHCORE_OK;
-    }
     // what a reload would drop: the outputs not handed out yet (PushCoreStats.pendingFrames)
     uint64_t pendingOut() const {
         uint64_t pending = 0;
