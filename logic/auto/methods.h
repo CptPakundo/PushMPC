@@ -16,21 +16,21 @@
 namespace pm {
 
 // ------------------------------------------------------------------------------------------------ the upscalers
-// The upscalers in the settings page's order, ONE row each: the page's text, the short and the full name, the capability it needs, its DLL
+// The upscalers in the settings page's order, ONE row each (the page's word: the upscaler row's say, schema/settings.json): the short and the full name, the capability it needs, its DLL
 // (version line), and its cost: the ms for a 4K output, the learned ratio, and the flag that makes the ms this GPU's own. No ms: RTX VSR's
 // level tables (Auto too), the anime model's. lastResort: the cheapest one, which Auto takes over a better one only for frame
 // generation (GivesWay), and the sharpness Auto runs it at (NIS at 0: 0.09 dB closer to the master than a plain cubic resize and closer on 10 of 11 sources;
 // at the core's own 25: 0.51 dB further; 24 pictures, median of the sources); -1 = not a last resort.
-struct UpRow { Upscaler v; const wchar_t *text, *name, *full; uint32_t cap; const wchar_t* dll; double Costs::*ms = nullptr; double Costs::*scale = nullptr; bool Costs::*measured = nullptr; int lastResort = -1; };
+struct UpRow { Upscaler v; const wchar_t *name, *full; uint32_t cap; const wchar_t* dll; double Costs::*ms = nullptr; double Costs::*scale = nullptr; bool Costs::*measured = nullptr; int lastResort = -1; };
 inline constexpr UpRow kUpRows[] = {
-    { Upscaler::Auto, L"Auto", L"", L"upscaling", kCapCount, nullptr },
-    { Upscaler::Rtx, L"RTX VSR", L"RTX VSR", L"RTX Video Super Resolution", kCapRtxVsr, L"nvngx_vsr.dll" },
-    { Upscaler::Dlss, L"DLSS SR", L"DLSS SR", L"DLSS Super Resolution", kCapDlssSr, L"nvngx_dlss.dll", &Costs::dlssSr },
-    { Upscaler::Fsr, L"FSR", L"FSR", L"AMD FSR", kCapFsrSr, L"amd_fidelityfx_upscaler_dx12.dll", &Costs::fsrSr },
-    { Upscaler::Nis, L"NIS", L"NIS", L"NVIDIA Image Scaling", kCapNis, nullptr, &Costs::nisSr, nullptr, nullptr, 0 },
-    { Upscaler::Xess, L"XeSS SR (Intel)", L"XeSS SR", L"Intel XeSS Super Resolution", kCapXessSr, L"libxess.dll", &Costs::xessSr, &Costs::xessScale, &Costs::xessMeasured },
-    { Upscaler::IntelVsr, L"Intel VSR", L"Intel VSR", L"Intel Video Super Resolution", kCapIvsr, nullptr, &Costs::ivsrSr, &Costs::ivsrScale, &Costs::ivsrMeasured },
-    { Upscaler::Anime, L"Anime upscaler", L"anime upscaler", L"Anime upscaler", kCapAnimeSr, nullptr } };
+    { Upscaler::Auto, L"", L"upscaling", kCapCount, nullptr },
+    { Upscaler::Rtx, L"RTX VSR", L"RTX Video Super Resolution", kCapRtxVsr, L"nvngx_vsr.dll" },
+    { Upscaler::Dlss, L"DLSS SR", L"DLSS Super Resolution", kCapDlssSr, L"nvngx_dlss.dll", &Costs::dlssSr },
+    { Upscaler::Fsr, L"FSR", L"AMD FSR", kCapFsrSr, L"amd_fidelityfx_upscaler_dx12.dll", &Costs::fsrSr },
+    { Upscaler::Nis, L"NIS", L"NVIDIA Image Scaling", kCapNis, nullptr, &Costs::nisSr, nullptr, nullptr, 0 },
+    { Upscaler::Xess, L"XeSS SR", L"Intel XeSS Super Resolution", kCapXessSr, L"libxess.dll", &Costs::xessSr, &Costs::xessScale, &Costs::xessMeasured },
+    { Upscaler::IntelVsr, L"Intel VSR", L"Intel Video Super Resolution", kCapIvsr, nullptr, &Costs::ivsrSr, &Costs::ivsrScale, &Costs::ivsrMeasured },
+    { Upscaler::Anime, L"anime upscaler", L"Anime upscaler", kCapAnimeSr, nullptr } };
 inline constexpr const UpRow& UpRowOf(Upscaler u) { for (const UpRow& r : kUpRows) if (r.v == u) return r; return kUpRows[0]; }
 // what runs when `asked` is picked: itself where this GPU can, else (and for Auto) RTX VSR on NVIDIA RTX, else FSR, else NIS
 inline Upscaler UpscalerThatRuns(const Gpu& g, Upscaler asked) { return asked != Upscaler::Auto && g.has(UpRowOf(asked).cap) ? asked : g.has(kCapRtxVsr) ? Upscaler::Rtx : g.has(kCapFsrSr) ? Upscaler::Fsr : Upscaler::Nis; }

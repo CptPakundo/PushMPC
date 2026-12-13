@@ -240,7 +240,8 @@ private:
         SendDlgItemMessageW(m_Dlg, IDC_PM_FGMETHOD, CB_RESETCONTENT, 0, 0);
         for (const auto& s : f) SendDlgItemMessageW(m_Dlg, IDC_PM_FGMETHOD, CB_ADDSTRING, 0, (LPARAM)s.c_str());
         SendDlgItemMessageW(m_Dlg, IDC_PM_UPSCALER, CB_RESETCONTENT, 0, 0);
-        for (const pm::UpRow& r : pm::kUpRows) SendDlgItemMessageW(m_Dlg, IDC_PM_UPSCALER, CB_ADDSTRING, 0, (LPARAM)(r.v == pm::Upscaler::Auto ? std::wstring(r.text) : item(r.text, r.cap)).c_str());
+        const std::vector<std::wstring> up = pm::ComboWords<pm::UpscalerRow>(pm::settings::kWords_upscaler);   // the descriptors' words, kUpRows order
+        for (size_t i = 0; i < up.size(); ++i) SendDlgItemMessageW(m_Dlg, IDC_PM_UPSCALER, CB_ADDSTRING, 0, (LPARAM)(i == 0 ? up[i] : item(up[i].c_str(), pm::kUpRows[i].cap)).c_str());
         if (fsel >= 0) ComboSet(m_Dlg, IDC_PM_FGMETHOD, fsel);
         if (usel >= 0) ComboSet(m_Dlg, IDC_PM_UPSCALER, usel);
         // the rows this GPU has nothing to choose in are greyed out

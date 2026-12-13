@@ -27,7 +27,7 @@ struct NrHdrPin { static int idx(int v) { return PinIdx(v, kNrHdrProtectDefault)
 struct DrawnMotion { static int idx(int v) { return v < 0 ? 0 : v + 1; } static int val(int i) { return i == 0 ? kAuto : i - 1; } };
 struct UpscalerRow {
     static int idx(Upscaler v) { return int(std::find_if(std::begin(kUpRows), std::end(kUpRows), [&](const UpRow& r) { return r.v == v; }) - kUpRows); }
-    static Upscaler val(int i) { return kUpRows[i].v; }
+    static Upscaler val(int i) { return size_t(i) < std::size(kUpRows) ? kUpRows[i].v : Upscaler::Off; }   // past the rows: Off, which no item shows
 };
 
 // a combo row's items: the descriptor's shown words (the row's say, else its word; schema/settings.json), in the order the
@@ -90,7 +90,7 @@ template <class Rows, class S> void PageRows(Rows r, S& s, bool showPlaying)
     r.template combo<AutoFirst<FgQuality>>(IDC_PM_FGQ, s.fgQuality, settings::kWords_fgQuality);
     r.template combo<Plain<FgMethod>>(IDC_PM_FGMETHOD, s.fgMethod);
     r.template combo<Plain<VrrMode>>(IDC_PM_VRR, s.vrr, settings::kWords_vrr);
-    r.template combo<UpscalerRow>(IDC_PM_UPSCALER, s.upscaler);
+    r.template combo<UpscalerRow>(IDC_PM_UPSCALER, s.upscaler, settings::kWords_upscaler);
     r.template combo<Plain<UpscaleTarget>>(IDC_PM_TARGET, s.target, settings::kWords_target);
     r.template combo<Plain<CleanStrength>>(IDC_PM_STRENGTH, s.strength, settings::kWords_strength);
     r.template combo<AutoFirst<VsrStyle>>(IDC_PM_STYLE, s.vsrStyle, settings::kWords_vsrStyle);

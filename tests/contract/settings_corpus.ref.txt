@@ -2045,7 +2045,8 @@ v=#2 | SettingsVersion=DWORD:2 VsrStyle=SZ:"Standard" | load vsrStyle=Standard |
 # page combo 1034: Auto; Off; On;
 # page combo 1036: Low; Medium; High;
 # page combo 1041: Auto; Assume VRR; Assume fixed;
-# page combo 1045: Auto; Off; Low; Medium; High;
+# page combo 1043: Auto; RTX VSR; DLSS SR; FSR; NIS; XeSS SR (Intel); Intel VSR; Anime upscaler;
+# page combo 1045:Auto; Off; Low; Medium; High;
 # page combo 1047: Auto (PushMPC curve); RTX Video HDR;
 # page combo 1052: Off; Brief at start; Always;
 # page combo 1054: Light; Same as plugged in;
