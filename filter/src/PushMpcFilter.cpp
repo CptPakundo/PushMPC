@@ -804,7 +804,7 @@ void CPushMpcFilter::AutoLoop()
         using AX = pm::step::AutoExit; pm::step::AutoFacts af; AX ax = AX::Unset; pm::step::AutoOut ho;
         pm::AtExit autoShadow{ [&, cost0 = m_lastCostChangeQpc] {
             const int64_t t0 = Qpc(); const pm::step::AutoOut o = pm::step::AutoGate(af); const double us = QpcMs(Qpc() - t0) * 1000.0; ho.exit = ax; ho.costChanged = m_lastCostChangeQpc != cost0 && m_lastCostChangeQpc != 0;
-            if (m_autoShadow.Count(o == ho, us)) Log(std::format("Auto tick shadow (a10): the tick's one entry says exit {} retry {}/{}/{}/{} gate {} cost {} take {} seen {}/{:x}/{} store {}, the tick took exit {} retry {}/{}/{}/{} gate {} cost {} take {} seen {}/{:x}/{} store {}; entry {:.1f} us; mismatch {} of {} ticks", int(o.exit), o.retry.key, o.retry.tries, o.retry.nextMs, o.retry.asked, int(o.retryGate), o.costChanged, o.routeTake, int(o.ladSeen), o.ladSeenWord, o.heldAsk, o.sameStore, int(ax), ho.retry.key, ho.retry.tries, ho.retry.nextMs, ho.retry.asked, int(ho.retryGate), ho.costChanged, ho.routeTake, int(ho.ladSeen), ho.ladSeenWord, ho.heldAsk, ho.sameStore, us, m_autoShadow.mism, m_autoShadow.ticks));
+            if (m_autoShadow.Count(o == ho, us)) Log(std::format("Auto tick shadow (a10): the tick's one entry says exit {} retry {}/{}/{}/{} gate {} cost {} take {} seen {}/{:x}/{} store {} plan {}/{}/{:x}/{}, the tick took exit {} retry {}/{}/{}/{} gate {} cost {} take {} seen {}/{:x}/{} store {} plan {}/{}/{:x}/{}; entry {:.1f} us; mismatch {} of {} ticks", int(o.exit), o.retry.key, o.retry.tries, o.retry.nextMs, o.retry.asked, int(o.retryGate), o.costChanged, o.routeTake, int(o.ladSeen), o.ladSeenWord, o.heldAsk, o.sameStore, int(o.plan.set), o.plan.appliedEpoch, o.plan.seenWord, o.plan.cap, int(ax), ho.retry.key, ho.retry.tries, ho.retry.nextMs, ho.retry.asked, int(ho.retryGate), ho.costChanged, ho.routeTake, int(ho.ladSeen), ho.ladSeenWord, ho.heldAsk, ho.sameStore, int(ho.plan.set), ho.plan.appliedEpoch, ho.plan.seenWord, ho.plan.cap, us, m_autoShadow.mism, m_autoShadow.ticks));
         } };
         if ((af.quick = m_quickPhase)) { ax = AX::Quick; continue; }   // fast start: Auto measures and decides on the full graph, after the handover
         if (!wnd || !IsWindow(wnd)) wnd = pm::PlayerWindow();
@@ -1211,16 +1211,16 @@ void CPushMpcFilter::AutoLoop()
             recTag(pm::kActUpgradeFailed), Log(std::format("Auto: the upgrade to {} did not hold (frame generation had to step down{}): back to {}, not tried again for 5 minutes; {}", Narrow(m_lastUpgradeKey), lvl == 0 ? " to rung 2, the VFG fast model [P498]" : "", Narrow(GraphKey(beforeUpgrade)),
                 inPlace ? "rebuilt in place (no generated frames now: no second graph beside it)" : lvl == 0 ? "through a seamless swap when one can open (full groups on the VFG fast model meanwhile) [P501]" : "through a seamless swap when one can open (the 2X midpoints run meanwhile)"));
             m_lastUpgradeQpc = 0;
-            { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = beforeUpgrade; m_applied = beforeUpgrade; m_choice = c; m_pendingLadCap = 0; m_pendingLadAsk = ladTickWord.costAsk; m_pendingLadPend = ladTickWord.costPending; }   // P667: not a ladder step; P765: the plan's ask
+            { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = beforeUpgrade; m_applied = beforeUpgrade; m_choice = c; m_pendingLadCap = ho.plan.cap = 0; m_pendingLadAsk = ho.plan.pendAsk = ladTickWord.costAsk; m_pendingLadPend = ho.plan.pend = ladTickWord.costPending; ho.plan.set = pm::step::AutoPlanSet::Back; }   // P667: not a ladder step; P765: the plan's ask
             m_lastCostChangeQpc = q;
             // P259: a step back from an upgrade the GPU could not hold rebuilt in place (no second graph). P333: only with no
             // generated frames left (level 2); at the 2X midpoints the GPU has room for the swap (run r3-07: the in-place
             // rebuild cost a second native upscaler create and about 1.3 s at the source rate)
-            m_noSwapOnce = inPlace;
-            m_holdsOnlyPending = false;
+            m_noSwapOnce = ho.plan.noSwap = inPlace;
+            m_holdsOnlyPending = ho.plan.holdsOnly = false;
             OsdWhyIs(pm::OsdWhy::GpuOver);   // P814b: the change line's reason (the window starts when the step back shows)
-            m_ladAppliedEpoch = ladTickWord.epoch;   // P690: an apply on this epoch (no "same" on it)
-            m_ladAppliedAsk = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: under the pending ask -> its rebuild is outstanding
+            m_ladAppliedEpoch = ho.plan.appliedEpoch = ladTickWord.epoch;   // P690: an apply on this epoch (no "same" on it)
+            m_ladAppliedAsk = ho.plan.appliedAsk = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: under the pending ask -> its rebuild is outstanding
             m_settingsPending = true; SetEvent(m_hSubmit);
             ax = AX::UpgradeBack; continue;
         }
@@ -1386,7 +1386,7 @@ void CPushMpcFilter::AutoLoop()
             ho.heldAsk = m_ladHeldAsk = seenCode > 0 && heldNow ? seenCode : 0; ho.ladSeen = pm::step::LadderSeenAct::Store;
             if (routeDue) recTag(pm::kActReCost), LogChoice((routeWhy + "; the choice stays").c_str(), c);
             if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw), ho.routeTake = true;
-            std::lock_guard<std::mutex> lk(m_autoLock); m_choice = c; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0);
+            std::lock_guard<std::mutex> lk(m_autoLock); m_choice = c; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); ho.plan.set = pm::step::AutoPlanSet::Choice;
             // R-RATE1: the graph this rate holds (steady, full groups): kept for a later return to this rate
             // P667: the tick's one ladder-word read. P718: the store revived (P667 had left it inside this comment, so the tick's exit
             // had become the store's condition) and gated as the restore is (P713: not under a cost ask or a latched hold)
@@ -1414,7 +1414,7 @@ void CPushMpcFilter::AutoLoop()
                 recTag(pm::kActKept), Log(std::format("Auto: {} -> {} is a lateral trade (FG quality and VSR level move opposite ways): kept as it runs; only an input change, a content settle or over budget applies one [P583]", Narrow(GraphKey(cur)), Narrow(GraphKey(next))));
             }
             if (routeKind != pm::RouteSeen::Due::None) m_routeSeen.Take(rw), ho.routeTake = true;
-            { std::lock_guard<std::mutex> lk(m_autoLock); m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }
+            { std::lock_guard<std::mutex> lk(m_autoLock); m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); ho.plan.set = pm::step::AutoPlanSet::Content; }
             ax = AX::Lateral; continue;
         }
         const bool up = af.up = move.up;
@@ -1478,13 +1478,13 @@ void CPushMpcFilter::AutoLoop()
         OsdBrief();
         m_routeSeen.Take(rw); ho.routeTake = true;
         // P690 (B2b-2a): an apply under the pending ask (its rebuild is outstanding: the delivery side waits on the 30 s timer)
-        m_ladAppliedEpoch = ladTickWord.epoch;
-        m_ladAppliedAsk = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: the applied bit (only an apply under the ask)
-        m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, m_ladAppliedAsk, false, m_ladAppliedAsk > 0 });
-        { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_planUser = !pm::SameExceptCap(s, appliedS); if (swapRetryDue) m_swapRetry.Asked(af.retryKey, true), ho.retry.Asked(af.retryKey, true); m_choice = c; m_pendingLadCap = pm::LadderCapCarried(plan.capRead.raw, plan.capRead.resolved); m_pendingLadEpoch = ladTickWord.epoch; m_pendingLadAsk = ladTickWord.costAsk; m_pendingLadPend = ladTickWord.costPending; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); }   // P765: + the plan's ask (the swap-start check)
-        if (pm::step::HoldsSwapFresh(inputsBase, capAlone)) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }   // P464: the cap alone is no reason to try the hold flags' swap again (the cap step kept them)
-        if (displayMoved) m_noSwapOnce = true;   // P259: a display change rebuilds in place; CAD-10: a source frame-rate move swaps like a settings change (in place it cost ~1.5 s of source frames at a 24 -> 30 move)
-        m_holdsOnlyPending = holdsViaSwap;
+        m_ladAppliedEpoch = ho.plan.appliedEpoch = ladTickWord.epoch;
+        m_ladAppliedAsk = ho.plan.appliedAsk = ladTickWord.costPending ? ladTickWord.costAsk : 0;   // P694: the applied bit (only an apply under the ask)
+        ho.plan.seenWord = m_ladCostSeen = pm::LadderCostSeenPack({ ladTickWord.epoch, m_ladAppliedAsk, false, m_ladAppliedAsk > 0 });
+        { std::lock_guard<std::mutex> lk(m_autoLock); m_pending = next; m_applied = next; m_planUser = ho.plan.user = af.planUser = !pm::SameExceptCap(s, appliedS); if (swapRetryDue) m_swapRetry.Asked(af.retryKey, true), ho.retry.Asked(af.retryKey, true); m_choice = c; m_pendingLadCap = ho.plan.cap = pm::LadderCapCarried(af.capRaw = plan.capRead.raw, af.capResolved = plan.capRead.resolved); m_pendingLadEpoch = ho.plan.pendEpoch = ladTickWord.epoch; m_pendingLadAsk = ho.plan.pendAsk = ladTickWord.costAsk; m_pendingLadPend = ho.plan.pend = ladTickWord.costPending; m_planContent = src.contentClass * 2 + (src.contentCg ? 1 : 0); ho.plan.set = pm::step::AutoPlanSet::Next; }   // P765: + the plan's ask (the swap-start check)
+        if ((ho.plan.holdsFresh = pm::step::HoldsSwapFresh(inputsBase, af.capAlone = capAlone))) { m_holdsDeferredLogged = false; m_holdsSwapRefused = false; }   // P464: the cap alone is no reason to try the hold flags' swap again (the cap step kept them)
+        if ((ho.plan.noSwap = displayMoved)) m_noSwapOnce = true;   // P259: a display change rebuilds in place; CAD-10: a source frame-rate move swaps like a settings change (in place it cost ~1.5 s of source frames at a 24 -> 30 move)
+        m_holdsOnlyPending = ho.plan.holdsOnly = af.holdsViaSwap = holdsViaSwap;
         m_settingsPending = true;
         SetEvent(m_hSubmit);
     }

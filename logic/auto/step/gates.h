@@ -245,6 +245,7 @@ struct AutoFacts {
     SwapRetry retry{}; uint64_t retryKey = 0; double retryNowMs = 0.0; bool displayMoved = false;   // S2e: the retry state as the tick read it (before its At)
     bool swapOpen = false, preHoldSame = false; int64_t appliedEpoch = -1; int appliedAsk = 0;   // S3b: the ladder's cost-seen view (a swap open, the plan before the holds, the last apply's epoch and ask)
     bool rateSame = false; int latched = 0;   // S3c: the same-graph store's view (the playback rate as Auto last saw it, the hold's latch)
+    int capRaw = 0, capResolved = 0; bool planUser = false, capAlone = false, holdsViaSwap = false;   // S3c: the apply's plan terms (the cap Decide got, the user's own change, the cap alone moved, the hold flags ride a swap)
     bool failed = false; double sinceFailedMs = 0.0; CostWaitFacts cost{};
 };
 inline bool NrKeepDue(bool inputs, bool routeDue, bool growStep, bool nrDue) { return ApplyPathOf(inputs, routeDue, growStep, nrDue, false) == ApplyPath::NrCut; }
@@ -257,11 +258,21 @@ inline InputTerms InputTermsOf(const AutoFacts& f) { return { f.capOnlyInput || 
 // gate is not reached; Asked at an apply of a due plan), its gate, and costChanged = the measured-cost path's 20 s restart (the host's stamp);
 // S3b: routeTake = the tick takes the route's reading as seen (the host's RouteSeen::Take); ladSeen = the ladder's cost-seen word: Store
 // ladSeenWord on the same graph (P690/P795), Unhold a held answer once the plan differs (the host's compare-exchange); heldAsk = the held ask after it;
-// S3c: sameStore = the R-RATE1 store of the running graph for this rate (LadderSameGraphTick on the same graph)
+// S3c: sameStore = the R-RATE1 store of the running graph for this rate (LadderSameGraphTick on the same graph); plan = the exit's plan
 enum class LadderSeenAct : uint8_t { None, Store, Unhold };
+// S3c: the plan an exit hands over (as TickOut's Plan). set: Back = the graph before the upgrade, Next = the tick's plan, Choice = the choice
+// and content key only (the same graph), Content = the content key only (a kept lateral); the graphs, choice and key are the host's values.
+// Back and Next assign appliedEpoch/Ask, pendAsk/pend, cap, holdsOnly; Back assigns noSwap; Next also assigns pendEpoch, user and the
+// apply's cost-seen word, and sets noSwap only when true; holdsFresh (Next) resets the hold flags' swap state only when true
+enum class AutoPlanSet : uint8_t { None, Back, Next, Choice, Content };
+struct AutoPlan {
+    AutoPlanSet set = AutoPlanSet::None; int64_t appliedEpoch = -1; uint32_t pendEpoch = 0; int appliedAsk = 0, pendAsk = 0, cap = 0; uint64_t seenWord = 0;
+    bool pend = false, user = false, noSwap = false, holdsFresh = false, holdsOnly = false;
+    bool operator==(const AutoPlan&) const = default;
+};
 struct AutoOut {
     AutoExit exit = AutoExit::Unset; SwapRetry retry{}; SwapRetry::Gate retryGate = SwapRetry::Gate::None; bool costChanged = false, routeTake = false, sameStore = false;
-    LadderSeenAct ladSeen = LadderSeenAct::None; uint64_t ladSeenWord = 0; int heldAsk = 0;
+    LadderSeenAct ladSeen = LadderSeenAct::None; uint64_t ladSeenWord = 0; int heldAsk = 0; AutoPlan plan{};
     bool operator==(const AutoOut&) const = default;
 };
 inline AutoOut AutoGate(const AutoFacts& f)
@@ -273,8 +284,9 @@ inline AutoOut AutoGate(const AutoFacts& f)
     if (!GraphSteady(f.graph) || f.legacy || f.health) return out(AutoExit::NotSteady);
     if (f.dropped) return out(AutoExit::Dropped);
     const LadderWord& t = f.tickWord; const LadderWord& n = f.nowWord;
+    const auto plan = [&](AutoPlanSet s) { AutoPlan& p = o.plan; p.set = s; p.appliedEpoch = t.epoch; p.appliedAsk = t.costPending ? t.costAsk : 0; p.pendAsk = t.costAsk; p.pend = t.costPending; return &p; };
     if (LadderPlanStale(t.epoch, t.cap, t.costAsk, t.costPending, n.epoch, n.cap, n.costAsk, n.costPending)) return out(AutoExit::Stale);
-    if (UpgradeDidNotHold(f.upArmed, f.upSinceMs, f.upPos)) return out(AutoExit::UpgradeBack, true);
+    if (UpgradeDidNotHold(f.upArmed, f.upSinceMs, f.upPos)) { plan(AutoPlanSet::Back)->noSwap = StepBackInPlace(f.upPos.level); return out(AutoExit::UpgradeBack, true); }   // P259: in place only with no generated frames left
     const RouteVerdicts rv = RouteVerdictsOf(f.routeDue, f.grown, f.smootherAuto, false, f.inputs, f.gone, f.nrDue); const bool route = f.routeDue || f.grown || f.gone;
     o.routeTake = rv.take || (rv.grew && !f.growStep);   // a growth nothing decides, or one Decide keeps: taken at once
     if (rv.stays) return out(AutoExit::RouteStays, true, true);
@@ -283,10 +295,10 @@ inline AutoOut AutoGate(const AutoFacts& f)
         o.ladSeen = LadderSeenAct::Store; o.heldAsk = held ? code : 0;
         o.ladSeenWord = LadderCostSeenPack({ t.epoch, code, LadderCostSameNow(true, f.swapOpen, t.epoch, f.appliedEpoch), LadderCostAppliedNow(t.epoch, code, f.appliedEpoch, f.appliedAsk), held });
         o.sameStore = LadderSameGraphTick(f.inputs, f.rateSame, LadderLiveRungOn(t.pos), t.cap, t.costAsk, f.latched).store;
-        return out(AutoExit::SameLeave, false, route);
+        o.plan.set = AutoPlanSet::Choice; return out(AutoExit::SameLeave, false, route);
     }
     o.ladSeen = LadderSeenAct::Unhold;   // P795: the plan differs: a held answer is taken back
-    if (f.lateral && !LateralApplies(f.inputs || f.heldEnd, f.contentChange, f.overNow)) return out(AutoExit::Lateral, false, route);
+    if (f.lateral && !LateralApplies(f.inputs || f.heldEnd, f.contentChange, f.overNow)) { o.plan.set = AutoPlanSet::Content; return out(AutoExit::Lateral, false, route); }
     if (AutoUpgradeHeldLadder(f.up, f.inputs || f.heldEnd, InputTermsOf(f).capOnly, t.pos)) return out(AutoExit::UpgradeHeld);
     if (!f.displayMoved) o.retryGate = o.retry.At(f.retryKey, f.retryNowMs, InputTermsOf(f).fresh);
     if (o.retryGate == SwapRetry::Gate::Hold) return out(AutoExit::RetryHold);
@@ -295,6 +307,8 @@ inline AutoOut AutoGate(const AutoFacts& f)
     const bool regular = path == ApplyPath::None && !f.inputs && o.retryGate != SwapRetry::Gate::Due && !f.partSame;   // the measured-cost path
     if (regular && CostPathWaits(f.cost)) return out(AutoExit::CostWaits);
     if (o.retryGate == SwapRetry::Gate::Due) o.retry.Asked(f.retryKey, true);   // CAD-14: the due plan is handed over
+    AutoPlan& p = *plan(AutoPlanSet::Next); p.pendEpoch = t.epoch; p.seenWord = LadderCostSeenPack({ t.epoch, p.appliedAsk, false, p.appliedAsk > 0 });   // P690/P694: the apply's own word
+    p.cap = LadderCapCarried(f.capRaw, f.capResolved); p.user = f.planUser; p.noSwap = f.displayMoved; p.holdsFresh = HoldsSwapFresh(f.inputsBase, f.capAlone); p.holdsOnly = f.holdsViaSwap;
     return out(AutoExit::Apply, regular || path == ApplyPath::Route || path == ApplyPath::Grow || path == ApplyPath::NrCut, true);
 }
 
