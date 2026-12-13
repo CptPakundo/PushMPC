@@ -21,6 +21,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <vector>
 
@@ -29,6 +30,8 @@ namespace pushmpc::core {
 using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
 inline double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
+std::filesystem::path moduleDirectory();                   // pushcore.dll's folder (PushCoreGpu.cpp)
+bool findAdapter(uint64_t luid, DXGI_ADAPTER_DESC1& out);   // the adapter by LUID (0 = DXGI's first high-performance hardware adapter)
 
 // a source frame as the graph's RGB, kept for the source repair
 struct RgbSlot { ComPtr<ID3D12Resource> res; ComPtr<ID3D11Texture2D> tex; uint64_t readyValue11 = 0; };
