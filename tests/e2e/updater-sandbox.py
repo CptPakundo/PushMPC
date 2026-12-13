@@ -93,7 +93,7 @@ def runtime_stubs():   # after build_stubs: the package's copy and the offline o
     os.makedirs(os.path.join(WORK, 'scripts')); scripts(os.path.join(WORK, 'scripts'))
 def scripts(d, ov=None, vc=None):   # the installer script and the files it reads (as Invoke-Package copies them); the copied pins carry OV
     os.makedirs(d, exist_ok=True)
-    for n in ('pushmpc-install.ps1', 'pm_names.ps1', 'pm_players.ps1', 'pm_fetch.ps1'): shutil.copy(os.path.join(REPO, 'scripts', n), d)
+    for n in re.findall(r"'([^']+\.ps1)'", re.search(r'^\$InstallerFiles = @\((.*)\)$', PS1, re.M).group(1)): shutil.copy(os.path.join(REPO, 'scripts', n), d)   # its list, flat
     json.dump(dict(PINS, overlay={OVR: ov or OV}, VcRuntime=vc or PINS['VcRuntime']), open(os.path.join(d, 'runtime-pins.json'), 'w'))
 RTE = {'name': 'runtime', 'vendor': 'NVIDIA', 'format': 'veyra-package', 'url': 'https://github.com/stub/stub/releases/download/stub/stub.zip'}   # the package of the stub runtimes
 def stage(ver, bad):   # an unpacked release: the installer script and the two files it reads beside filter\ core\ runtime\

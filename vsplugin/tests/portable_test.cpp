@@ -248,7 +248,7 @@ static void TestPlatform()
     CHECK(c["smoother"] == "Off" && c["portablemotion"] == "blocks" && c["mlruntime"] == "/a;b/c#1" && c["mlmodels"] == "/a ; b" && c["dedup"].empty() && c["backend"] == ";x", "ini comments");
     auto get = [&](const char* n) { auto it = m.find(LowerAscii(n)); return it == m.end() ? std::string() : it->second; };
     PortableSettings s = LoadPortableSettings(get);
-    CHECK(!s.enable && s.smoother == 3 && s.quality == 0 && s.threads == 0, "settings");
+    CHECK(!s.enable && s.smoother == 3 && s.quality == 0 && s.threads == -1, "settings");
     // settings.ini is typed by hand: its spellings and its words without a version, by the one reader; the registry takes none of them
     const auto one = [](const char* key, const char* w, pm::stored::Store store) {
         return pm::stored::Read([&](const char* n) { const std::string v = std::string(n) == key ? w : ""; return pm::stored::Value{ std::wstring(v.begin(), v.end()) }; }, pm::settings::kTable, store); };

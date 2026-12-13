@@ -97,7 +97,7 @@ using pm::wire::Value;   // the row's value of an option word of a Kodi row; a w
 struct Settings {
     int saved[ks::kCount] = {};
     bool readable = false;   // Kodi answered the read of "enabled"
-    Settings() { for (const ks::KodiRow* k : ks::kKodi) saved[k->row] = pm::wire::FromKodi(*k, k->def); }
+    Settings() { for (const ks::KodiRow* k : ks::kKodi) pm::wire::FromKodi(*k, k->def, saved[k->row]); }   // every Kodi default is legal (generator)
     int operator[](const ks::KodiRow& k) const { return saved[k.row]; }
     static Settings Read();
 };
