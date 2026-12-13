@@ -60,10 +60,10 @@ name: vsplugin
 
 on:
   push:
-    paths: ['.github/actions/test-clips/**', 'logic/**', 'base/**', 'vsplugin/**', 'routes/vapoursynth/**', 'engines/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'capture/shaders/**', 'routes/capture/shaders/**', 'capture/spv/**', 'routes/capture/spv/**', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h',
+    paths: ['.github/actions/test-clips/**', 'logic/**', 'base/**', 'schema/**', 'pushmpc/include/pushmpc/pm_names*', 'pushmpc/include/pushmpc/pm_players.h', 'pushmpc/include/pushmpc/pm_components.h', 'pushmpc/include/pushmpc/pushcore_abi.h', 'vsplugin/**', 'routes/vapoursynth/**', 'engines/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'capture/shaders/**', 'routes/capture/shaders/**', 'capture/spv/**', 'routes/capture/spv/**', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h',
             'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp', 'tests/hud-lock-*', 'scripts/nvidia-vfx-*', '.github/workflows/vsplugin.yml', '.github/actions/apt/**']
   pull_request:
-    paths: ['.github/actions/test-clips/**', 'logic/**', 'base/**', 'vsplugin/**', 'routes/vapoursynth/**', 'engines/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h',
+    paths: ['.github/actions/test-clips/**', 'logic/**', 'base/**', 'schema/**', 'pushmpc/include/pushmpc/pm_names*', 'pushmpc/include/pushmpc/pm_players.h', 'pushmpc/include/pushmpc/pm_components.h', 'pushmpc/include/pushmpc/pushcore_abi.h', 'vsplugin/**', 'routes/vapoursynth/**', 'engines/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h',
             'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp', 'tests/hud-lock-*', '.github/actions/apt/**']
   workflow_dispatch:
     inputs:
@@ -106,11 +106,11 @@ jobs:
         run: |
           scripts/ci-changes.sh \
           'build|push pr|*|vsplugin/** routes/vapoursynth/** engines/** integrations/mpv/** scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml' \
-          'build|pr|*|logic/** base/**' \
+          'build|pr|*|logic/** base/** schema/** pushmpc/include/pushmpc/pm_names* pushmpc/include/pushmpc/pm_players.h pushmpc/include/pushmpc/pm_components.h pushmpc/include/pushmpc/pushcore_abi.h' \
           'portable|push pr|*|vsplugin/** routes/vapoursynth/** engines/** integrations/mpv/** scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml pushmpc/include/pushmpc/hud_*.h engine/include/pushmpc/hud_*.h tests/hud-lock-* pushmpc/include/pushmpc/artifact_meter.h pushmpc/tools/artifact_meter_test.cpp' \
-          'portable|pr|*|logic/** base/** pushmpc/include/pushmpc/hud_*.h engine/include/pushmpc/hud_*.h tests/hud-lock-* pushmpc/include/pushmpc/artifact_meter.h pushmpc/tools/artifact_meter_test.cpp' \
+          'portable|pr|*|logic/** base/** schema/** pushmpc/include/pushmpc/pm_names* pushmpc/include/pushmpc/pm_players.h pushmpc/include/pushmpc/pm_components.h pushmpc/include/pushmpc/pushcore_abi.h pushmpc/include/pushmpc/hud_*.h engine/include/pushmpc/hud_*.h tests/hud-lock-* pushmpc/include/pushmpc/artifact_meter.h pushmpc/tools/artifact_meter_test.cpp' \
           'gpu|push|*|vsplugin/** routes/vapoursynth/** engines/** logic/picture/** capture/shaders/** routes/capture/shaders/** capture/spv/** routes/capture/spv/** pushmpc/include/pushmpc/hud_*.h engine/include/pushmpc/hud_*.h tests/hud-lock-* .github/workflows/vsplugin.yml' \
-          'nvl|push|track/nvidia-linux track/nvidia-linux-2|logic/** base/** vsplugin/** routes/vapoursynth/** engines/** pushmpc/include/pushmpc/hud_lock*.h engine/include/pushmpc/hud_lock*.h pushmpc/include/pushmpc/hud_scene.h scripts/nvidia-vfx-* scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml'
+          'nvl|push|track/nvidia-linux track/nvidia-linux-2|logic/** base/** schema/** pushmpc/include/pushmpc/pm_names* pushmpc/include/pushmpc/pm_players.h pushmpc/include/pushmpc/pm_components.h pushmpc/include/pushmpc/pushcore_abi.h vsplugin/** routes/vapoursynth/** engines/** pushmpc/include/pushmpc/hud_lock*.h engine/include/pushmpc/hud_lock*.h pushmpc/include/pushmpc/hud_scene.h scripts/nvidia-vfx-* scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml'
 
   build:
     needs: changes

@@ -18,6 +18,7 @@ on:
       - 'routes/dshow/**'
       - 'logic/**'
       - 'base/**'
+      - 'schema/**'
       - 'platform/**'
       - 'pushmpc/**'
       - 'engine/**'
