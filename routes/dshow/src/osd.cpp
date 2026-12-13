@@ -4,6 +4,7 @@
 #include "routes/dshow/src/learned.h"       // g_benchRunning
 #include "routes/dshow/src/page_status.h"   // g_page: why the filter is off
 #include "filter/src/version.h"
+#include "platform/gpu/adapter.h"   // the one adapter read
 #include <algorithm>
 #include <cmath>
 
@@ -34,22 +35,17 @@ void CPushMpcFilter::ReadOsdVersions()
     uint64_t luid = 0; pm::Gpu g; { std::lock_guard<std::mutex> lk(m_autoLock); luid = m_gpuLuid; g = m_gpu; }
     if (!luid) return;             // the adapter is not known yet: the driver on a later tick (once)
     m_osdVerRead = true;
-    ComPtr<IDXGIFactory1> f;
-    if (luid && SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) {
-        ComPtr<IDXGIAdapter1> a;
-        for (UINT i = 0; SUCCEEDED(f->EnumAdapters1(i, &a)); i++, a.Reset()) {
-            DXGI_ADAPTER_DESC1 ad{}; a->GetDesc1(&ad);
-            if ((uint64_t(uint32_t(ad.AdapterLuid.HighPart)) << 32 | ad.AdapterLuid.LowPart) != luid) continue;
-            LARGE_INTEGER umd{};
-            if (SUCCEEDED(a->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd))) {
-                // NVIDIA's own numbering is the last five digits of the Windows driver version (32.0.15.9144 -> 591.44)
-                const unsigned v3 = LOWORD(umd.LowPart), v2 = HIWORD(umd.LowPart);
-                m_osdVer.driver = ad.VendorId == 0x10DE ? std::format(L"{}.{:02}", (v2 % 10) * 100 + v3 / 100, v3 % 100)
-                                                        : std::format(L"{}.{}.{}.{}", HIWORD(umd.HighPart), LOWORD(umd.HighPart), v2, v3);
-            }
-            m_osdVer.driverVendor = ad.VendorId == 0x10DE ? L"NVIDIA" : ad.VendorId == 0x1002 ? L"AMD" : ad.VendorId == 0x8086 ? L"Intel" : L"";
-            break;
+    for (const pm::GpuAdapter& a : pm::GpuAdapters()) {
+        if (a.luid != luid) continue;
+        if (a.driver) {
+            // NVIDIA's own numbering is the last five digits of the Windows driver version (32.0.15.9144 -> 591.44)
+            LARGE_INTEGER umd{}; umd.QuadPart = LONGLONG(a.driver);
+            const unsigned v3 = LOWORD(umd.LowPart), v2 = HIWORD(umd.LowPart);
+            m_osdVer.driver = a.vendor == 0x10DE ? std::format(L"{}.{:02}", (v2 % 10) * 100 + v3 / 100, v3 % 100)
+                                                 : std::format(L"{}.{}.{}.{}", HIWORD(umd.HighPart), LOWORD(umd.HighPart), v2, v3);
         }
+        m_osdVer.driverVendor = a.vendor == 0x10DE ? L"NVIDIA" : a.vendor == 0x1002 ? L"AMD" : a.vendor == 0x8086 ? L"Intel" : L"";
+        break;
     }
     (void)g;
 }
