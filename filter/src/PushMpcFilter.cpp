@@ -1420,16 +1420,17 @@ void CPushMpcFilter::AutoLoop()
         const bool up = move.up;
         af.up = up; af.capOnlyInput = capOnlyInput; af.askLowered = askLowered; af.inputsBase = inputsBase;   // S2d: the upgrade hold's facts
         if ((pm::AutoUpgradeHeldLadder(up, inputs || heldEnd, capOnlyInput || (askLowered && !inputsBase) || heldEnd, ladTickWord.pos))) { recTag(pm::kActKept); ax = AX::UpgradeHeld; if (m_upHeldKey != GraphKey(next)) m_upHeldKey = GraphKey(next), Log(std::format("Auto: the plan {}x ({}) is an upgrade over the running {}x and waits while the FG ladder {}{}: kept as it runs until the ladder is back at full groups [P501/P667/P756]", next.multiplier, Narrow(GraphKey(next)), cur.multiplier, ladTickWord.pos.level > 0 ? std::format("is off full groups (level {})", ladTickWord.pos.level) : std::string(ladTickWord.pos.rung2On ? "carries the load on rung 2" : "runs the half-step"), inputs || heldEnd ? " (its only input, a cap or ask change, does not lift the hold)" : "")); continue; } else m_upHeldKey.clear();   // S3b: tagged every tick, logged once per held plan   // P756: + off full (level > 0), a cap-only input no bypass there   // P667: the half too (the lift comes as an input change)   // P501: no upgrade while rung 2 (the VFG fast model) carries the load
-        // CAD-11: a plan whose swap was refused or failed waits for its back-off (pm::reload::SwapRetry), and after its last try
+        // CAD-11: a plan whose swap was refused or failed waits for its back-off (pm::step::SwapRetry), and after its last try
         // stays off (the running graph plays on); a display change is never held (it rebuilds in place)
         bool swapRetryDue = false;   // CAD-13: the dropped plan's back-off ran out: asked again (below: no measured-cost wait)
-        if (const uint64_t key = std::hash<std::wstring>{}(GraphKey(next)); !displayMoved) {
-            pm::reload::SwapRetry::Gate g; int tries = 0; { std::lock_guard<std::mutex> lk(m_autoLock); g = m_swapRetry.At(key, QpcMs(Qpc()), inputsBase && !capOnlyInput); tries = m_swapRetry.tries; }   // CAD-12: an input change starts the tries afresh (before the hold, so a held plan asked again applies)
-            swapRetryDue = af.retryDue = g == pm::reload::SwapRetry::Gate::Due;
-            if (swapRetryDue) Log(std::format("Auto: the plan {} is asked again: its seamless swap was refused or failed {}x and the back-off ran out (try {} of {})", Narrow(GraphKey(next)), tries, tries + 1, pm::reload::SwapRetry::kTries));
-            if ((af.retryHold = g == pm::reload::SwapRetry::Gate::Hold)) {
+        af.displayMoved = displayMoved;   // S2e: AutoGate rules the retry from a copy of its state, the key, the clock and the inputs
+        if (const uint64_t key = af.retryKey = std::hash<std::wstring>{}(GraphKey(next)); !displayMoved) {
+            pm::step::SwapRetry::Gate g; int tries = 0; { std::lock_guard<std::mutex> lk(m_autoLock); af.retry = m_swapRetry; g = m_swapRetry.At(key, af.retryNowMs = QpcMs(Qpc()), inputsBase && !capOnlyInput); tries = m_swapRetry.tries; }   // CAD-12: an input change starts the tries afresh (before the hold, so a held plan asked again applies)
+            swapRetryDue = g == pm::step::SwapRetry::Gate::Due;
+            if (swapRetryDue) Log(std::format("Auto: the plan {} is asked again: its seamless swap was refused or failed {}x and the back-off ran out (try {} of {})", Narrow(GraphKey(next)), tries, tries + 1, pm::step::SwapRetry::kTries));
+            if (g == pm::step::SwapRetry::Gate::Hold) {
                 recTag(pm::kActKept);
-                if (const uint64_t lk2 = key + uint64_t(tries); m_swapHeldLogged != lk2) m_swapHeldLogged = lk2, Log(std::format("Auto: the plan {} waits: its seamless swap was refused or failed {}x ({}); the running graph plays on", Narrow(GraphKey(next)), tries, tries >= pm::reload::SwapRetry::kTries ? "no further try until Auto plans something else" : "tried again after the back-off"));
+                if (const uint64_t lk2 = key + uint64_t(tries); m_swapHeldLogged != lk2) m_swapHeldLogged = lk2, Log(std::format("Auto: the plan {} waits: its seamless swap was refused or failed {}x ({}); the running graph plays on", Narrow(GraphKey(next)), tries, tries >= pm::step::SwapRetry::kTries ?"no further try until Auto plans something else" : "tried again after the back-off"));
                 ax = AX::RetryHold; continue;
             }
         }

@@ -21,6 +21,7 @@
 #include "PushMpcReload.h"
 #include "PushMpcRouteCost.h"
 #include "PushMpcAdmission.h"   // P492: pm::LadderLevelSent
+#include "../../logic/auto/step/gates.h"   // pm::step::SwapRetry (the swap retry's state)
 #include "pushmpc/stats_copy.h"
 #include "routes/dshow/src/config.h"   // UserSettings, ReadConfig: the filter's settings read
 
@@ -210,11 +211,11 @@ static void TestSwapVerdict()
     { bool keep[8], user = false; for (int i = 0; i < 8; ++i) keep[i] = rl::SwapKeepsRunning(SS(i), false), user |= rl::SwapKeepsRunning(SS(i), true);
       Check(keep[int(SS::Busy)] && keep[int(SS::NoMemory)] && keep[int(SS::Failed)] && !keep[int(SS::Swap)] && !keep[int(SS::Off)] && !keep[int(SS::Legacy)] && !keep[int(SS::NotSettings)] && !keep[int(SS::NoCore)] && !user,
             "swap refused (busy, no memory) or failed for Auto's plan: the running graph plays on (no tear-down); off, legacy, not settings, no graph, and the user's own change: in place"); }
-    { rl::SwapRetry r; r.Fail(7, 0);
+    { pm::step::SwapRetry r; r.Fail(7, 0);
       Check(r.Holds(7, 4999) && !r.Holds(7, 5000) && !r.Holds(8, 0), "swap refused -> keep + retry: the plan waits 5 s, then is tried again; another plan is never held");
       r.Fail(7, 5000); const bool second = r.Holds(7, 14999) && !r.Holds(7, 15000); r.Fail(7, 15000);
       Check(second && r.Holds(7, 1e12) && !r.Holds(8, 1e12), "swap abandoned -> keep: back-off doubles (10 s), after the third failure the plan stays off and the running graph plays on");
-      using G = rl::SwapRetry::Gate; rl::SwapRetry d; d.Fail(7, 0);
+      using G = pm::step::SwapRetry::Gate; pm::step::SwapRetry d; d.Fail(7, 0);
       const bool due = d.At(7, 4999, false) == G::Hold && d.At(8, 5000, false) == G::None && d.At(7, 5000, false) == G::Due && d.At(7, 5001, false) == G::Due;
       d.Asked(8, true); const bool other = d.At(7, 5001, false) == G::Due; d.Asked(7, true); const bool taken = d.At(7, 5001, false) == G::None;
       d.Asked(7, false); const bool rearm = d.At(7, 5001, false) == G::Due; d.Asked(7, true);

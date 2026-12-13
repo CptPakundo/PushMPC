@@ -205,16 +205,43 @@ inline bool WeakWithPushFlow(const Gpu& g) { return IsWeakGpu(g.family, g.name) 
 struct SpeedTestFacts { int multiplier; FgMethod method; bool weakPf; };
 inline bool SpeedTestDue(const SpeedTestFacts& f) { return f.multiplier >= 2 && (f.method == FgMethod::PushFlow || f.weakPf); }
 
+// CAD-11 (pm::reload::SwapKeepsRunning): Auto's plan whose seamless swap was refused or failed backs off and is tried again, kTries in all.
+// Back-off 5 s doubling (5, 10 s; 3 tries span ~15 s plus Auto's own measured-cost waits): a swap open measured 1.8-16 s
+// (CAD-10, P259), Busy clears at the running swap's retire and a retired graph's memory at its quiet close; a refusal lasting
+// past that is the card's state, not a moment. S2e: the state's one home (the host keeps it under its Auto lock; AutoGate reads a copy)
+struct SwapRetry {
+    static constexpr int kTries = 3;
+    static constexpr double kBackoffMs = 5000.0;
+    uint64_t key = 0; int tries = 0; double nextMs = 0; bool asked = false;
+    void Fail(uint64_t k, double nowMs) { tries = k == key ? tries + 1 : 1; key = k; nextMs = nowMs + kBackoffMs * double(1 << (tries - 1)); asked = false; }
+    // true = this plan waits (backing off, or given up after kTries); another plan is never held
+    bool Holds(uint64_t k, double nowMs) const { return tries > 0 && k == key && (tries >= kTries || nowMs < nextMs); }
+    // Auto's gate, one call: an input change starts the tries afresh (also for a plan given up on); Hold = the plan waits;
+    // CAD-13 Due = its back-off ran out: the plan (already chosen, its cost passed Decide; only the swap failed) is asked again
+    // as its own input, once per failure (no measured-cost upgrade gate: that one is for new upgrades); None = no retry state.
+    // CAD-14: the gate does not consume Due; Asked(k, true) does when the plan is handed over (Auto's apply), Asked(k, false)
+    // re-arms it when the plan was dropped before it ran (P765 swap-start drop), so a later skip on the tick does not lose it
+    enum class Gate { None, Hold, Due };
+    Gate At(uint64_t k, double nowMs, bool inputChange)
+    {
+        if (inputChange) *this = {};
+        if (Holds(k, nowMs)) return Gate::Hold;
+        return tries == 0 || k != key || asked ? Gate::None : Gate::Due;
+    }
+    void Asked(uint64_t k, bool on) { if (k == key) asked = on; }
+};
+
 // a10 (S2b): the 1 s Auto tick's exits in its order (its 13 early `continue`s, then the apply) as one pure step. The host fills what each
 // gate reads as it computes it (an unreached gate keeps its passing default); S2d: the staleness, upgrade watch, same-graph leave and
-// upgrade hold are ruled here from their facts; only the swap retry comes in as its result (its state lives in pm::reload). Until a12
+// upgrade hold are ruled here from their facts; S2e: the swap retry too, on a copy of its state (a display move is never held). Until a12
 // the host's own composition decides and this runs beside it. NrKeepDue: Neural Rendering's switch-off at the cut keeps all else (W3c-2)
 enum class AutoExit : uint8_t { Unset, Quick, NoDisplay, NotSteady, Dropped, Stale, UpgradeBack, RouteStays, SameLeave, Lateral, UpgradeHeld, RetryHold, RouteBarred, CostWaits, Apply };
 struct AutoFacts {
     bool quick = false, display = true; GraphFacts graph{ true, false, false, false }; bool legacy = false, health = false, dropped = false;
     LadderWord tickWord{}, nowWord{}; bool upArmed = false; double upSinceMs = 0.0; LadderPos upPos{};   // the tick's word read, the stale gate's read; the upgrade watch
     bool inputs = false, gone = false, routeDue = false, growStep = false, nrDue = false, same = false, heldEnd = false;
-    bool lateral = false, contentChange = false, overNow = false, up = false, capOnlyInput = false, askLowered = false, inputsBase = false, retryHold = false, retryDue = false, partSame = true;
+    bool lateral = false, contentChange = false, overNow = false, up = false, capOnlyInput = false, askLowered = false, inputsBase = false, partSame = true;
+    SwapRetry retry{}; uint64_t retryKey = 0; double retryNowMs = 0.0; bool displayMoved = false;   // S2e: the retry state as the tick read it (before its At)
     bool failed = false; double sinceFailedMs = 0.0; CostWaitFacts cost{};
 };
 inline bool NrKeepDue(bool inputs, bool routeDue, bool growStep, bool nrDue) { return ApplyPathOf(inputs, routeDue, growStep, nrDue, false) == ApplyPath::NrCut; }
@@ -231,10 +258,11 @@ inline AutoExit AutoGate(const AutoFacts& f)
     if (f.same) return AutoExit::SameLeave;   // P718: the same-graph tick always ends there (LadderSameGraphTick's leave)
     if (f.lateral && !LateralApplies(f.inputs || f.heldEnd, f.contentChange, f.overNow)) return AutoExit::Lateral;
     if (AutoUpgradeHeldLadder(f.up, f.inputs || f.heldEnd, f.capOnlyInput || (f.askLowered && !f.inputsBase) || f.heldEnd, t.pos)) return AutoExit::UpgradeHeld;
-    if (f.retryHold) return AutoExit::RetryHold;
+    const SwapRetry::Gate retry = f.displayMoved ? SwapRetry::Gate::None : SwapRetry(f.retry).At(f.retryKey, f.retryNowMs, f.inputsBase && !f.capOnlyInput);
+    if (retry == SwapRetry::Gate::Hold) return AutoExit::RetryHold;
     const ApplyPath path = ApplyPathOf(f.inputs, f.routeDue, f.growStep, f.nrDue, f.heldEnd);
     if (path == ApplyPath::Route && FailedUpgradeBarred(f.failed, f.sinceFailedMs)) return AutoExit::RouteBarred;
-    if (path == ApplyPath::None && !f.inputs && !f.retryDue && !f.partSame && CostPathWaits(f.cost)) return AutoExit::CostWaits;
+    if (path == ApplyPath::None && !f.inputs && retry != SwapRetry::Gate::Due && !f.partSame && CostPathWaits(f.cost)) return AutoExit::CostWaits;
     return AutoExit::Apply;
 }
 
