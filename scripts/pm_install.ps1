@@ -654,6 +654,7 @@ function Test-XessWanted {
     if ($off -ge 2) { return $false }
     return [bool]$PmGpuFamilies[(Get-GpuFamily (Get-GpuInfo))].xess   # the families where the core's Auto tries XeSS SR (schema/gpu.json)
 }
+function Test-XessMissing([string]$dir) { (Test-XessWanted) -and -not (Test-Path -LiteralPath (Join-Path $dir 'runtime_local\intel\experimental\libxess.dll')) }
 function Add-XessSdk([string]$dest) {
     if (-not (Test-XessWanted)) { return }
     $fetch = Join-Path $PSScriptRoot 'xess-fetch.ps1'
@@ -858,13 +859,12 @@ function Write-RuntimeManifest([string]$dest, $pkg, [string]$extraNote, [string]
                             licence = 'LICENSE, THIRD_PARTY_NOTICES.md and licenses\ in this folder (NVIDIA components: licenses\nvidia-*; PushFlow: runtime\experimental\pushflow\licenses)' }
 }
 # Is the runtime in $dir this release's package with this installer's file list and the pins file's upstream overlays (manifest
-# overlay=)? -Package: the package part only (the overlays are then a small fetch, Prepare-Runtime).
+# overlay=) and Intel's XeSS where wanted? -Package: the package part only (the overlays and XeSS are then a small fetch, Prepare-Runtime).
 function Test-RuntimeCurrent([string]$dir, $pkg = $Runtime, [switch]$Package) {
     $m = Read-Manifest $dir
     if (-not $m) { return $false }
     if ($m.kv['version'] -ne $pkg.Version -or $m.kv['package-sha256'] -ne $pkg.Sha256 -or $m.kv['subset'] -ne $Runtime.Subset) { return $false }
-    if ((Test-XessWanted) -and -not (Test-Path -LiteralPath (Join-Path $dir 'runtime_local\intel\experimental\libxess.dll'))) { return $false }   # XeSS added later
-    if (-not $Package -and "$($m.kv['overlay'])" -ne (Get-OverlayPins)) { return $false }
+    if (-not $Package -and ("$($m.kv['overlay'])" -ne (Get-OverlayPins) -or (Test-XessMissing $dir))) { return $false }
     return -not (Test-ComponentFiles $dir)
 }
 # the installed runtime's vendor= (NVIDIA or AMD), '' when there is none
@@ -916,7 +916,7 @@ function Save-Choices($state) {
 function Get-StagedRuntime($pkg) { Join-Path $InstallDir "staging\runtime-$($pkg.Version)" }
 # The runtime for install/update: the first that is current, as it is: the installed one (nothing to do), the one an earlier run prepared
 # (an update that waits for Microsoft's files), this setup's copy; else into staging\runtime-<version>: a runtime of this package already here (installed, then this setup's) with the upstream
-# overlays it lacks laid over a copy, Microsoft's Visual C++ files it lacks added (a failed fetch: one warning, that runtime as it is), else an existing PushFPS / Veyra
+# overlays it lacks laid over a copy (Intel's XeSS added there when wanted and missing), Microsoft's Visual C++ files it lacks added (a failed fetch: one warning, that runtime as it is), else an existing PushFPS / Veyra
 # install's files or the package (cache, own download folder, or Veyra's release), completed by Complete-Runtime.
 function Prepare-Runtime($pkg = $Runtime) {
     $dest = Get-StagedRuntime $pkg; $ours = @((Join-Path $InstallDir 'runtime'), (Join-Path $StageDir 'runtime'))   # (not $here: the script's folder, read by what this calls)
@@ -926,12 +926,15 @@ function Prepare-Runtime($pkg = $Runtime) {
     foreach ($base in $ours) {
         if (-not (Test-RuntimeCurrent $base $pkg -Package)) { continue }
         Step "Runtime: $base with the upstream overlays"
-        if ((Add-UpstreamOverlay $base -FetchOnly) -or $DryRun) { if ($DryRun) { return $null }; Complete-RuntimeVc $base; return $base }   # first into the cache: a failed fetch (warned) copies nothing, the package's copy stays
+        $xess = Test-XessMissing $base
+        if ((Add-UpstreamOverlay $base -FetchOnly) -or $DryRun) { if ($DryRun) { if ($xess) { Add-XessSdk $base }; return $null }; Complete-RuntimeVc $base; return $base }   # first into the cache: a failed fetch (warned) copies nothing, the package's copy stays
         if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
         $root = (Resolve-Path $base).Path.TrimEnd('\')
         foreach ($f in (Get-ChildItem $root -Recurse -File | Where-Object { $_.FullName -ne "$root\manifest.txt" })) { Copy-Existing $f.FullName (Join-Path $dest $f.FullName.Substring($root.Length + 1)) }
         [void](Add-UpstreamOverlay $dest)   # from the cache
+        $had = @(Get-RuntimeDlls $dest); if ($xess) { Add-XessSdk $dest }   # an add-on DLL: optional= (the updater's drop rule)
         $kv = (Read-Manifest $base).kv; $kv['overlay'] = Get-OverlayPins $dest
+        $kv['optional'] = @(@("$($kv['optional'])" -split '\|') + @(Get-RuntimeDlls $dest | Where-Object { $had -notcontains $_ }) | Where-Object { $_ } | Sort-Object -Unique) -join '|'
         Write-Manifest $dest $kv   # a new file: manifest.txt is never a link into $base
         Complete-RuntimeVc $dest
         return $dest
