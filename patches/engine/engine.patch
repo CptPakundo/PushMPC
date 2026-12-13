@@ -826,7 +826,7 @@ index 0f501aa8..ad0d5747 100644
  
  } // namespace veyra::pipeline
 diff --git a/include/veyra/pipeline/EnhanceGraph.h b/include/veyra/pipeline/EnhanceGraph.h
-index bcfd919c..83070808 100644
+index bcfd919c..2d8a43a7 100644
 --- a/include/veyra/pipeline/EnhanceGraph.h
 +++ b/include/veyra/pipeline/EnhanceGraph.h
 @@ -1,11 +1,16 @@
@@ -1049,7 +1049,7 @@ index bcfd919c..83070808 100644
 +    uint64_t crosshairHoldFrames() const { return overlay_?overlay_->realFrames():0ull; }
 +    // PushFPS Subtitle Hold, as Crosshair Hold: 0 not asked, 1 running, 2 could not be made, 3 not with this method.
 +    int subtitleHoldState() const { if(!pipeline::pushoverlay::subtitlesWanted())return 0; if(subtitles_)return 1; if(!desc_.pushSubtitleHold||!fgEnabled_||presentSinkFg())return 3; return 2; }
-+    unsigned subtitleHoldPixels() { if(subtitles_){subtitles_->harvest(); return subtitles_->maskedPixels();} return subtitleHold_?subtitleHold_->heldPixels():0u; }   // PushMPC: or Veyra's pass
++    std::optional<unsigned> subtitleHoldPixels() { if(subtitles_){subtitles_->harvest(); return subtitles_->maskedPixels();} if(subtitleHold_)return std::nullopt; return 0u; }   // PushMPC: none while Veyra's pass runs (it gives no count)
 +    // PushMPC: Subtitle Hold. Detection always runs; a part that is off masks nothing but still counts what it would hold
 +    // (subtitleFoundPixels: the Auto gate), and with every part off frame generation gets the real frame, nothing laid back.
 +    unsigned subtitleFoundPixels(int part) { if(!subtitles_)return 0u; subtitles_->harvest(); return subtitles_->foundPixels(part); }

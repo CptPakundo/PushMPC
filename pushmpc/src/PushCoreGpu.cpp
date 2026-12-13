@@ -2697,7 +2697,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         }
 #endif
         if (graph && (++subtitlePoll % 12) == 0) {
-            const uint32_t state = uint32_t(graph->subtitleHoldState()), px = graph->subtitleHoldPixels(), found = graph->subtitleFoundPixels(veyra::pipeline::pushoverlay::Rule::kBand);
+            const uint32_t state = uint32_t(graph->subtitleHoldState()), px = graph->subtitleHoldPixels().value_or(PUSHCORE_PIXELS_NOT_AVAILABLE), found = graph->subtitleFoundPixels(veyra::pipeline::pushoverlay::Rule::kBand);
             // Auto gate: burned-in subtitles (two lines over a 1080p picture upscaled to 4K) hold 78-91 k pixels of the
             // band; natural video without text held at most 6.4 k (study on four shows, eight segments, RTX 5090,
             // 2026-11-25). On at >= 0.4 % of the frame for 3 polls (~1.5 s at 24 fps), off below 0.05 % for 10 polls (~5 s).

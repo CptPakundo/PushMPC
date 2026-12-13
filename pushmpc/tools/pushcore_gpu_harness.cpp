@@ -1242,7 +1242,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         PushCoreStats s{}; s.structSize = sizeof(s); api->stats(core, &s);
         if (spanCheck) spanLook.look(s);
-        subtitleMax = std::max(subtitleMax, s.subtitleHoldPixels); subtitleSamples += s.subtitleHoldPixels > 0 ? 1 : 0;
+        if (s.subtitleHoldPixels != PUSHCORE_PIXELS_NOT_AVAILABLE) { subtitleMax = std::max(subtitleMax, s.subtitleHoldPixels); subtitleSamples += s.subtitleHoldPixels > 0 ? 1 : 0; }
         if (useSettings && ps.hudLock) { hudMax = std::max(hudMax, s.hudLockPixels); ++hudPolls; if (s.hudLockState == 1) { ++hudComposingPolls; hudLastComposing = uint32_t(submitted); } }
         if (!moreToSubmit && queue.empty() && s.pendingFrames == 0 && s.leasesOut == 0) break;
         if (msBetween(runStart, Clock::now()) > 600000) { std::cout << "TIMEOUT\n"; failed = true; break; }
@@ -1299,8 +1299,9 @@ int wmain(int argc, wchar_t** argv) {
     outputMeta(" end");
     const bool spansBad = spanCheck && !spanLook.report();
     std::cout << std::format("CUTS held by the cut guard (pushcore stats, read back): {}\n", s.cutGuardCuts);
-    std::cout << std::format("SUBTITLE HOLD state {} (0 off, 1 running, 2 unavailable, 3 not in this graph, 4 Auto waiting for text); pixels held: last {}, max {}; loop samples with pixels {}\n",
-                             s.subtitleHoldState, s.subtitleHoldPixels, subtitleMax, subtitleSamples);
+    std::cout << std::format("SUBTITLE HOLD state {} (0 off, 1 running, 2 unavailable, 3 not in this graph, 4 Auto waiting for text); pixels held: {}\n", s.subtitleHoldState,
+                             s.subtitleHoldPixels == PUSHCORE_PIXELS_NOT_AVAILABLE ? std::string("not available")
+                             : std::format("last {}, max {}; loop samples with pixels {}", s.subtitleHoldPixels, subtitleMax, subtitleSamples));
     std::cout << std::format(
         "TIMING gpu (D3D12 timestamps, source frames > {}): VSR mean {:.2f} median {:.2f} p95 {:.2f} ms (n={}); VFG batch mean {:.2f} median {:.2f} p95 {:.2f} ms (n={}); graph span median {:.2f} p95 {:.2f} ms\n",
         warmup, srA.mean, srA.median, srA.p95, srA.n, fgA.mean, fgA.median, fgA.p95, fgA.n, grA.median, grA.p95);
