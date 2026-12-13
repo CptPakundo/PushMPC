@@ -624,13 +624,10 @@ function Complete-RuntimeVc([string]$dir) {
 # AMD FSR SDK 2.4.0's signed DLLs (runtime-pins.json "FidelityFX") over the package's 2.3.0 set (unlock Fsr4Int8; the self-test is
 # the pin and AMD-signature check, recorded in SelfTest\Fsr4Int8). A failure keeps the package's set.
 function Add-FidelityFxSdk([string]$dest) {
-    $want = $FidelityFx
-    if ($want -eq 'Auto') {
-        $off = Test-UnlockOff 'Fsr4Int8'
-        $want = if ($GpuVendor -eq 'AMD' -and -not $off) { 'Sdk240' } else { 'Package' }
-        if ($GpuVendor -eq 'AMD' -and $off) { Info 'FSR SDK 2.4.0: switched off (unlock Fsr4Int8): the package''s FidelityFX 2.3.0 stays' }
+    if (-not (Test-ComponentWanted 'fsr-sdk')) {
+        if ($FidelityFx -eq 'Auto' -and @((Get-ComponentPlan).skipped | Where-Object { $_.id -eq 'fsr-sdk' -and $_.why -like 'switched off*' }).Count) { Info 'FSR SDK 2.4.0: switched off (unlock Fsr4Int8): the package''s FidelityFX 2.3.0 stays' }
+        return
     }
-    if ($want -ne 'Sdk240') { return }
     $x = $pinsJson.FidelityFX
     if ($DryRun) { Dry "would replace runtime_local\amd\fidelityfx with AMD FSR SDK $($x.version)'s signed DLLs (pinned)"; return }
     Step 'AMD FSR SDK 2.4.0 (FSR 4.1 upscaling on RX 6000 / 7000 / 9000), from AMD''s repository, pinned'
@@ -641,19 +638,52 @@ function Add-FidelityFxSdk([string]$dest) {
 }
 # Intel's XeSS DLLs (G10: XeSS SR, XeSS frame generation): fetched pinned and checked by xess-fetch.ps1; pushcore decides
 # per GPU and driver by their self-tests. A failure leaves them out (XeSS then says "not installed"; everything else runs).
-function Test-XessWanted {
-    if ($Xess -eq 'No') { return $false }
-    if ($Xess -eq 'Yes') { return $true }
-    if ((Test-UnlockOff 'XessFg') -and (Test-UnlockOff 'XessSr')) { return $false }
-    return [bool]$PmGpuFamilies[(Get-GpuFamily (Get-GpuInfo))].xess   # the families where the core's Auto tries XeSS SR (schema/gpu.json)
-}
 # An unlock's off switch: PUSHMPC_DISABLE_<UNLOCK>=1 (or true / yes / on) or HKCU\Software\PushMPC\Unlocks <unlock> = 0
 function Test-UnlockOff([string]$u) {
     if ([Environment]::GetEnvironmentVariable("PUSHMPC_DISABLE_$($u.ToUpperInvariant())") -match '^(1|true|yes|on)$') { return $true }
     try { return (Get-ItemProperty "$PmKey\Unlocks" -Name $u -ErrorAction Stop).$u -eq 0 } catch { return $false }
 }
+# every unlock switched off here (the same two switches, read whole: the names as given, the engine matches them in any case)
+function Get-UnlocksOff {
+    $e = @(Get-ChildItem Env: | Where-Object { $_.Name -like 'PUSHMPC_DISABLE_*' -and $_.Value -match '^(1|true|yes|on)$' } | ForEach-Object { $_.Name.Substring(16) })
+    $r = @(try { $k = Get-Item "$PmKey\Unlocks" -ErrorAction Stop; $k.GetValueNames() | Where-Object { $k.GetValue($_) -eq 0 } } catch { })
+    @($e + $r | Sort-Object -Unique)
+}
+# The component engine's plan for this PC (logic/components over schema/components.json): PushMpcUpdater.exe --components plan --json
+# for the adapter (Get-GpuInfo: the PUSHMPC_TEST_GPU stand-in or this PC's), the runtime package ($GpuVendor), the unlocks switched off
+# and the install folder's removed records. The exe: -UpdaterExe, else the one next to this script (the package's), else the installed
+# one; none, or no plan from it, stops Setup. One run per input.
+$ComponentPlans = @{}
+function Get-ComponentPlan {
+    $g = Get-GpuInfo; $off = @(Get-UnlocksOff) -join ','
+    $a = @('--components', 'plan', '--json', '--gpu', ('{0:X4}:{1:X4}:{2}' -f [int]$g.Vendor, [int]$g.Device, $g.Name), '--package', "$GpuVendor") + @(if ($off) { '--unlocks-off', $off }) +
+         @(if ($InstallDir -and (Test-Path -LiteralPath (Join-Path $InstallDir 'components-state.json'))) { '--install-dir', $InstallDir })
+    $key = $a -join '|'
+    if ($ComponentPlans.ContainsKey($key)) { return $ComponentPlans[$key] }
+    $exe = @($UpdaterExe, (Join-Path $PSScriptRoot 'PushMpcUpdater.exe'), $(if ($InstallDir) { Join-Path $InstallDir 'PushMpcUpdater.exe' })) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    if (-not $exe) { Fail "PushMpcUpdater.exe not found (-UpdaterExe, next to Setup's script or in the install folder): Setup cannot plan the components" }
+    $p = New-Object Diagnostics.Process
+    $p.StartInfo = New-Object Diagnostics.ProcessStartInfo $exe, (($a | ForEach-Object { if ("$_" -match '[\s"]') { '"' + ("$_" -replace '"', '\"') + '"' } else { "$_" } }) -join ' ')
+    $p.StartInfo.UseShellExecute = $false; $p.StartInfo.RedirectStandardOutput = $true; $p.StartInfo.CreateNoWindow = $true
+    [void]$p.Start(); $out = $p.StandardOutput.ReadToEnd(); $p.WaitForExit()
+    $plan = $null; try { $plan = $out | ConvertFrom-Json } catch { }
+    if ($p.ExitCode -ne 0 -or -not $plan -or $null -eq $plan.want) { Fail "PushMpcUpdater.exe --components plan gave no plan (exit $($p.ExitCode)): $out" }
+    $ComponentPlans[$key] = $plan
+    return $plan
+}
+# The rows Setup fetches here: the plan's, with the user's Setup choices over it (-Xess Yes / No; -ExperimentalExtras No: the community
+# rows; -FidelityFx Sdk240 / Package). WORKAROUND until CM3 records those choices as removed/by:user: they name rows here.
+function Get-WantedComponents {
+    $plan = Get-ComponentPlan; $in = @($plan.want | ForEach-Object id)
+    $choice = @{ 'xess' = "$Xess"; 'fsr-sdk' = @{ Sdk240 = 'Yes'; Package = 'No' }["$FidelityFx"] }
+    if ($ExperimentalExtras -eq 'No') { foreach ($id in 'dlssg-port', 'helixsr-fg', 'helixsr-fsr4lite', 'helixsr-fsr4full') { $choice[$id] = 'No' } }
+    @(@($plan.want) + @($plan.skipped) | Where-Object { $choice[$_.id] -eq 'Yes' -or ($choice[$_.id] -ne 'No' -and $in -contains $_.id) })
+}
+function Test-ComponentWanted([string]$id) { [bool]@(Get-WantedComponents | Where-Object id -eq $id).Count }
+# the wanted rows' parts, by their pin key's last name (helixsr-* -> Fg, Fsr4Lite, Fsr4Full), in catalogue order
+function Get-WantedParts([string]$like) { @(Get-WantedComponents | Where-Object id -like $like | ForEach-Object { ($_.source -split '\.')[-1] }) }
 function Add-XessSdk([string]$dest) {
-    if (-not (Test-XessWanted)) { return }
+    if (-not (Test-ComponentWanted 'xess')) { return }
     $fetch = Join-Path $PSScriptRoot 'xess-fetch.ps1'
     if (-not (Test-Path $fetch)) { Warn 'xess-fetch.ps1 is not next to the installer: Intel XeSS is left out'; return }
     if ($DryRun) { Dry "would add Intel's XeSS SDK 3.0.2 DLLs to runtime_local\intel\experimental (xess-fetch.ps1, about 100 MB)"; return }
@@ -667,9 +697,8 @@ function Add-XessSdk([string]$dest) {
 # from NVIDIA's own wheel (pinned, as for NVIDIA cards) into runtime\zluda-vsr; ZLUDA itself is the RX 7000 NR worker's
 # (runtime\amd-nr-rdna3\zluda). pushcore self-tests the route before it uses it (FSR until then). Off switch: Unlocks
 # ZludaVsr = 0 / PUSHMPC_DISABLE_ZLUDAVSR=1 (then nothing is fetched).
-function Test-ZludaVsrWanted { $GpuVendor -eq 'AMD' -and [bool]$PmGpuFamilies[(Get-GpuFamily (Get-GpuInfo))].zludaVsr -and -not (Test-UnlockOff 'ZludaVsr') }   # schema/gpu.json, as the core's ZludaEligibleFamily
 function Add-ZludaVsrFile([string]$dest) {
-    if (-not (Test-ZludaVsrWanted)) { return }
+    if (-not (Test-ComponentWanted 'zluda-vsr')) { return }
     $fam = Get-GpuFamily (Get-GpuInfo)
     $fetch = Join-Path $PSScriptRoot 'nvidia-vfx-fetch.ps1'
     if (-not (Test-Path $fetch)) { Warn 'nvidia-vfx-fetch.ps1 is not next to the installer: RTX VSR on AMD is not installed (FSR upscaling)'; return }
@@ -687,17 +716,10 @@ function Add-ZludaVsrFile([string]$dest) {
 # the runtime package's dlssg-lite DLSS-G runtime. pushcore's first DLSS-G open on the port is the
 # self-test; a failure falls back to the next method. Off: -ExperimentalExtras No, PUSHMPC_DISABLE_TURINGDLSSG=1 /
 # PUSHMPC_DISABLE_AMPEREDLSSG=1, or HKCU\Software\PushMPC\Unlocks TuringDlssg / AmpereDlssg = 0.
-# The port's unlock on this GPU ('' none): its chip's row (GTX 16 Turing: TU116 / TU117 device ids), else its family's (schema/gpu.json
-# dlssgPort, as the core's DlssgPortUnlock)
-function Get-DlssgPortUnlock {
-    if ($GpuVendor -ne 'NVIDIA') { return '' }
-    $gi = Get-GpuInfo; $c = Get-GpuChip $gi
-    if ($c.dlssgPort) { return $c.dlssgPort } else { return $PmGpuFamilies[(Get-GpuFamily $gi)].dlssgPort }
-}
-# the port's unlock when Setup fetches it here ('' none or switched off: -ExperimentalExtras No or the unlock's off switch)
-function Get-DlssgPortWanted { $u = Get-DlssgPortUnlock; if ($u -and $ExperimentalExtras -ne 'No' -and -not (Test-UnlockOff $u)) { $u } else { '' } }
+# The port's unlock on this GPU: the plan's dlssg-port row (its chip's row, GTX 16 Turing: TU116 / TU117, else its family's: schema/gpu.json
+# dlssgPort, as the core's DlssgPortUnlock); '' when not fetched here.
 function Add-DlssgPort([string]$dest) {
-    $unlock = Get-DlssgPortWanted
+    $unlock = "$((Get-WantedComponents | Where-Object id -eq 'dlssg-port').unlock)"
     if (-not $unlock) { return }
     $pinFile = Join-Path $PSScriptRoot 'dlssg-port-pin.json'
     if (-not (Test-Path $pinFile)) { Warn 'dlssg-port-pin.json is not next to the installer: no DLSS-G on this card'; return }
@@ -766,18 +788,8 @@ function Add-RifeRuntime([string]$dest) {
     if ($ok -eq $RifeModels.Count) { Info "RIFE: runtime\rife ready (ONNX Runtime + DirectML from $($src.Dir); RIFE 4.26 for 2X, 4.22 lite for 3X)" }
     else { Warn "RIFE: $ok of $($RifeModels.Count) models in place; RIFE stays unavailable for the missing multiplier until the runtime is built again (its next update)" }
 }
-# the HelixSR parts a GPU family uses, before the unlock switches, by the core's rules: frame generation on a hardware GPU without RTX
-# (PushCoreGpu.cpp helixFgGpu), the HLX FSR 4 network the family's self-test tries (schema/gpu.json hlxFsr4: 2 Full, 1 Lite)
-function Get-HelixSrParts([string]$fam) {
-    return @(if ($fam -ne 'none' -and $fam -notlike 'RTX*') { 'Fg' }) + @(@('', 'Fsr4Lite', 'Fsr4Full')[[int]$PmGpuFamilies[$fam].hlxFsr4] | Where-Object { $_ })
-}
-# the HelixSR parts Setup fetches on this PC (after -ExperimentalExtras No and the unlocks HelixFg / HlxFsr4)
-function Get-HelixSrWanted {
-    if ($ExperimentalExtras -eq 'No') { return @() }
-    @(Get-HelixSrParts (Get-GpuFamily (Get-GpuInfo)) | Where-Object { -not (Test-UnlockOff $(if ($_ -eq 'Fg') { 'HelixFg' } else { 'HlxFsr4' })) })
-}
 function Add-HelixSr([string]$dest) {
-    $parts = @(Get-HelixSrWanted)
+    $parts = @(Get-WantedParts 'helixsr-*')   # the plan's helixsr rows: Fg, Fsr4Lite / Fsr4Full (schema/gpu.json hlxFg, hlxFsr4)
     if (-not $parts.Count) { return }
     $h = $pinsJson.HelixSR
     $target = Join-Path $dest 'runtime_local\community\helixsr'
@@ -858,10 +870,11 @@ function Write-RuntimeManifest([string]$dest, $pkg, [string]$extraNote, [string]
 # succeed), Has = the files that show it is there, Add = its step; paths relative to the runtime. The one list read by
 # Test-RuntimeCurrent, Prepare-Runtime's small fetch and the plan's fetches line. AMD's FSR SDK 2.4.0 is no row: it replaces package files.
 function Get-RuntimeAddons {
-    $pin = Join-Path $PSScriptRoot 'dlssg-port-pin.json'; $u = Get-DlssgPortWanted; $hx = @(Get-HelixSrWanted)
+    $w = @(Get-WantedComponents); $ids = @($w | ForEach-Object id); $pin = Join-Path $PSScriptRoot 'dlssg-port-pin.json'
+    $u = "$(($w | Where-Object id -eq 'dlssg-port').unlock)"; $hx = @(Get-WantedParts 'helixsr-*')
     $p = if ($u -and (Test-Path $pin)) { Read-Json $pin }; $pd = if ($p) { 'runtime\experimental\' + ($p.folder -replace '/', '\') }
-    @([pscustomobject]@{ Name = 'XeSS'; Want = [bool](Test-XessWanted); Needs = @(); Has = @('runtime_local\intel\experimental\libxess.dll'); Add = 'Add-XessSdk' }
-      [pscustomobject]@{ Name = 'ZLUDA VSR'; Want = [bool](Test-ZludaVsrWanted); Needs = @(); Has = @('runtime\zluda-vsr\nvngx_vsr.dll'); Add = 'Add-ZludaVsrFile' }
+    @([pscustomobject]@{ Name = 'XeSS'; Want = $ids -contains 'xess'; Needs = @(); Has = @('runtime_local\intel\experimental\libxess.dll'); Add = 'Add-XessSdk' }
+      [pscustomobject]@{ Name = 'ZLUDA VSR'; Want = $ids -contains 'zluda-vsr'; Needs = @(); Has = @('runtime\zluda-vsr\nvngx_vsr.dll'); Add = 'Add-ZludaVsrFile' }
       [pscustomobject]@{ Name = "DLSS-G port ($u)"; Want = [bool]$p; Needs = @(if ($p) { 'runtime\experimental\' + ($p.runtime.path -replace '/', '\') })
                          Has = @(if ($p) { @($p.backend, $p.kernels) + @($p.texts) | ForEach-Object { "$pd\$($_.path -replace '/', '\')" } }); Add = 'Add-DlssgPort' }
       [pscustomobject]@{ Name = "HelixSR $($hx -join ' ')"; Want = [bool]$hx.Count; Needs = @(if ($hx -match '^Fsr4') { 'runtime_local\amd\fidelityfx\amd_fidelityfx_loader_dx12.dll' })

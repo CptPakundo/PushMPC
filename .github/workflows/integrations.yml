@@ -56,7 +56,7 @@ on:
   push:
     branches: ['track/**']   # each group names its own below (job pick)
     paths: ['integrations/**', 'logic/**', 'packaging/**', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/pushmpc-capture.ps1', 'scripts/pm_names.*', 'scripts/pm_gpu.ps1', 'scripts/pm_players.*', 'scripts/pm_fetch.ps1',
-            'scripts/runtime-pins.json', 'scripts/test-*-install.ps1', 'scripts/test-autoplan.ps1', 'tests/setup_family_test.ps1', 'scripts/ci-players.ps1', '.github/workflows/integrations.yml',
+            'scripts/runtime-pins.json', 'scripts/test-*-install.ps1', 'scripts/test-autoplan.ps1', 'tests/setup_family_test.ps1', 'scripts/ci-players.ps1', '.github/workflows/integrations.yml', 'updater/**',
             'app/**', 'schema/**', 'platform/**', 'filter/src/PushMpcSettings.h', 'pushmpc/include/**', 'engine/include/**', 'cmake/**', 'tests/app_host_test.js', 'scripts/app-webview-pin.json', 'scripts/build-*', 'scripts/cmake-configure.cmd', '.github/actions/apt/**']
 
 concurrency:
@@ -94,7 +94,7 @@ jobs:
           else
             scripts/ci-changes.sh \
             'players|push|track/integrations track/integrations-2 track/integrations-3|integrations/** logic/** packaging/** scripts/pushmpc-install.ps1 scripts/pm_install* routes/*/install/** scripts/pm_names.* scripts/pm_players.* scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-*-install.ps1 scripts/ci-players.ps1 .github/workflows/integrations.yml' \
-            'setup|push|track/release-ux|scripts/pushmpc-install.ps1 scripts/pm_install* routes/*/install/** scripts/pushmpc-capture.ps1 scripts/pm_names.* scripts/pm_gpu.ps1 scripts/pm_players.* scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-autoplan.ps1 tests/setup_family_test.ps1 integrations/linux/setup.sh integrations/linux/tests/setup.tests.sh scripts/ci-players.ps1 .github/workflows/integrations.yml' \
+            'setup|push|track/release-ux|scripts/pushmpc-install.ps1 scripts/pm_install* routes/*/install/** scripts/pushmpc-capture.ps1 scripts/pm_names.* scripts/pm_gpu.ps1 scripts/pm_players.* scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-autoplan.ps1 tests/setup_family_test.ps1 updater/** logic/components/** schema/components.json schema/gpu.json integrations/linux/setup.sh integrations/linux/tests/setup.tests.sh scripts/ci-players.ps1 .github/workflows/integrations.yml' \
             'companion|push|track/*|app/* logic/* platform/* filter/src/PushMpcSettings.h pushmpc/include/* engine/include/* cmake/* schema/* tests/app_host_test.js scripts/app-webview-pin.json scripts/build-* scripts/cmake-configure.cmd'
           fi
 
@@ -1581,23 +1581,29 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: The component engine Setup reads (PushMpcUpdater.exe --components plan)
+        shell: pwsh
+        run: |
+          $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\updater-build"
+          cmd /c "scripts\build-pushmpc.cmd updater"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "UPD=$env:RUNNER_TEMP\updater-build\bin\PushMpcUpdater.exe" >> $env:GITHUB_ENV
       - name: Setup's GPU family per adapter name (the one table, as the core)
         shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/setup_family_test.ps1
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/setup_family_test.ps1 -UpdaterExe $env:UPD
       - name: Setup's GPU family per adapter name (PowerShell 7)
         shell: pwsh
-        run: pwsh -NoProfile -File tests/setup_family_test.ps1
+        run: pwsh -NoProfile -File tests/setup_family_test.ps1 -UpdaterExe $env:UPD
       - name: Auto plan and capture mode (Windows PowerShell 5.1)
         shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-autoplan.ps1
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-autoplan.ps1 -UpdaterExe $env:UPD
       - name: Auto plan and capture mode (PowerShell 7)
         shell: pwsh
-        run: pwsh -NoProfile -File scripts/test-autoplan.ps1
+        run: pwsh -NoProfile -File scripts/test-autoplan.ps1 -UpdaterExe $env:UPD
       - name: The runner's own adapter
         shell: pwsh
         run: |
           $d = "$env:RUNNER_TEMP\ap"; New-Item -ItemType Directory $d -Force | Out-Null
-          pwsh -NoProfile -File scripts/pushmpc-install.ps1 autoplan -InstallDir $d | Tee-Object "$env:RUNNER_TEMP\ap.txt"
+          pwsh -NoProfile -File scripts/pushmpc-install.ps1 autoplan -InstallDir $d -UpdaterExe $env:UPD | Tee-Object "$env:RUNNER_TEMP\ap.txt"
           @('## autoplan (runner adapter)', '', '```') + (Get-Content "$env:RUNNER_TEMP\ap.txt") + @('```') -join "`n" >> $env:GITHUB_STEP_SUMMARY
 
   setup-sh:

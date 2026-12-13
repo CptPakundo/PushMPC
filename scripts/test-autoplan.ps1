@@ -1,16 +1,16 @@
 <#
   Headless checks of Setup's Auto plan and capture mode (pushmpc-install.ps1 autoplan, pushmpc-capture.ps1), in a scratch
   folder: no GPU, no player, nothing of the user's touched (HKCU writes are skipped with -NoRegister).
-    test-autoplan.ps1 [-Scratch <dir>]
+    test-autoplan.ps1 -UpdaterExe <PushMpcUpdater.exe: the component engine Setup reads> [-Scratch <dir>]
   Checks: the frame generation order and upscaler per family (the family per adapter name is tests/setup_family_test.ps1's),
   the AMD FSR SDK 2.4 offer, pmml.txt from the TensorRT-RTX EP, from a pmml-autobench.json measurement, removed
   again when DirectML is the choice, and capture mode's Start menu entry made and removed.
 #>
 # -NoWindow: skip the two checks that open a charmap window (a run that must show nothing on screen)
-param([string]$Scratch = (Join-Path ([IO.Path]::GetTempPath()) "pushmpc-autoplan-$PID"), [switch]$NoWindow)
+param([Parameter(Mandatory)][string]$UpdaterExe, [string]$Scratch = (Join-Path ([IO.Path]::GetTempPath()) "pushmpc-autoplan-$PID"), [switch]$NoWindow)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$inst = Join-Path $here 'pushmpc-install.ps1'
+$inst = Join-Path $here 'pushmpc-install.ps1'; $ux = @('-UpdaterExe', $UpdaterExe)   # every Setup run below reads that engine
 $cap = Join-Path $here 'pushmpc-capture.ps1'
 $ps = (Get-Process -Id $PID).Path
 $fail = 0; $n = 0
@@ -21,7 +21,7 @@ Get-ChildItem Env: | Where-Object { $_.Name -like 'PUSHMPC_DISABLE_*' } | ForEac
 function Test-That([bool]$ok, [string]$what) { $script:n++; if ($ok) { Write-Host "ok   $what" } else { Write-Host "FAIL $what" -ForegroundColor Red; $script:fail++ } }
 function Get-Plan([string]$gpu, [string]$dir, [string[]]$more = @()) {
     $env:PUSHMPC_TEST_GPU = $gpu
-    $lines = & $ps -NoProfile -ExecutionPolicy Bypass -File $inst autoplan -Machine -NoRegister -InstallDir $dir @more
+    $lines = & $ps -NoProfile -ExecutionPolicy Bypass -File $inst autoplan -Machine -NoRegister @ux -InstallDir $dir @more
     $h = @{}; foreach ($l in $lines) { if ("$l" -match '^@@plan\|([^=]+)=(.*)$') { $h[$Matches[1]] = $Matches[2] } }
     return $h
 }
@@ -125,9 +125,9 @@ Set-Content (Join-Path $cm 'vision_model_fp16.onnx') 'stub'
 $fi = Get-Item (Join-Path $cm 'vision_model_fp16.onnx')
 [IO.File]::WriteAllLines((Join-Path $cm 'manifest.txt'), [string[]]@('component=pmml\content-model', "file $((Get-FileHash $fi.FullName -Algorithm SHA256).Hash) $($fi.Length) vision_model_fp16.onnx"))
 '{ "fetched": [ "pmml\\content-model" ] }' | Set-Content (Join-Path $vi 'state.json')
-$good = (@(& $ps -NoProfile -ExecutionPolicy Bypass -File $inst status -Verify -NoRegister -InstallDir $vi 2>&1) -join ' | ')
+$good = (@(& $ps -NoProfile -ExecutionPolicy Bypass -File $inst status -Verify -NoRegister @ux -InstallDir $vi 2>&1) -join ' | ')
 Remove-Item $fi.FullName
-$bad = (@(& $ps -NoProfile -ExecutionPolicy Bypass -File $inst status -Verify -NoRegister -InstallDir $vi 2>&1) -join ' | ')
+$bad = (@(& $ps -NoProfile -ExecutionPolicy Bypass -File $inst status -Verify -NoRegister @ux -InstallDir $vi 2>&1) -join ' | ')
 $line = { param($t) ($t -split ' \| ' | Where-Object { $_ -match 'content-model' }) -join '' }
 Test-That ($good -match 'pmml\\content-model.*all hashes match' -and $bad -match 'pmml\\content-model.*PROBLEM: vision_model_fp16\.onnx missing') "status -Verify over state.json's fetched folders: intact '$(& $line $good)', file gone '$(& $line $bad)'"
 
@@ -184,7 +184,7 @@ foreach ($c in @(
     New-Item -ItemType Directory -Force (Join-Path $vd 'runtime') | Out-Null
     if ($c[0]) { [IO.File]::WriteAllLines((Join-Path $vd 'runtime\manifest.txt'), [string[]]@('component=runtime', "vendor=$($c[0])")) }
     $env:PUSHMPC_TEST_CONTROLLERS = if ($c[1]) { $c[1] } else { ';' }   # ';' = a list with no controller in it
-    $lines = @(& $ps -NoProfile -ExecutionPolicy Bypass -File $inst gpu-vendor -Machine -NoRegister -InstallDir $vd)
+    $lines = @(& $ps -NoProfile -ExecutionPolicy Bypass -File $inst gpu-vendor -Machine -NoRegister @ux -InstallDir $vd)
     $got = ($lines | Where-Object { "$_" -match '^@@plan\|vendor=' } | ForEach-Object { "$_" -replace '^@@plan\|vendor=', '' }) -join ','
     $said = @($lines | Where-Object { "$_" -match 'graphics card changed' }).Count
     $wantSaid = [int]($c[0] -and $c[0] -ne $c[2])
@@ -194,7 +194,7 @@ foreach ($c in @(
     Test-That ($got -eq $c[2] -and $said -eq $wantSaid -and $named) "runtime vendor, $($c[3]): $got (want $($c[2])), change line $said (want $wantSaid)$(if ($wantSaid) { ", names '$cards': $named" })"
 }
 $env:PUSHMPC_TEST_CONTROLLERS = $amd
-$got = "$(& $ps -NoProfile -ExecutionPolicy Bypass -File $inst gpu-vendor -Machine -NoRegister -InstallDir $vd -Gpu NVIDIA)"
+$got = "$(& $ps -NoProfile -ExecutionPolicy Bypass -File $inst gpu-vendor -Machine -NoRegister @ux -InstallDir $vd -Gpu NVIDIA)"
 Test-That ($got -match '@@plan\|vendor=NVIDIA') "runtime vendor, -Gpu NVIDIA on an AMD card: $got"
 Remove-Item Env:PUSHMPC_TEST_CONTROLLERS -ErrorAction SilentlyContinue
 

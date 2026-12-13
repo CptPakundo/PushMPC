@@ -6,14 +6,17 @@
 //   Applies a row's selector over named facts: no per-vendor or per-family rule in code (a family rule is a gpu.json column).
 //   PlanProvision  each row in apply order: required rows always; auto rows where they apply, unless the user removed them (a
 //           removed/by:user record holds: a missing folder cannot tell "removed" from "never installed"); offer/never rows are listed
-//           as skipped. install = no installed record yet. Every row carries its why.
+//           as skipped. install = no installed record yet. Every row carries its why. PlanJson = the plan Setup reads (the
+//           updater's --components plan --json; AdapterFacts reads its --gpu).
 //   Store   the one install-state file <root>/components-state.json, one record per id {status, by, why}; Save is its one writer
 //           (the text goes to .new, the previous file is kept as .bak, .new is renamed over the file); Load reads it.
 #pragma once
 #include "catalogue.h"
 #include "../auto/caps.h"
 #include "../json.h"
+#include "../settings/adapter_arg.h"
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -56,7 +59,25 @@ inline std::string FactOf(const Facts& f, std::string_view key) {
         }
     return FamilyFact(FamilyOf(f.vendor, f.name), key);
 }
-// the row's selector on these facts; why = the first reason it does not apply
+// f's adapter from its text form (Setup's PUSHMPC_TEST_GPU, the updater's --gpu: logic/settings/adapter_arg.h); false = malformed
+inline bool AdapterFacts(std::wstring_view g, Facts& f) {
+    AdapterArg a;
+    if (!ParseAdapterArg(g, a)) return false;
+    f.vendor = a.vendor; f.device = a.device; f.name = a.name;
+    return true;
+}
+// an unlock switched off (names as the registry and PUSHMPC_DISABLE_<NAME> give them: any case)
+inline bool UnlockOff(const Facts& f, std::string_view u) {
+    const auto eq = [&](const std::string& o) { return o.size() == u.size() && std::equal(o.begin(), o.end(), u.begin(), [](char x, char y) { return std::tolower(uint8_t(x)) == std::tolower(uint8_t(y)); }); };
+    return std::any_of(f.unlocksOff.begin(), f.unlocksOff.end(), eq);
+}
+// the row's unlock names on these facts ('@fact' = the unlock that fact names here), '|'-joined
+inline std::string UnlockNames(const Item& it, const Facts& f) {
+    std::string r;
+    for (std::string_view u : Split(it.unlocks)) { const std::string n = u[0] == '@' ? FactOf(f, u.substr(1)) : std::string(u); if (!n.empty()) r += (r.empty() ? "" : "|") + n; }
+    return r;
+}
+// the row's selector on these facts (unlocks: on while any of its unlocks is not switched off); why = the first reason it does not apply
 inline bool Applies(const Item& it, const Facts& f, std::string& why) {
     if (*it.fact) {
         const std::string_view s = it.fact; const size_t eq = s.find('=');
@@ -68,11 +89,9 @@ inline bool Applies(const Item& it, const Facts& f, std::string& why) {
         if (std::find(p.begin(), p.end(), std::string_view(f.package)) == p.end()) { why = "needs the " + std::string(it.package) + " runtime package"; return false; }
     }
     if (*it.unlocks) {
+        const auto names = UnlockNames(it, f);
         bool on = false;
-        for (std::string_view u : Split(it.unlocks)) {
-            const std::string name = u[0] == '@' ? FactOf(f, u.substr(1)) : std::string(u);
-            on = on || (!name.empty() && std::find(f.unlocksOff.begin(), f.unlocksOff.end(), name) == f.unlocksOff.end());
-        }
+        for (std::string_view u : Split(names)) on = on || !UnlockOff(f, u);
         if (!on) { why = std::string("switched off (unlock ") + it.unlocks + ")"; return false; }
     }
     return true;
@@ -95,6 +114,20 @@ inline Plan PlanProvision(const Facts& f, const State& s) {
         p.want.push_back({ int(i), !installed, why });
     }
     return p;
+}
+// the plan as JSON (the updater's --components plan --json, Setup reads it): {"want": [...], "skipped": [...]}, each row in apply
+// order {id, install, source, unlock (UnlockNames), why}
+inline std::string PlanJson(const Facts& f, const Plan& p) {
+    std::string t = "{";
+    for (const auto* list : { &p.want, &p.skipped }) {
+        t += list == &p.want ? "\"want\": [" : "], \"skipped\": [";
+        for (const Action& a : *list) {
+            const Item& it = kCatalogue[a.row];
+            t += std::string(&a == list->data() ? "" : ", ") + "{\"id\": \"" + JsonEscape(it.id) + "\", \"install\": " + (a.install ? "true" : "false") +
+                 ", \"source\": \"" + JsonEscape(it.source) + "\", \"unlock\": \"" + JsonEscape(UnlockNames(it, f)) + "\", \"why\": \"" + JsonEscape(a.why) + "\"}";
+        }
+    }
+    return t + "]}";
 }
 
 // ------------------------------------------------------------------ Store

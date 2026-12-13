@@ -24,6 +24,7 @@
 #include "../../pushmpc/include/pushmpc/pushcore_abi.h"   // the core's start-up check (SelfTestCore with a runtime root)
 #include "../../platform/gpu/nvidia/drs_profile.h"   // --nv-gate: the elevated G-SYNC step (vrr::NvGateMain)
 #include "../../logic/update/update.h"                   // the one update loop over the component list
+#include "../../logic/components/components.h"           // --components plan: the component engine's plan, which Setup reads
 
 #include <objbase.h>
 #include <shellapi.h>
@@ -53,7 +54,7 @@ const std::wstring PN = names::kProductName;   // the one product name (names ta
 struct Options {
     std::wstring command;
     std::wstring installDir, regKey = UpdateKeyDefault(), feed, channel, releasesApi = kRepoApiReleases;
-    std::wstring arg1, arg2;
+    std::wstring arg1, arg2, gpu, package, unlocksOff;   // gpu .. unlocksOff: --components plan
     bool machine = false, noRegister = false, allowUnsigned = false, force = false, fromTask = false, testLoopback = false, quiet = false, setup = false;   // setup: Setup's own install (--setup: nothing staged = check all)
     std::string supersededBy;   // Setup's own units (id=version|...): --apply drops a waiting unit not newer; --kept names the kept ones (logic/update)
     DWORD parentPid = 0;
@@ -1032,12 +1033,28 @@ int RegisterTask(bool remove) {
     return rc;
 }
 
+// --components plan --json: the component engine's plan for the adapter, package and unlocks switched off Setup passes, with the
+// removed records of --install-dir's components-state.json (none without it); stdout = PlanJson. 64: bad arguments, 1: damaged state.
+int ComponentsPlan() {
+    namespace pc = pm::components;
+    pc::Facts f; f.package = Narrow(g.package);
+    if (g.arg1 != L"plan" || !pc::AdapterFacts(g.gpu, f)) { Out(L"--components plan --json --gpu <vendor hex:device hex:name> [--package ...] [--unlocks-off a,b] [--install-dir <dir>]"); return 64; }
+    const std::string off = Narrow(g.unlocksOff);
+    for (std::string_view u = off; !u.empty();) { const size_t c = (std::min)(u.find(','), u.size()); f.unlocksOff.emplace_back(u.substr(0, c)); u.remove_prefix((std::min)(c + 1, u.size())); }
+    bool ok = true;
+    const pc::State s = g.installDir.empty() ? pc::State{} : pc::Load(g.installDir, &ok);
+    if (!ok) { Out(L"components-state.json in " + g.installDir + L" is damaged"); return 1; }
+    Out(Widen(pc::PlanJson(f, pc::PlanProvision(f, s))));
+    return 0;
+}
+
 // ------------------------------------------------------------------ CLI
 void Usage() {
     Out(L"PushMpcUpdater " PUSHMPC_UPDATER_VERSION_W L" - " + PN + L"'s updater\r\n"
         L"  --check | --download | --apply | --auto | --status | --register-task | --unregister-task | --sync-task | --kept <id=version|...>\r\n"
         L"  options: --force (ignore the 24 h limit and a failed version), --channel Stable|Beta, --feed <url|file|folder>,\r\n"
         L"           --install-dir <dir>, --no-register, --allow-unsigned, --machine, --parent-pid <pid>\r\n"
+        L"  --components plan --json --gpu <vendor hex:device hex:name> [--package NVIDIA|AMD] [--unlocks-off a,b] [--install-dir <dir>]\r\n"
         L"  status:  HKCU\\" + RegKey(names::kRegSubUpdate) + L" (LastCheck, Status, AvailableVersion, Message)");
 }
 bool Parse(int argc, wchar_t** argv) {
@@ -1048,6 +1065,11 @@ bool Parse(int argc, wchar_t** argv) {
             a == L"--unregister-task" || a == L"--sync-task" || a == L"--version" || a == L"--help" || a == L"/?") g.command = a;
         else if (a == L"--selftest-filter" || a == L"--selftest-runtime") { g.command = a; next(g.arg1); next(g.arg2); }
         else if (a == L"--selftest-core") { g.command = a; next(g.arg1); if (i + 1 < argc && std::wstring(argv[i + 1]).rfind(L"--", 0) != 0) next(g.arg2); }
+        else if (a == L"--components") { g.command = a; next(g.arg1); }
+        else if (a == L"--json") {}   // --components plan: JSON is its one form
+        else if (a == L"--gpu") next(g.gpu);
+        else if (a == L"--package") next(g.package);
+        else if (a == L"--unlocks-off") next(g.unlocksOff);
         else if (a == L"--install-dir") next(g.installDir);
         else if (a == L"--feed") next(g.feed);
         else if (a == L"--channel") next(g.channel);
@@ -1089,6 +1111,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (g.command == L"--selftest-core") return SelfTestCore(g.arg1, g.arg2);
     if (g.command == L"--selftest-runtime") return SelfTestRuntime(g.arg1, g.arg2);
     if (!g.installDir.empty()) { wchar_t full[MAX_PATH * 4]; if (GetFullPathNameW(g.installDir.c_str(), MAX_PATH * 4, full, nullptr)) g.installDir = full; }
+    if (g.command == L"--components") return ComponentsPlan();   // reads only: no log, registry or install-folder change
 
     SetUserAgent(L"PushMpcUpdater/" PUSHMPC_UPDATER_VERSION_W);
     Log::Open(JoinPath(Dir(L"logs"), L"updater.log"));

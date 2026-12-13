@@ -212,7 +212,7 @@ jobs:
           Remove-Item $stage, $inst -Recurse -Force -ErrorAction SilentlyContinue
           Expand-Archive (Get-ChildItem "$env:RUNNER_TEMP\release" -Filter 'PushMPC-?.*.zip' | Where-Object Name -notmatch '-(filter|core)-' | Select-Object -First 1).FullName $stage
           $root = (Get-ChildItem $stage -Directory | Select-Object -First 1).FullName
-          ./repo/scripts/pushmpc-install.ps1 install -StageDir $root -InstallDir $inst -PackageCache $cache -NoExisting -NoMpcHc -NoRegister -NoTask -Gpu NVIDIA
+          ./repo/scripts/pushmpc-install.ps1 install -StageDir $root -InstallDir $inst -PackageCache $cache -NoExisting -NoMpcHc -NoRegister -NoTask -Gpu NVIDIA -UpdaterExe "$root\filter\PushMpcUpdater.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem "$inst\download" -Filter 'Veyra-*.zip' -ErrorAction SilentlyContinue | Move-Item -Destination $cache -Force
           # the harness takes a PushFPS-style root: the runtime files, pushcore.dll and shaders\ in one folder
