@@ -363,6 +363,7 @@ int wmain(int argc, wchar_t** argv) {
                                  // 3 donor kept open, both close together (two threads); 4 = 3 without the upgrade (parked session never taken);
                                  // 5 a parked quick graph (P312); 6 / 7 its route gate handed over / adopted across a reopen (C5c)
     unsigned twoGraphAt = 0;   // --two-graph N: a donor graph opens first; the main graph opens as the swap's; handover after N frames
+    bool warmReopen = false;   // --warm-reopen 1: pushcore_prewarm2 before the open, a second open after the close; WARM lines from pushcore.log
     double start = 1752;
     bool paced = false, copy = false;
     std::set<uint64_t> save{0, 1, 2, 60};
@@ -564,6 +565,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (k == L"--swap-open") swapOpen = _wtoi(v.c_str()) != 0;   // P290 test hook: open as a seamless swap's graph
         else if (k == L"--two-graph") { twoGraphAt = unsigned(_wtoi(v.c_str())); swapOpen = twoGraphAt > 0; }   // P294: donor + swap graph, release/upgrade after N frames
         else if (k == L"--two-graph-mode") twoGraphMode = unsigned(_wtoi(v.c_str()));   // P301, see above
+        else if (k == L"--warm-reopen") warmReopen = _wtoi(v.c_str()) != 0;   // see above
         else if (k == L"--step-at") stepAt = uint64_t(_wtoi64(v.c_str()));   // P423 TEST ONLY: after source N, step --step-mode
         else if (k == L"--disc-at") discAt = uint64_t(_wtoi64(v.c_str()));   // P675g TEST ONLY, see discAt
         else if (k == L"--step-out") stepOut = uint64_t(_wtoi64(v.c_str()));
@@ -908,6 +910,12 @@ int wmain(int argc, wchar_t** argv) {
         shareNext(1);
     }
     if (swapOpen) { std::cout << (swapNext ? "swap-open: pushcore_swap_next_open(1) around the open\n" : "swap-open: pushcore_swap_next_open missing\n"); if (swapNext) swapNext(1); }
+    int warmRc = 0;   // --warm-reopen: the fast start as the filter calls it at the input connection
+    if (warmReopen) {
+        auto prewarm2 = reinterpret_cast<int (*)(const PushCoreConfig*, const PushCoreSettings*, uint64_t)>(GetProcAddress(dll, "pushcore_prewarm2"));
+        warmRc = prewarm2 ? prewarm2(&cfg, cfg.settings, bestLuid) : -99;
+        std::cout << "WARM prewarm2 rc " << warmRc << std::endl;
+    }
     PushCore* core = api->open(&cfg, &si, device.Get(), err, sizeof(err));
     if (swapOpen && swapNext) swapNext(0);
     if (twoGraphAt) shareNext(0);
@@ -1402,8 +1410,23 @@ int wmain(int argc, wchar_t** argv) {
     } else if (donor && twoGraphMode == 2) { std::cout << "two-graph: main graph closes first" << std::endl; api->close(core); core = nullptr; api->close(donor); donor = nullptr; std::cout << "two-graph: both closed" << std::endl; }
     if (donor) api->close(donor);
     if (core) api->close(core);
+    bool warmOk = true;
+    if (warmReopen) {   // the second open of this process: what the first kept (NGX core, VideoSuperRes model) must be reused
+        PushCore* again = api->open(&cfg, &si, device.Get(), err, sizeof(err));
+        std::cout << "WARM reopen open " << (again ? "ok" : "FAILED") << std::endl;
+        if (again) api->close(again);
+        std::ifstream log(logFile, std::ios::binary);
+        size_t prewarmed = 0, coreHit = 0, poolHit = 0;
+        for (std::string l; std::getline(log, l);) {
+            prewarmed += l.find("fast start: D3D12 device ready") != std::string::npos;
+            coreHit += l.find("ngx-core-cache") != std::string::npos && l.find("event=hit") != std::string::npos;
+            poolHit += l.find("VideoSuperRes ") != std::string::npos && l.find("reused: model already loaded") != std::string::npos;
+        }
+        warmOk = warmRc == PUSHCORE_OK && again && prewarmed >= 1 && coreHit + poolHit >= 1;
+        std::cout << "WARM prewarm done " << prewarmed << "\nWARM NGX core reused " << coreHit << "\nWARM pool hit " << poolHit << "\nWARM " << (warmOk ? "PASS" : "FAIL") << std::endl;
+    }
     av_frame_free(&decoded); av_packet_free(&pkt);
     avcodec_free_context(&dec); av_buffer_unref(&hwdev); avformat_close_input(&fmt);
     CoUninitialize();
-    return pass ? 0 : 1;
+    return pass && warmOk ? 0 : 1;
 }
