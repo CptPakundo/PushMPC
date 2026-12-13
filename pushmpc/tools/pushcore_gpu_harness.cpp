@@ -334,7 +334,8 @@ struct SpanLook {
                                  faults ? " (" + first + ")" : "", last.spanOutside, last.spanClockErrorMs[0], last.spanClockErrorMs[1], last.spanClockTied ? "one offset for both" : "its own offset, from the CPU's times");
         std::cout << std::format("SPANS source frame {}: {:.3f} ms from its submit to its last result; ms after the submit:\n", best.spanFrame, double(best.spanSeen100ns - best.spanSubmit100ns) / 1e4);
         for (uint32_t i = 0; i < best.spanCount; ++i) {
-            const auto& x = best.spans[i]; const int parent = sc::kStages[x.stage].parent;
+            const auto& x = best.spans[i]; int parent = sc::kStages[x.stage].parent;   // named only where that stage's span of this frame holds it
+            if (std::none_of(best.spans, best.spans + best.spanCount, [&](const PushCoreStageSpan& y) { return int(y.stage) == parent && y.begin100ns <= x.begin100ns && x.end100ns <= y.end100ns; })) parent = -1;
             std::cout << std::format("SPAN {:<10} {:<5} {:9.3f} .. {:9.3f} = {:8.3f}{}\n", sc::Name(int(x.stage)), x.queue ? "host" : "graph", double(x.begin100ns - best.spanSubmit100ns) / 1e4,
                                      double(x.end100ns - best.spanSubmit100ns) / 1e4, double(x.end100ns - x.begin100ns) / 1e4, parent < 0 ? std::string() : std::format("  inside {}", sc::Name(parent)));
         }
