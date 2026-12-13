@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -32,12 +33,15 @@ inline std::vector<policy::File> Scan(const std::wstring& root)
 }
 // scan and install a new set (a reload); returns its report
 inline std::string Load(const std::wstring& root) { return policy::Install(policy::Build(Scan(root))).report; }
-// the settings loader's step: the files are read once per process (P4 adds the reload). The stored id is kept as stored (a save of
-// another row never rewrites it); readers resolve it in the installed set (an unknown or broken id -> its basedOn or Prefer visuals)
+// the settings loader's step: the files are read once per data root (a player's root never changes: once per process; P4 adds the
+// reload). The stored id is kept as stored (a save of another row never rewrites it); readers resolve it in the installed set (an
+// unknown or broken id -> its basedOn or Prefer visuals)
 inline void Bind(const std::wstring& root)
 {
-    static std::once_flag once;
-    std::call_once(once, [&] { Load(root); });
+    static std::mutex m;
+    static std::optional<std::wstring> bound;
+    const std::lock_guard<std::mutex> l(m);
+    if (bound != root) { Load(root); bound = root; }
 }
 
 } // namespace pm::policy_files
