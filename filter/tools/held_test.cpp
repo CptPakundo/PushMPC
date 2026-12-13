@@ -2436,12 +2436,14 @@ static void TestStageCost()
               "stage cost: a composed pair counts in the whole compose and in each class it carried (line art, whole / flash hold, mask)");
         Check(sc::Set::UnstagedMs(10.0, { 2.0, 3.0, -1.0 }) == 5.0 && sc::Set::UnstagedMs(-1.0, { 1.0 }) < 0 && sc::Set::UnstagedMs(4.0, { 3.0, 3.0 }) == 0.0,
               "stage cost: unstaged = the graph's span minus its measured stages (never negative; no span = not measured)");
+        Check(std::fabs(sc::InsideMs(100, 7000, 1000, 1300, 1000000) - 0.3) < 1e-12 && sc::InsideMs(100, 7000, 50, 80, 1000000) == 0.0 && sc::InsideMs(100, 7000, 1000, 1300, 0) == 0.0,
+              "stage cost: InsideMs = the part of a span another span of one clock covers, in ms; apart or no clock = 0");
         s.pushGraph(0.12, 1.5, -1.0, 6.3 - sc::InsideMs(100, 7000, 1000, 1300, 1000000), 0.9, -1.0, -1.0, sc::InsideMs(1000, 1300, 1000, 1300, 1000000), 9.0, now);   // a 0.3 ms cut guard inside FG's span
         s.pushGraph(0.10, 1.7, 0.2, 6.2, 1.0, -1.0, -1.0, -1.0, 7.0, now);   // the stages fill the span: unstaged 0 counts
         s.pushNext({ 1.1, 1.3, -1.0, -1.0, -1.0, -1.0 }, now);           // a 3x group: Fg2, Fg3 measured
         Check(s.w[sc::FgNext].count(now) == 2 && s.w[sc::FgNext].pct(0.95, now) == 1.3, "stage cost: each further generated frame of a group is one fgNext event (unmeasured subframes skipped)");
         Check(s.graphFrames(now) == 2 && s.w[sc::Flow].count(now) == 1 && s.w[sc::Unstaged].count(now) == 2 && s.w[sc::VideoHdr].count(now) == 0
-              && std::fabs(s.w[sc::Unstaged].pct(0.95, now) - 1.08) < 1e-9 && s.w[sc::CutGuard].count(now) == 1 && sc::InsideMs(100, 7000, 50, 80, 1000000) == 0.0 && sc::InsideMs(100, 7000, 1000, 1300, 0) == 0.0,
+              && std::fabs(s.w[sc::Unstaged].pct(0.95, now) - 1.08) < 1e-9 && s.w[sc::CutGuard].count(now) == 1,
               "stage cost: a graph sample feeds its measured stages (the cut guard's test its own row, off FG's span only where inside it), the unstaged rest (0 included) and the frame count");
         const std::string line = s.line("every 5 s", 0.31, 0.42, 64, now);
         const auto p = sc::ParseLine(line);
@@ -2668,8 +2670,7 @@ static void TestVfgFastModel()
 {
     using namespace pmvfgfast;
     const uint64_t px4k = 3840ull * 2160ull, px1080 = 1920ull * 1080ull, px8k = 7680ull * 4320ull;
-    Check(FastModelNeedMB(px4k) == 4300 && FastModelNeedMB(px1080) == 4300, "VFG fast: need at 4K and below is the engine's 4.3 GB");
-    Check(FastModelNeedMB(px8k) == 4300 - 1900 + 7600, "VFG fast: need at 8K grows with the model (4x the 4K model)");
+    Check(FastModelNeedMB(px4k) == 4300 && FastModelNeedMB(px1080) == 4300 && FastModelNeedMB(px8k) == 4300 - 1900 + 7600, "VFG fast: need at 4K and below is the engine's 4.3 GB; at 8K it grows with the model (4x the 4K model)");
     Check(FastModelWanted(true, true, 1, false, 8000, px4k) && FastModelWanted(true, true, 2, false, 4300, px4k), "VFG fast: Medium/High with room load it");
     Check(!FastModelWanted(true, true, 1, false, 4299, px4k), "VFG fast: one MB short of the engine's need: not loaded");
     Check(!FastModelWanted(true, true, 0, false, 20000, px4k), "VFG fast: Low already runs: no faster model");
@@ -2678,16 +2679,12 @@ static void TestVfgFastModel()
     Check(!FastModelWanted(true, true, 2, false, 8000, px8k) && FastModelWanted(true, true, 2, false, 10000, px8k), "VFG fast: 8K needs 10 GB free");
     // P583: on by default; PUSHMPC_TEST_VFG_FAST=0 is the test-off knob; never on the quick-start graph; FG off = off
     Check(FastModelEnabled(nullptr, false, true) && FastModelEnabled("1", false, true) && FastModelEnabled("", false, true), "VFG fast (P583): on by default (unset, 1, empty)");
-    Check(!FastModelEnabled("0", false, true), "VFG fast (P583): PUSHMPC_TEST_VFG_FAST=0 turns it off");
-    Check(!FastModelEnabled(nullptr, true, true) && !FastModelEnabled(nullptr, false, false), "VFG fast (P583): not on the quick-start graph, not without FG");
+    Check(!FastModelEnabled("0", false, true) && !FastModelEnabled(nullptr, true, true) && !FastModelEnabled(nullptr, false, false), "VFG fast (P583): off by PUSHMPC_TEST_VFG_FAST=0, on the quick-start graph, without FG");
     {   // WIRE-A2b-4k: the VfgFastFallback pin decides both askers; truth table over (wanted, veyra) = 00 01 10 11, bit = asked
         int t[3] = {};
         for (int pin = -1; pin <= 1; ++pin) for (int i = 0; i < 4; ++i) t[pin + 1] |= int(FastAsked(pin, i & 2, i & 1)) << i;
         Check(t[0] == 0b1100 && t[1] == 0 && t[2] == 0b1110, "VFG fast pin: Auto = the per-pair asker, Off = never, On = either asker (three distinct)");
     }
-    Check(FastModelWanted(FastModelEnabled(nullptr, false, true), true, 1, false, 8000, px4k) && !FastModelWanted(FastModelEnabled(nullptr, false, true), true, 0, false, 20000, px4k)
-          && !FastModelWanted(FastModelEnabled(nullptr, false, true), true, 2, true, 20000, px4k) && !FastModelWanted(FastModelEnabled(nullptr, false, true), true, 1, false, 4299, px4k),
-          "VFG fast (P583): default on loads at Medium/High; Low, mixed and short VRAM still none");
     // levels 0..2 keep today's admit(); level 3 = fast pair, or the full group without the fast model (never a step-down)
     bool same = true;
     for (int w = 0; w < 2; ++w) for (int c = 0; c < 2; ++c) for (int h = 0; h < 2; ++h) for (int m = 1; m <= 10; ++m) for (int l = 0; l <= 2; ++l) for (int f = 0; f < 2; ++f) {
@@ -2705,14 +2702,9 @@ static void TestVfgFastModel()
         const int old = l < 0 ? 0 : l > (f ? 3 : 2) ? (f ? 3 : 2) : l;
         if (!(l == 3 && !f)) sameClamp = sameClamp && SubmitLevel(l, f) == old;
     }
-    Check(sameClamp, "VFG fast (P492): submit levels other than 3-without-the-model admit exactly as before");
-    Check(SubmitLevel(3, false) == 0 && AdmitLevel(false, true, false, 10, SubmitLevel(3, false), false) == Admit::Evaluate, "VFG fast (P492): a stale level 3 on a graph without the fast model is the full group, never no generated frames");
+    Check(sameClamp, "VFG fast (P492): submit levels other than 3-without-the-model admit exactly as before (P494: the VPL egress level is SubmitLevel(level, false))");
+    Check(SubmitLevel(3, false) == 0 && AdmitLevel(false, true, false, 10, SubmitLevel(3, false), false) == Admit::Evaluate, "VFG fast (P492 / P494): a stale level 3 on a graph without the fast model (or VPL's egress) is the full group, never no generated frames");
     Check(SubmitLevel(3, true) == 3 && AdmitLevel(false, true, false, 10, SubmitLevel(3, true), true) == Admit::FastForBudget, "VFG fast (P492): level 3 with the fast model runs the pair on it");
-    // P494: the VPL egress level is SubmitLevel(level, false): 3 keeps every VPL generated frame (0), never 2 (all dropped);
-    // every other level exactly the old clamp(level, 0, 2)
-    bool vplSame = true;
-    for (int l = -3; l <= 9; ++l) if (l != 3) vplSame = vplSame && SubmitLevel(l, false) == (l < 0 ? 0 : l > 2 ? 2 : l);
-    Check(vplSame && SubmitLevel(3, false) == 0, "VFG fast (P494): VPL egress level: a level 3 keeps the full group, every other level as the old clamp 0..2");
 }
 
 int main()
