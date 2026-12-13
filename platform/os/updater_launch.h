@@ -33,8 +33,21 @@ inline bool LaunchUpdaterAt(const std::wstring& exe, const wchar_t* arg)
     return GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES &&
            StartHidden(exe, L"\"" + exe + L"\" " + arg + L" --parent-pid " + std::to_wstring(GetCurrentProcessId()), DETACHED_PROCESS | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
 }
-// S6a: the one worker of every launch here (the About page's buttons, the route recheck, the automatic check): never on the asking thread
-template <class F> bool PostLaunch(F job) { job(); return true; }
+// S6a: the one worker of every launch here (the About page's buttons, the route recheck, the automatic check): the job is posted to
+// the process thread pool (no thread of its own; nothing stays running once it returns), never run on the asking thread. The pool
+// holds this module loaded until the job returns (a player may close meanwhile); a job keeps no page or filter pointer. false = refused
+template <class F> bool PostLaunch(F job)
+{
+    TP_CALLBACK_ENVIRON env; InitializeThreadpoolEnvironment(&env); SetThreadpoolCallbackRunsLong(&env);
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&StartHidden, &self);
+    SetThreadpoolCallbackLibrary(&env, self);
+    F* j = new F(std::move(job));
+    const bool ok = TrySubmitThreadpoolCallback([](PTP_CALLBACK_INSTANCE, void* p) { std::unique_ptr<F> j(static_cast<F*>(p)); try { (*j)(); } catch (...) {} }, j, &env);
+    DestroyThreadpoolEnvironment(&env);
+    if (!ok) delete j;
+    return ok;
+}
 
 using UpdaterStart = bool (*)(const wchar_t* arg);              // the launch (a fake in the contract)
 using UpdaterDone = void (*)(bool launched, double launchMs);   // after the attempt: launched, the launch's own time
@@ -67,22 +80,15 @@ inline bool AutoUpdateJob(const std::wstring& key, UpdaterStart start, double& m
 // pool refused.
 inline bool RequestAutoUpdate(const std::wstring& key, UpdaterDone done, UpdaterStart start)
 {
-    static std::atomic<bool> s_busy{ false };
-    struct Job { std::wstring key; UpdaterDone done; UpdaterStart start; };
+    static std::atomic<bool> s_busy{ false };   // this ask's own (the buttons and the recheck never share it)
     if (s_busy.exchange(true)) return false;
-    TP_CALLBACK_ENVIRON env; InitializeThreadpoolEnvironment(&env); SetThreadpoolCallbackRunsLong(&env);
-    HMODULE self = nullptr;
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&AutoUpdateJob, &self);
-    SetThreadpoolCallbackLibrary(&env, self);
-    Job* j = new Job{ key, done, start };
-    const bool ok = TrySubmitThreadpoolCallback([](PTP_CALLBACK_INSTANCE, void* p) {
-        std::unique_ptr<Job> j(static_cast<Job*>(p)); double ms = 0; bool on = false;
-        try { on = AutoUpdateJob(j->key, j->start, ms); } catch (...) {}
+    const bool ok = PostLaunch([key, done, start] {
+        double ms = 0; bool on = false;
+        try { on = AutoUpdateJob(key, start, ms); } catch (...) {}
         s_busy = false;   // before done: a later ask may come at once
-        try { if (j->done) j->done(on, ms); } catch (...) {}
-    }, j, &env);
-    DestroyThreadpoolEnvironment(&env);
-    if (!ok) { delete j; s_busy = false; }
+        if (done) done(on, ms);
+    });
+    if (!ok) s_busy = false;
     return ok;
 }
 
