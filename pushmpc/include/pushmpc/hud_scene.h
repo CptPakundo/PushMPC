@@ -27,11 +27,12 @@ namespace pushmpc::hud::scene {
 //   null        no overlay (nothing for the lock to do)
 //   slowpan     no overlay, a very slow pan (0.15 px a frame): pixels that barely change, the false-lock risk
 //   startmove   no overlay, a still picture until frame 60, then the pan (everything locked, then released)
+//   subtitle    two lines of still white text with a dark outline, centred from 0.80 of the height (inside Subtitle Hold's band)
 struct HudScene {
     std::string name;
     uint32_t W = 0, H = 0;
     double vx = 3.0, vy = 0.75, t0 = 0;
-    bool logo = false, ticker = false, scroll = false, translucent = false, grain = false;
+    bool logo = false, ticker = false, scroll = false, translucent = false, grain = false, subtitle = false;
     bool set(const std::string& n) {
         name = n;
         if (n == "logo") logo = true;
@@ -41,6 +42,7 @@ struct HudScene {
         else if (n == "null") {}
         else if (n == "slowpan") { vx = 0.15; vy = 0; }
         else if (n == "startmove") t0 = 60;
+        else if (n == "subtitle") subtitle = true;
         else return false;
         return true;
     }
@@ -64,6 +66,11 @@ struct HudScene {
         const uint32_t bits = hash(uint32_t(cx), uint32_t(cy), seed) | 0x2492u;   // never an empty cell
         return (bits >> ((gy / 2) * 3 + gx / 2)) & 1u;
     }
+    // the subtitle scene's two lines: 25 glyph cells each at x3 (24 x 36 px cells, 6 px dots), 6 px apart, from 0.80 of the height
+    static constexpr int kSubScale = 3, kSubCells = 25, kSubGap = 6, kSubEdge = 2;
+    static constexpr int kSubW = 8 * kSubScale * kSubCells, kSubPitch = 12 * kSubScale + kSubGap, kSubH = 2 * kSubPitch - kSubGap;
+    static constexpr uint32_t kSubSeed = 41;
+    static constexpr double kSubTop = 0.8, kSubInk = 235, kSubDark = 16;
     // the overlay at (x, y), frame time t: alpha 0..1 and its colour
     double overlay(uint32_t x, uint32_t y, double t, double rgb[3]) const {
         auto put = [&](double r, double g, double b) { rgb[0] = r; rgb[1] = g; rgb[2] = b; };
@@ -91,6 +98,14 @@ struct HudScene {
                 if (Y >= y0 + 6 && Y < y0 + 18 && glyph(tx - 16, Y - y0 - 6, 31u)) put(240, 220, 60); else put(10, 10, 40);
                 return 1;
             }
+        }
+        if (subtitle) {   // white text, a dark outline kSubEdge px wide (the outline: a text pixel that far in any of 8 directions)
+            const int x0 = int(W) / 2 - kSubW / 2, y0 = int(std::lround(H * kSubTop));
+            auto on = [&](int gx, int gy) { return gx >= 0 && gy >= 0 && gx < kSubW && gy < kSubH && gy % kSubPitch < kSubPitch - kSubGap &&
+                                                   glyph(gx / kSubScale, gy % kSubPitch / kSubScale, kSubSeed + uint32_t(gy / kSubPitch)); };
+            if (on(X - x0, Y - y0)) { put(kSubInk, kSubInk, kSubInk); return 1; }
+            for (int dy = -kSubEdge; dy <= kSubEdge; dy += kSubEdge) for (int dx = -kSubEdge; dx <= kSubEdge; dx += kSubEdge)
+                if (on(X - x0 + dx, Y - y0 + dy)) { put(kSubDark, kSubDark, kSubDark); return 1; }
         }
         return 0;
     }

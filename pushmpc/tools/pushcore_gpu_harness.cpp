@@ -36,7 +36,7 @@
 //   the user's Display peak); settings = HdrCurve + DisplayPeak read from the registry as the hosts read them; HDR output only
 // --setting Key=Word (repeatable): a wired row of schema/settings.json (core column) pinned to one of its words or an in-range
 // number, sent through wire::Fill as every host sends it (the core alone drops what its run does not use); --holdflags N: holdFlags
-// --scene logo|ticker|translucent|noise|null|slowpan|startmove: with synthetic:WxH, a textured background that pans under
+// --scene logo|ticker|translucent|noise|null|slowpan|startmove|subtitle: with synthetic:WxH, a textured background that pans under
 //   static overlays composited before the NV12 conversion, as broadcast video has them (HudScene below); mask.raw = the
 //   overlay's pixels (uint32 width, height, then one byte per pixel, 1 = overlay)
 // --fine K: the synthetic source at K times the rate (frame i shows time i/K, 30*K fps): the ground truth run, with
