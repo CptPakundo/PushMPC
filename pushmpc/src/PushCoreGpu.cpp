@@ -20,7 +20,7 @@
 // SDR sources, before the graph), the RTX VSR model family (PushCoreSettings.srFamily), the frame generation method
 // (VFG, DLSS-G, PushFlow, FSR FG, AMD FRC) with a fallback chain, the upscaler (RTX VSR, FSR, NIS), the scene-cut guard
 // for every method (PushMpcCutGuard in the patched PushFPS tree), non-NVIDIA GPUs (pushcore_capabilities and the PushFlow
-// bench are units of their own: engine/src/gpu_caps.cpp, pushflow_bench.cpp), and held-frame re-timing (PushCoreSettings.heldFrames:
+// bench are units of their own: engine/src/gpu_caps.cpp, pushflow_bench.cpp; so is the process warm state, warm_state.cpp), and held-frame re-timing (PushCoreSettings.heldFrames:
 // a held source frame is not given to the graph, the next distinct one comes with a per-call multiplier that spreads
 // the generated frames over the whole held span; HeldFrames.h).
 #include "engine/src/core_device.h"
@@ -42,6 +42,7 @@
 #include "engine/src/stages/route_feed.h"
 #include "engine/src/stages/source_repair.h"
 #include "engine/src/stages/xefg_state.h"
+#include "engine/src/warm_state.h"   // the process warm state: graph lock, NGX core cache, VideoSuperRes pool, fast start
 #include "veyra/gfx/FsrSrBackend.h"         // its provider override: XeSS SR in the graph's temporal upscaler slot
 #include "VfgFastModel.h"          // P477/P583: the per-pair VFG fast model rules (on by default; PUSHMPC_TEST_VFG_FAST=0 = off)
 #include "../../base/utf8.h"   // the one UTF-8 conversion (D20)
@@ -123,91 +124,11 @@ veyra::pipeline::SrTarget srTargetOf(unsigned t) { return t == PUSHCORE_SR_TARGE
 void noFree(void*, uint8_t*) {}
 uint8_t gDummy = 0;
 
-// Warm state shared by the instances of one process (MPC-HC opens one file after another, each with a new
-// renderer and D3D11 device, but D3D12 devices are per-adapter singletons): the NGX core of the last graph
-// (NGX Init is ~2.6 s of a 3.3 s open) stays alive with a reference on its D3D12 device, and the next graph on
-// the same device borrows it (NgxCoreCache's own rules: same key, no live parameters, device not removed).
-// One instance at a time may use it; a second concurrent instance gets a private cache. Graph build and
-// teardown are serialised process-wide because NgxCoreCache is single-threaded by design.
-std::mutex gGraphLock;
-// F-T1 diagnostics: the instance that holds gGraphLock now (reload, close, open), read by pushcore_debugPhase.
-// gGraphHolderLock guards the pointer: it is cleared before gGraphLock is released, and an instance is deleted only
-// after it released gGraphLock, so a reader holding gGraphHolderLock always sees a live instance or none.
+// F-T1 diagnostics: the instance that holds the graph lock (warm_state.h) now (reload, close, open), read by pushcore_debugPhase.
+// gGraphHolderLock guards the pointer: it is cleared before the graph lock is released, and an instance is deleted only
+// after it released the graph lock, so a reader holding gGraphHolderLock always sees a live instance or none.
 std::mutex gGraphHolderLock;
 PushCore* gGraphHolder = nullptr;
-veyra::ngx::NgxCoreCache* gSharedCache = nullptr;   // never destroyed: no NGX shutdown during process exit
-const void* gSharedCacheUser = nullptr;
-// keeps the singleton device (and the cached core's key) valid. Never destroyed (P53): as a static, its destructor released the
-// device at DLL detach; when no graph had published a core (an open refused, e.g. a failed Video Effects open) that was the last
-// reference and the device was destroyed inside process exit: ffmpeg exited 0xC0000005 in D3D12Core (MEASURED, notes-p53).
-Microsoft::WRL::ComPtr<ID3D12Device>& gSharedDevice = *new Microsoft::WRL::ComPtr<ID3D12Device>();
-
-// P25: NVIDIA Video Effects VideoSuperRes, loaded once per process. NvVFX_Load took 2-35 s on every graph build and warm
-// reload (P21). A graph going away gives its loaded backend back (EnhanceGraph::shutdown, after its queue drained); the
-// next graph with the same size, quality, runtime and D3D12 device takes it whole: its effect, CUDA stream, shared
-// buffers and fences were made on that device and stay valid, so nothing is rebound or loaded again. A take removes the
-// entry, so two live graphs never share one (a second concurrent graph loads its own). Entries hold references on the
-// device (their shared buffers and fences), so a kept entry's device pointer cannot be reused by another device.
-// Released on device removal (give, take and pushcore close check it); kept for the process otherwise, as the NGX core
-// cache is (no CUDA/NVVFX teardown during process exit; the process ends when the player closes).
-namespace vfxpool {
-struct Entry {
-    ID3D12Device* device = nullptr;
-    std::wstring root;
-    veyra::pipeline::PushMpcVfxSrKey key;
-    veyra::pipeline::VfxSrBackend* backend = nullptr;
-};
-constexpr size_t kMax = 2;   // a graph holds at most two (the final and, under double SR, the first pass)
-std::mutex lock;
-std::vector<Entry>* entries = new std::vector<Entry>();   // never destroyed (see above)
-bool same(const veyra::pipeline::PushMpcVfxSrKey& a, const veyra::pipeline::PushMpcVfxSrKey& b) {
-    return a.inW == b.inW && a.inH == b.inH && a.outW == b.outW && a.outH == b.outH && a.quality == b.quality && a.bits == b.bits;
-}
-std::string text(const veyra::pipeline::PushMpcVfxSrKey& k) { return std::format("quality={} bits={} input={}x{} output={}x{}", k.quality, k.bits, k.inW, k.inH, k.outW, k.outH); }
-bool removed(ID3D12Device* d) { return !d || FAILED(d->GetDeviceRemovedReason()); }
-// destroys the kept entries of `device` (nullptr: all); the caller holds `lock`
-void purgeLocked(ID3D12Device* device, const char* why) {
-    for (auto it = entries->begin(); it != entries->end();) {
-        if (device && it->device != device) { ++it; continue; }
-        veyra::log::info("pushcore", std::format("VideoSuperRes kept model released ({}): {}", why, text(it->key)));
-        delete it->backend;
-        it = entries->erase(it);
-    }
-}
-void purge(ID3D12Device* device, const char* why) { std::lock_guard<std::mutex> lk(lock); purgeLocked(device, why); }
-veyra::pipeline::VfxSrBackend* take(veyra::gfx::D3D12DeviceContext& ctx, const std::wstring& root, const veyra::pipeline::PushMpcVfxSrKey& key) {
-    std::lock_guard<std::mutex> lk(lock);
-    ID3D12Device* device = ctx.device();
-    for (auto it = entries->begin(); it != entries->end(); ++it) {
-        if (it->device != device || it->root != root || !same(it->key, key)) continue;
-        if (removed(device)) { purgeLocked(device, "device removed"); return nullptr; }
-        auto* b = it->backend;
-        entries->erase(it);
-        veyra::log::info("pushcore", std::format("VideoSuperRes {} reused: model already loaded in this process (loadMs=0)", text(key)));
-        return b;
-    }
-    if (!entries->empty()) veyra::log::info("pushcore", std::format("VideoSuperRes {}: no kept model matches ({} kept), loads", text(key), entries->size()));
-    return nullptr;
-}
-void give(veyra::gfx::D3D12DeviceContext& ctx, const std::wstring& root, const veyra::pipeline::PushMpcVfxSrKey& key, veyra::pipeline::VfxSrBackend* b) {
-    std::lock_guard<std::mutex> lk(lock);
-    ID3D12Device* device = ctx.device();
-    if (!b->created() || removed(device)) {
-        veyra::log::info("pushcore", std::format("VideoSuperRes {} not kept ({})", text(key), b->created() ? "device removed" : "failed"));
-        delete b;
-        if (removed(device)) purgeLocked(device, "device removed");
-        return;
-    }
-    entries->push_back({device, root, key, b});
-    while (entries->size() > kMax) {
-        veyra::log::info("pushcore", std::format("VideoSuperRes kept model released (more than {} kept): {}", kMax, text(entries->front().key)));
-        delete entries->front().backend;
-        entries->erase(entries->begin());
-    }
-    veyra::log::info("pushcore", std::format("VideoSuperRes {} kept loaded for the next graph of this process", text(key)));
-}
-struct Install { Install() { veyra::pipeline::pushMpcVfxSrTake = &take; veyra::pipeline::pushMpcVfxSrGive = &give; } } install;
-}  // namespace vfxpool
 
 veyra::pipeline::ColorDescription describeColor(const PushCoreStreamInfo& s) {
     using namespace veyra::pipeline;
@@ -401,13 +322,13 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         veyra::log::info("pushcore", std::format("phase: {}", p));
     }
     double phaseMs() const { return std::chrono::duration<double, std::milli>(Clock::now() - Clock::time_point(Clock::duration(phaseAt.load()))).count(); }
-    // gGraphLock with the waiting and holding steps marked, and this instance recorded as the holder
+    // the graph lock (warm_state.h) with the waiting and holding steps marked, and this instance recorded as the holder
     struct GraphHold {
         PushCore* core;
         std::unique_lock<std::mutex> lk;
         GraphHold(PushCore* c, const char* waiting, const char* held) : core(c) {
             c->setPhase(waiting);
-            lk = std::unique_lock<std::mutex>(gGraphLock);
+            lk = std::unique_lock<std::mutex>(warm::graphLock);
             { std::lock_guard<std::mutex> h(gGraphHolderLock); gGraphHolder = c; }
             c->setPhase(held);
         }
@@ -1449,12 +1370,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
 
         if (!cache) {
             // first graph of this instance: take the process-wide warm cache when nobody else holds it
-            if (!(flags & PUSHCORE_FLAG_NO_WARM_CACHE) && !gSharedCacheUser) {
-                if (!gSharedCache) gSharedCache = new veyra::ngx::NgxCoreCache();
-                gSharedCacheUser = this;
+            if (auto* warmCache = (flags & PUSHCORE_FLAG_NO_WARM_CACHE) ? nullptr : warm::borrowCache(this, ctx.device())) {
                 sharedCache = true;
-                cache = gSharedCache;
-                gSharedDevice = ctx.device();
+                cache = warmCache;
             } else {
                 cache = &ownCache;
             }
@@ -2687,11 +2605,9 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
             setPhase("close: NGX core cache (keep warm or shut down)");
             checkDeviceLost();
             // P25: teardownGraph gave its VideoSuperRes back; a lost device's kept models go now
-            if (deviceLost && ctx.initialized()) vfxpool::purge(ctx.device(), "device removed");
+            if (deviceLost && ctx.initialized()) warm::purgeVfx(ctx.device(), "device removed");
             if (sharedCache) {
-                // keep the NGX core warm for the next file, unless the device is gone
-                if (deviceLost) { (void)gSharedCache->close("device-removed"); gSharedDevice.Reset(); }
-                gSharedCacheUser = nullptr;
+                warm::returnCache(deviceLost);   // the NGX core stays warm for the next file, unless the device is gone
                 sharedCache = false;
             } else {
                 ownCache.close("pushcore-close");
@@ -2725,149 +2641,6 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
 };
 
 // ---------------------------------------------------------------------------------------------
-// Fast start (PushMPC 1.0): pushcore_prewarm. The first open in a process creates the adapter's D3D12 device (~100 ms
-// with its context) and initialises CUDA with the device's primary context for VFG (~80 ms). A background thread does
-// both while the player is still connecting its filters and keeps them alive until the next open succeeded (the open
-// then holds its own references, so the device and the context are found ready) or 30 s passed.
-namespace prewarm {
-std::mutex lock;
-HANDLE release = nullptr;     // set by a successful open (or the timeout)
-bool running = false;
-std::string note;             // what the prewarm did, for the next open's log
-// pushcore_prewarm2: the NGX core as well. NGX Init (~2 s on an RTX 5090: it loads and checks every feature the driver
-// knows) needs only the D3D12 device, so it runs here, outside the graph lock, while the quick graph builds; the core is
-// published into the process-wide cache under the key the full graph will build, and the full graph borrows it.
-struct NgxJob { bool want = false; std::wstring runtimeDir; PushCoreSettings settings{}; };
-int ngxState = 0;             // 1 = an NGX Init for gSharedCache runs now (graphs wait for it in waitNgx)
-std::condition_variable ngxCv;
-void waitNgx(veyra::ngx::NgxCoreCache* cache) {
-    if (cache != gSharedCache) return;
-    std::unique_lock<std::mutex> lk(lock);
-    const auto t = Clock::now();
-    const bool waited = ngxState == 1;
-    ngxCv.wait_for(lk, std::chrono::seconds(15), [] { return ngxState != 1; });
-    if (waited) veyra::log::info("prewarm", std::format("the graph waited {:.0f} ms for the NGX core of the prewarm", msSince(t)));
-}
-std::string ngxPrewarm(veyra::gfx::D3D12DeviceContext& ctx, const NgxJob& job) {
-    using namespace veyra;
-    const auto t = Clock::now();
-    // the key EnhanceGraph builds (EnhanceGraph::initialize, the NGX core block; PushMPC keys frame generation only for DLSS-G)
-    ngx::NgxCoreCache::Key key;
-    key.device = ctx.device();
-    key.runtimeDirectory = std::filesystem::absolute(job.runtimeDir).lexically_normal().wstring();
-    engine::NrRuntime nr = engine::NrRuntime::Ampere;   // as buildFromPushMpc
-    {
-        const std::filesystem::path rt(job.runtimeDir);
-        std::error_code ec;
-        if (!std::filesystem::exists(rt / L"nr-ampere" / L"nvngx_dlssnr.dll", ec) && std::filesystem::exists(rt / L"nr-original" / L"nvngx_dlssnr.dll", ec)) nr = engine::NrRuntime::NvidiaOriginal;
-    }
-    key.nrRuntime = int(engine::currentNrRuntime(nr));
-    key.frameGeneration = false; key.fgBackend = 0; key.fgMultiplier = 1;
-    // P266: the same VSR 1.8.3 folder the graph's own NGX start lists first (EnhanceGraph resolveVsr183Directory), so a borrowed core serves 1.8.3
-    if (!GetEnvironmentVariableW(L"VEYRA_TEST_VFX_SR_LEGACY", nullptr, 0)) {   // run() calls this on NVIDIA only
-        const auto dir = pipeline::VfgBackend::runtimeDirectory(job.runtimeDir);
-        std::error_code ec;
-        if (!dir.empty() && std::filesystem::is_regular_file(std::filesystem::path(dir) / L"nvngx_vsr.dll", ec)) key.vsrDirectory = std::filesystem::absolute(dir, ec).lexically_normal().wstring();
-    }
-    const bool enabled = !ngx::FgCompatibilitySession::requested(ctx.adapter().vendorId, ctx.adapter().deviceId) &&
-                         !GetEnvironmentVariableW(L"VEYRA_TEST_DISABLE_NGX_CORE_REUSE", nullptr, 0);
-    if (!enabled) return "NGX core: not prewarmed (no core reuse on this GPU)";
-    std::ifstream ids(job.runtimeDir + L"\\..\\config\\ngx-local.json", std::ios::binary);
-    const std::string idText((std::istreambuf_iterator<char>(ids)), std::istreambuf_iterator<char>());
-    auto scan = [&idText](const char* k) {
-        const std::string needle = std::string("\"") + k + "\"";
-        size_t q = idText.find(needle);
-        if (q == std::string::npos) return std::string();
-        q = idText.find('"', idText.find(':', q + needle.size()));
-        if (q == std::string::npos) return std::string();
-        return idText.substr(q + 1, idText.find('"', q + 1) - q - 1);
-    };
-    const std::string projectId = scan("ngxProjectId"), engineVersion = scan("engineVersion");
-    if (projectId.empty()) return "NGX core: not prewarmed (ngx-local.json missing)";
-    {
-        std::lock_guard<std::mutex> g(gGraphLock);
-        if (gSharedDevice || gSharedCacheUser) return "NGX core: not prewarmed (the process already has a warm or busy core)";
-        if (!gSharedCache) gSharedCache = new ngx::NgxCoreCache();
-        std::lock_guard<std::mutex> lk(lock);
-        ngxState = 1;
-    }
-    auto host = std::make_shared<ngx::NgxCoreHost>();
-    Status st = Status::Ok;
-    const bool ok = host->initialize(ctx.device(), job.runtimeDir, projectId.c_str(), engineVersion.c_str(), st, {}, key.vsrDirectory);
-    bool published = false;
-    if (ok && gSharedCache->prepare(std::move(key), true)) {   // no graph uses the cache now: it waits in waitNgx
-        gSharedCache->publish(host);
-        gSharedDevice = ctx.device();
-        published = true;
-    }
-    host.reset();
-    {
-        std::lock_guard<std::mutex> lk(lock);
-        ngxState = 0;
-    }
-    ngxCv.notify_all();
-    return std::format("NGX core {} in {:.0f} ms", published ? "initialised and kept for the graph" : ok ? "initialised but not kept" : "did not initialise", msSince(t));
-}
-using CuInit = int(__stdcall*)(unsigned);
-using CuCount = int(__stdcall*)(int*);
-using CuGet = int(__stdcall*)(int*, int);
-using CuLuid = int(__stdcall*)(char*, unsigned*, int);
-using CuRetain = int(__stdcall*)(void**, int);
-using CuRelease = int(__stdcall*)(int);
-void run(uint64_t luid, NgxJob job) {
-    const auto t0 = Clock::now();
-    veyra::gfx::D3D12DeviceContext ctx;
-    veyra::Status status = veyra::Status::Ok;
-    veyra::gfx::DeviceContextDesc dd;
-    dd.commandSlotCount = 1;
-    dd.requiredLuid = luid;
-    const bool d3d = ctx.initialize(dd, status), nvidia = d3d && pm::NvidiaRuntimes(pm::FamilyOf(ctx.adapter().vendorId, ctx.adapter().description));
-    const double d3dMs = msSince(t0);
-    int cuDevice = -1; CuRelease cuRelease = nullptr; double cudaMs = -1;
-    if (nvidia) {
-        const auto t1 = Clock::now();
-        if (HMODULE cu = LoadLibraryExW((system32() / L"nvcuda.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
-            auto init = reinterpret_cast<CuInit>(GetProcAddress(cu, "cuInit"));
-            auto count = reinterpret_cast<CuCount>(GetProcAddress(cu, "cuDeviceGetCount"));
-            auto get = reinterpret_cast<CuGet>(GetProcAddress(cu, "cuDeviceGet"));
-            auto getLuid = reinterpret_cast<CuLuid>(GetProcAddress(cu, "cuDeviceGetLuid"));
-            auto retain = reinterpret_cast<CuRetain>(GetProcAddress(cu, "cuDevicePrimaryCtxRetain"));
-            cuRelease = reinterpret_cast<CuRelease>(GetProcAddress(cu, "cuDevicePrimaryCtxRelease_v2"));
-            int n = 0;
-            if (init && count && get && getLuid && retain && cuRelease && init(0) == 0 && count(&n) == 0) {
-                for (int i = 0; i < n && cuDevice < 0; ++i) {
-                    int dev = -1; uint64_t l = 0; unsigned node = 0;
-                    if (get(&dev, i) != 0 || getLuid(reinterpret_cast<char*>(&l), &node, dev) != 0) continue;
-                    void* c = nullptr;   // the LUID bytes as DXGI has them (LowPart, then HighPart)
-                    if (l == ctx.adapter().luid && retain(&c, dev) == 0) cuDevice = dev;
-                }
-            }
-            cudaMs = msSince(t1);
-        }
-    }
-    {   // logged by the next open (the log file is opened there)
-        std::lock_guard<std::mutex> lk(lock);
-        note = std::format("fast start: D3D12 device {} in {:.0f} ms, CUDA primary context {} ({:.0f} ms), adapter {}",
-            d3d ? "ready" : "failed", d3dMs, cuDevice >= 0 ? "retained" : "not used", cudaMs, d3d ? pm::stored::Bytes(ctx.adapter().description) : std::string("-"));
-    }
-    if (nvidia && job.want) {
-        const std::string n = ngxPrewarm(ctx, job);
-        std::lock_guard<std::mutex> lk(lock);
-        note += "; " + n;
-    }
-    WaitForSingleObject(release, 30000);
-    if (cuDevice >= 0 && cuRelease) cuRelease(cuDevice);
-    if (ctx.initialized()) ctx.shutdown();
-    std::lock_guard<std::mutex> lk(lock);
-    running = false;
-}
-void done() {   // a successful open: it holds its own references now
-    std::lock_guard<std::mutex> lk(lock);
-    if (running && release) SetEvent(release);
-}
-}  // namespace prewarm
-
-// ---------------------------------------------------------------------------------------------
 // C ABI
 extern "C" {
 
@@ -2893,30 +2666,10 @@ __declspec(dllexport) int pushcore_debugPhase(PushCore* core, char* buffer, uint
 }
 
 // the player's filter is going away: nothing of the prewarm may stay (thread, device, CUDA context)
-int pushcore_prewarmRelease(void) { try { prewarm::done(); } catch (...) {} return PUSHCORE_OK; }
-static int startPrewarm(uint64_t adapterLuid, prewarm::NgxJob job) {
-    try {
-        veyra::pipeline::pushMpcBeforeNgxCore = &prewarm::waitNgx;
-        std::lock_guard<std::mutex> lk(prewarm::lock);
-        if (prewarm::running) return PUSHCORE_OK;
-        if (!prewarm::release) prewarm::release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!prewarm::release) return PUSHCORE_ERROR;
-        ResetEvent(prewarm::release);
-        prewarm::running = true;
-        std::thread([adapterLuid, job] {
-            try { prewarm::run(adapterLuid, job); }
-            catch (...) {
-                std::lock_guard<std::mutex> l(prewarm::lock);
-                prewarm::running = false;
-                if (prewarm::ngxState == 1) { prewarm::ngxState = 0; prewarm::ngxCv.notify_all(); }
-            }
-        }).detach();
-        return PUSHCORE_OK;
-    } catch (...) { return PUSHCORE_ERROR; }
-}
-int pushcore_prewarm(uint64_t adapterLuid) { return startPrewarm(adapterLuid, {}); }
+int pushcore_prewarmRelease(void) { try { warm::releasePrewarm(); } catch (...) {} return PUSHCORE_OK; }
+int pushcore_prewarm(uint64_t adapterLuid) { return warm::startPrewarm(adapterLuid, {}); }
 int pushcore_prewarm2(const PushCoreConfig* config, const PushCoreSettings* settings, uint64_t adapterLuid) {
-    prewarm::NgxJob job;
+    warm::PrewarmJob job;
     try {
         if (config && config->structSize >= sizeof(PushCoreConfig) && settings && copySettings(settings, job.settings)) {
             const PushCoreSettings& ps = job.settings;
@@ -2930,7 +2683,7 @@ int pushcore_prewarm2(const PushCoreConfig* config, const PushCoreSettings* sett
             }
         }
     } catch (...) { job.want = false; }
-    return startPrewarm(adapterLuid, job);
+    return warm::startPrewarm(adapterLuid, job);
 }
 
 static std::atomic<int> gOpenInstances{0};   // host process GPU priority goes back to Normal with the last one
@@ -3018,7 +2771,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
             const auto preflight = moduleDirectory() / L"pushcore_hip_preflight.exe";
             if (std::filesystem::exists(preflight)) veyra::pipeline::amdhip::setPreflightExecutable(preflight.wstring());
         }
-        { std::lock_guard<std::mutex> lk(prewarm::lock); if (!prewarm::note.empty()) { veyra::log::info("prewarm", prewarm::note); prewarm::note.clear(); } }
+        warm::logPrewarm();
         veyra::log::info("pushcore", std::format("open root={} shaders={} runtime={} data={}", pm::stored::Bytes(root.wstring()),
                                                  pm::stored::Bytes(veyra::runtime::shaderDirectory().wstring()), pm::stored::Bytes(core->runtimeDir), pm::stored::Bytes(core->dataDir)));
         int built = core->openDevices(device);
@@ -3042,8 +2795,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         }
         if (!(core->flags & PUSHCORE_FLAG_NO_WARMUP)) core->warmUp();
         core->setPhase("idle");
-        prewarm::done();
-        veyra::pipeline::pushMpcBeforeNgxCore = &prewarm::waitNgx;
+        warm::openDone();
         veyra::Logger::instance().flush();   // the open's timeline on disk now (a player's fast exit skips the buffered rest)
         ++gOpenInstances;
         core->description += std::format("; GPU priority class {}", veyra::gfx::gpuPriorityStatus().actual);
