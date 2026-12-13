@@ -1398,7 +1398,7 @@ void CPushMpcFilter::AutoLoop()
         if (!inputs && routeDue) {
             // the route's own switch (an upgrade back after the disarm still meets the "did not hold" check below)
             const auto it = up ? m_failedUpgrades.find(GraphKey(next)) : m_failedUpgrades.end();
-            if (it != m_failedUpgrades.end() && QpcMs(q - it->second) < pm::step::kParams.failedUpgradeBarMs) {
+            if (it != m_failedUpgrades.end() && pm::step::FailedUpgradeBarred(true, QpcMs(q - it->second))) {
                 recTag(pm::kActUpgradeFailed), Log(std::format("Auto ({}): the upgrade to {} did not hold within the last 5 minutes: the choice stays ({})", routeWhy, Narrow(GraphKey(next)), Narrow(GraphKey(cur))));
                 m_routeSeen.Take(rw);
                 continue;
@@ -1418,11 +1418,8 @@ void CPushMpcFilter::AutoLoop()
             // CAD-13: a due swap retry is not paced either)
             int64_t graphQpc;
             { std::lock_guard<std::mutex> lk(m_autoLock); graphQpc = m_graphQpc; }
-            if (QpcMs(q - graphQpc) < pm::step::kParams.graphWaitMs || (m_lastCostChangeQpc && QpcMs(q - m_lastCostChangeQpc) < pm::step::kParams.costChangeWaitMs)) continue;
-            if (up) {
-                if (c.predictedMs > c.budgetMs * pm::step::kParams.upgradeBudgetFrac) continue;
-                if (auto it = m_failedUpgrades.find(GraphKey(next)); it != m_failedUpgrades.end() && QpcMs(q - it->second) < pm::step::kParams.failedUpgradeBarMs) continue;
-            }
+            const auto it = up ? m_failedUpgrades.find(GraphKey(next)) : m_failedUpgrades.end(); const bool failed = it != m_failedUpgrades.end();
+            if (pm::step::CostPathWaits({ QpcMs(q - graphQpc), m_lastCostChangeQpc != 0, QpcMs(q - m_lastCostChangeQpc), up, c.predictedMs, c.budgetMs, failed, failed ? QpcMs(q - it->second) : 0.0 })) continue;
             m_lastCostChangeQpc = q;
         }
         // OSD-M2: the one decision record names this switch for the log and the on-screen change line (no second chain)

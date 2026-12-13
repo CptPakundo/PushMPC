@@ -101,6 +101,15 @@ inline PlanMove PlanMoveOf(const PushCoreSettings& cur, const PushCoreSettings& 
                          LateralRank(cur) >= 0 && LateralTrade(LateralRank(cur), LateralRank(next), int(cur.srQuality), int(next.srQuality));
     return { lateral, !growStep && !lateral && IsUpgrade(cur, next) };
 }
+// lifted from the tick (values: kParams data): a graph whose upgrade did not hold is barred for a while (the route's and the cost path's
+// check); the measured-cost path waits on a young graph, after a recent cost change, and for an upgrade over the budget's share or barred
+inline bool FailedUpgradeBarred(bool failed, double sinceMs) { return failed && sinceMs < kParams.failedUpgradeBarMs; }
+struct CostWaitFacts { double sinceGraphMs; bool costChanged; double sinceCostMs; bool up; double predictedMs, budgetMs; bool failed; double sinceFailedMs; };
+inline bool CostPathWaits(const CostWaitFacts& f)
+{
+    return f.sinceGraphMs < kParams.graphWaitMs || (f.costChanged && f.sinceCostMs < kParams.costChangeWaitMs) ||
+           (f.up && (f.predictedMs > f.budgetMs * kParams.upgradeBudgetFrac || FailedUpgradeBarred(f.failed, f.sinceFailedMs)));
+}
 // P583 (E): until an arm / disarm held kRouteDwellMs, Decide sees the route term Auto last settled on. counted: the route counts now;
 // seenCounted: what the last settled choice counted. True: Decide sees the settled term, not the live one. Steps the dwell every tick
 struct RouteTermFacts { bool counted, seenCounted; double nowMs; };

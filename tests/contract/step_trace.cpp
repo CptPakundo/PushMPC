@@ -948,6 +948,7 @@ LOGIC_MODULE(step_gates)
     const auto held = [](bool armed, double ms, pm::LadderPos p) { return pm::UpgradeDidNotHold(armed, ms, p); };
     const auto late = [](int64_t up, int64_t ad, bool same) { return pm::UpgradeWatchStart(up, ad, same) == ad; };
     const auto mv = [](uint32_t mult, uint32_t backend, uint32_t q, uint32_t sr, uint32_t srQ, bool grow) { PushCoreSettings c{}, n{}; c.multiplier = 3; c.vfgQuality = 1; c.sr = 1; c.srQuality = 3; n.multiplier = mult; n.fgBackend = backend; n.vfgQuality = q; n.sr = sr; n.srQuality = srQ; return pm::step::PlanMoveOf(c, n, grow); };
+    const auto& K = pm::step::kParams; const auto cw = [&K](double g, bool cc, double cs, bool up, double pred, bool failed, double fs) { return pm::step::CostPathWaits({ g, cc, cs, up, pred, 100.0, failed, fs }); };
     const auto hk = [](bool inputs, bool swap, uint32_t mult) { PushCoreSettings c{}, n{}; c.multiplier = 3; c.holdFlags = 1; n.multiplier = mult; n.holdFlags = 9; const pm::HoldsKeepOut o = pm::HoldsKeep(c, n, inputs, swap); return std::pair{ o, n.holdFlags }; };
     const double mid = (pm::step::kParams.upgradeWatchFromMs + pm::step::kParams.upgradeWatchMs) / 2;
     const YesNoRow yn[] = {
@@ -1022,6 +1023,13 @@ LOGIC_MODULE(step_gates)
         { "lateral: not to another method", mv(3, 2, 0, 1, 4, false).lateral, false },
         { "lateral: not without the upscaler", mv(3, 0, 0, 0, 4, false).lateral, false },
         { "up: a higher FG quality alone", mv(3, 0, 2, 1, 3, false).up, true },
+        { "cost waits: none at every bound (graph, cost change, budget share, failed bar)", cw(K.graphWaitMs, true, K.costChangeWaitMs, true, 100.0 * K.upgradeBudgetFrac, true, K.failedUpgradeBarMs), false },
+        { "cost waits: a young graph", cw(K.graphWaitMs - 1, false, 0, false, 0, false, 0), true },
+        { "cost waits: a recent cost change", cw(K.graphWaitMs, true, K.costChangeWaitMs - 1, false, 0, false, 0), true },
+        { "cost waits: no cost change yet, no failed try", cw(K.graphWaitMs, false, 0, true, 0, false, 0), false },
+        { "cost waits: an upgrade over the budget's share", cw(K.graphWaitMs, false, 0, true, 100.0 * K.upgradeBudgetFrac + 1, false, 0), true },
+        { "cost waits: no upgrade, over the share and barred, goes", cw(K.graphWaitMs, false, 0, false, 100, true, 0), false },
+        { "cost waits: an upgrade whose try failed, barred", cw(K.graphWaitMs, false, 0, true, 0, true, K.failedUpgradeBarMs - 1), true },
         { "holds alone: through the swap, unchanged", hk(false, true, 3).first.swap && hk(false, true, 3).second == 9, true },
         { "holds alone, no swap: kept as they run", hk(false, false, 3).first.kept && hk(false, false, 3).second == 1, true },
         { "holds alone beside an input change: nothing", hk(true, false, 3).first.kept || hk(true, false, 3).first.swap, false },
