@@ -86,5 +86,6 @@
     "reading a stored setting by name": {"owner": ["logic/settings/stored.h", "platform/store/"], "marker": "\\b(ReadSetting|ReadUnlockSetting|RegFilterStr|RegFilterDword|ReadDw|ReadB|ReadS)\\s*\\(", "plan": "b03-b06, b08 (design-read-2 #2c, #5)"},
     "parsing by hand": {"owner": ["logic/settings/", "platform/store/"], "marker": "\\b(getopt(_long)?|strtok(_r|_s)?|wcstok(_s)?|[sv]?s?w?scanf(_s)?|strto(u?ll?|u?l|d|f|ld)|wcsto(u?ll?|u?l|d|f|ld)|LowerAscii|TrimAscii)\\s*\\(|\\b(inline|static)\\s+[\\w:<>]+\\s+Parse\\w*\\s*\\(|\\b(bool|int|long|float|double|unsigned)\\s+(Parse\\w*|ApplyArgs?)\\s*\\([^)]*\\b(w?string|string_view|w?char|wchar_t)\\b|\\b\\w+\\s+Decide\\w*\\s*\\(\\s*(const\\s+)?(std::)?w?string\\b", "plan": "b03-b06"}
   },
-  "copies": {"tokens": 100, "skip": "^$", "report": 40}
+  "copies": {"tokens": 100, "skip": "^$", "report": 40},
+  "watch": {"logic/": ["base/"]}
 }
