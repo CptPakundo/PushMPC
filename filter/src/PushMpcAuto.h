@@ -184,7 +184,6 @@ inline int NrMemoStart(int memoState, int64_t memoFile, int64_t file, bool nrAut
 // per shot). Before it has decided, Auto keeps the animation extras off. kAnimationHeldShare is pushcore's whole-frame
 // held share, kept for the log only.
 inline constexpr double kAnimationHeldShare = 0.20;
-inline constexpr uint32_t kHeldShareMinTested = 96;   // log only: the held share is read from this many tested frames on (~4 s at 24 fps)
 // P264: mid-play, a content class the running plan was not made with changes the plan only once SETTLED. P258's check
 // (the latest 0.5 s window's probability) was ~0.9-1.0 right after any flip, since a flip needs several confident
 // windows (P262: pk-a's wrong "not drawn" passed at 92 % and turned back 12 s later). Settledness is now a running
