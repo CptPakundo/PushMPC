@@ -448,9 +448,9 @@ static void Prepare(pm_pc* pc, const pm_pc_cfg* cfg)
     pc->testOpenMaxK = cfg->warp == 1 ? _wtoi(EnvStr(L"PUSHMPC_TEST_PC_OPEN_MAX_K").c_str()) : 0;
     const bool testNoAnime = cfg->warp == 1 && EnvStr(L"PUSHMPC_TEST_PC_NO_ANIME_SR") == L"1";   // the same, for the guard's row: a GPU without the anime upscaler
     // the caller's Smoother and Steady logos (their interface integers, kAbi_*): Auto keeps the PushMPC setting; a multiplier
-    // above the core's own ceiling (16 with PUSHCORE_FEATURE_VFG16, else 8) is that ceiling
-    s.smoother = pm::wire::Over(pm::settings::kAbi_smoother, std::min(cfg->smoother, pm::CapsOf(CoreHost::Get().Features()).vfg), s.smoother);
-    s.hudLock = pm::wire::Over(pm::settings::kAbi_hudLock, cfg->hud_lock, s.hudLock);
+    // above the core's own ceiling (16 with PUSHCORE_FEATURE_VFG16, else 8) is that ceiling; an integer neither row names is logged once
+    const bool legal = pm::wire::Over(pm::settings::kAbi_smoother, std::min(cfg->smoother, pm::CapsOf(CoreHost::Get().Features()).vfg), s.smoother);
+    pm::wire::TellOnce(pm::wire::Over(pm::settings::kAbi_hudLock, cfg->hud_lock, s.hudLock) && legal, [&] { Log("VLC: Smoother " + std::to_string(cfg->smoother) + " / Steady logos " + std::to_string(cfg->hud_lock) + ": not legal, the PushMPC settings run"); });
     pm::Gpu& g = pc->g;
     PushCoreCaps caps;
     g = pm::GpuOf(host.Caps(caps) ? &caps : nullptr, host.Features(), host.Features2(), [](const char* t) { return Widen(t); });

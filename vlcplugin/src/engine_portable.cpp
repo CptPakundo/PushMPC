@@ -115,7 +115,7 @@ static void SetErr(char *err, size_t n, const std::string &s)
     if (err && n) { std::snprintf(err, n, "%s", s.c_str()); }
 }
 // HUD Lock: pm_engine_cfg::hud_lock -> pushmpc::hud::Mode (0 off, 1 on, 2 Auto), and its name
-static int HudMode(int pm) { return pmvs::hudlock::FromTri(pm::wire::FromAbi(pm::settings::kAbi_hudLock, pm)); }   // as Kodi's engine
+static int HudMode(int pm) { int v = pm::wire::kUnset; pm::wire::FromAbi(pm::settings::kAbi_hudLock, pm, v); return pmvs::hudlock::FromTri(v); }   // as Kodi's engine
 static const char *HudName(int pm) { return pmvs::hudlock::ModeName(HudMode(pm)); }
 
 #ifdef PMVS_GPU

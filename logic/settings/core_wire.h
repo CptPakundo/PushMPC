@@ -4,6 +4,7 @@
 // the slice zero, so default settings give the struct every host built before the wire. The core's eabi::Resolve stays the
 // one clamp; the contract (tests/contract/core_wire.cpp) proves every word of the table survives it.
 #pragma once
+#include <atomic>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -45,29 +46,30 @@ inline constexpr bool Decode(const settings::Code* c, int n, int row, int code, 
     for (int i = 0; i < n; ++i) if (c[i].saved == code) { v = kUnset; Parse(settings::kTable[row], std::string_view(c[i].word), v); return true; }
     return false;
 }
-// a Kodi row's saved integer as the row's value: the one way Kodi's add-on codes enter; a row without codes keeps the integer;
-// one outside the list: kept when the row holds it (a ranged number), else the Kodi row's default
-inline constexpr int FromKodi(const settings::KodiRow& k, int saved) {
-    if (!k.codes) return saved;
-    if (int v = kUnset; Decode(k.codes, k.nCodes, k.row, saved, v)) return v;
-    return Legal(settings::kTable[k.row], saved) ? saved : saved == k.def ? kUnset : FromKodi(k, k.def);
+// an integer from outside (Kodi's saved codes, an engine interface's) as the row's value: a listed code's word, a value the row
+// holds as itself; false = not legal (v untouched): the host logs it once (TellOnce) and runs its own default, never silently
+inline constexpr bool FromCode(const settings::Code* c, int n, int row, int code, int& v) {
+    return Decode(c, n, row, code, v) || (Legal(settings::kTable[row], code) && (v = code, true));
 }
+// a Kodi row's saved integer (the one way Kodi's add-on codes enter)
+inline constexpr bool FromKodi(const settings::KodiRow& k, int saved, int& v) { return FromCode(k.codes, k.nCodes, k.row, saved, v); }
 // the engines' C interface integer of a row (the abi column, kAbi_<field>: pm_pc_cfg, pm_engine_cfg, the portable and NVIDIA
-// Smoother) both ways: a listed word's code, a number the row holds as itself; a value the row does not hold goes as Auto's code,
-// an integer no code or value names comes back as kUnset
-inline constexpr int FromAbi(const settings::Abi& a, int code) { int v = kUnset; return Decode(a.codes, a.nCodes, a.row, code, v) ? v : Legal(settings::kTable[a.row], code) ? code : kUnset; }
+// Smoother) both ways: a listed word's code, a number the row holds as itself. ToAbi takes a row value already checked where it
+// entered (FromKodi, stored::Parse): Auto goes as Auto's code, any other value without a code as itself
+inline constexpr bool FromAbi(const settings::Abi& a, int code, int& v) { return FromCode(a.codes, a.nCodes, a.row, code, v); }
 inline constexpr int ToAbi(const settings::Abi& a, int v) {
-    if (v != kUnset && !Legal(settings::kTable[a.row], v)) v = kUnset;
-    for (int i = 0; i < a.nCodes; ++i) if (FromAbi(a, a.codes[i].saved) == v) return a.codes[i].saved;
+    for (int i = 0; i < a.nCodes; ++i) if (int w = kUnset; FromAbi(a, a.codes[i].saved, w) && w == v) return a.codes[i].saved;
     return v;
 }
-// a receiver's setting under an interface integer: the value it names, else (Auto, an unknown integer) the stored setting stays
-inline constexpr int Over(const settings::Abi& a, int code, int stored) { const int v = FromAbi(a, code); return v == kUnset ? stored : v; }
+// a receiver's setting under an interface integer: the value it names (Auto: the stored setting stays); false = not legal
+inline constexpr bool Over(const settings::Abi& a, int code, int& stored) { int v = kUnset; if (!FromAbi(a, code, v)) return false; if (v != kUnset) stored = v; return true; }
+// a host's report of a value the wire found not legal: once per call site (each lambda its own flag), so it is never silent, never a flood
+template <class Log> void TellOnce(bool legal, Log&& log) { static std::atomic<bool> told{false}; if (!legal && !told.exchange(true)) log(); }
 // the row's value of an option word of a Kodi row (kKodiCodes_<field>); a word the Kodi row does not offer does not compile
 consteval int Value(const settings::KodiRow& k, const char* w) {
     int i = 0;
     for (; i < k.nCodes; ++i) { const char *a = k.codes[i].word, *b = w; while (*a && *a == *b) ++a, ++b; if (*a == *b) break; }
-    return FromKodi(k, k.codes[i].saved);
+    int v = kUnset; FromKodi(k, k.codes[i].saved, v); return v;
 }
 template <class C> bool Parse(const Row& r, std::basic_string_view<C> w, int& out) { return Parse(settings::kTable[r.desc], w, out); }
 // the row's registry value name / plugin option (the settings table's key, ASCII; Name narrow, Key wide)

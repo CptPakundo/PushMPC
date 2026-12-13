@@ -38,7 +38,8 @@ extern "C" pm_engine *pm_engine_open(const pm_engine_cfg *cfg, char *err, size_t
     if (!e) { SetErr(err, errsize, "pm_engine: out of memory"); return nullptr; }
     pmvs::portable::Config c;
     c.width = cfg->width; c.height = cfg->height; c.bits = cfg->bits; c.threads = cfg->threads; c.quality = cfg->quality;
-    c.hudLock = pmvs::hudlock::FromTri(pm::wire::FromAbi(pm::settings::kAbi_hudLock, cfg->hud_lock));   // HUD Lock in the CPU engine (hud::Mode)
+    int hud = pm::wire::kUnset; pm::wire::FromAbi(pm::settings::kAbi_hudLock, cfg->hud_lock, hud);   // the host's ToAbi code (no unknown one is made)
+    c.hudLock = pmvs::hudlock::FromTri(hud);   // HUD Lock in the CPU engine (hud::Mode)
     std::string why;
     if (!e->eng.Configure(c, why)) { SetErr(err, errsize, why); delete e; return nullptr; }
     e->width = cfg->width; e->height = cfg->height; e->bits = cfg->bits;
