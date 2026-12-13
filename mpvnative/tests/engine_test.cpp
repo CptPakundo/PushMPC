@@ -44,13 +44,15 @@ static int g_fail = 0;
 
 #ifdef _WIN32   // the D3D11 backend's piece, built with it
 #include "../engine/assumed_gpu.h"
-// mpv's adapter judged when pushcore_capabilities does not answer: the same family as the filter's (caps.h FamilyOf), so older
-// Radeons (RX 580, RX 640) are Radeon, not RX 5000 / RX 6000; RX 5700 XT stays RX 5000
+#include "../../platform/gpu/adapter.h"
+// mpv's adapter judged when pushcore_capabilities does not answer, through the one adapter read (its DXGI description -> family):
+// the same family as the filter's (caps.h FamilyOf), so older Radeons (RX 580, RX 640) are Radeon, not RX 5000 / RX 6000; RX 5700 XT stays RX 5000
 static void TestAssumedGpu()
 {
     const struct { const wchar_t* name; uint32_t want; } rows[] = { { L"AMD Radeon RX 580", pm::kAmdOther }, { L"AMD Radeon RX 640", pm::kAmdOther }, { L"AMD Radeon RX 5700 XT", pm::kRdna1 } };
     for (const auto& r : rows) {
-        const uint32_t got = pme::AssumeGpu(true, 0x1002, r.name).family;
+        DXGI_ADAPTER_DESC1 d{}; d.VendorId = pm::gpu::kRxVendor; wcsncpy_s(d.Description, r.name, _TRUNCATE);
+        const uint32_t got = pme::AssumeGpu(pm::GpuAdapterOf(d).family).family;
         CHECK(got == r.want, "assumed GPU %ls: family %ls, want %ls", r.name, pm::FamilyName(got), pm::FamilyName(r.want));
     }
 }

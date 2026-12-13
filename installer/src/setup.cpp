@@ -18,12 +18,12 @@
 #include "resource.h"
 #include "../../pushmpc/include/pushmpc/pm_names_c.h"   // PM_kProductName_W, PM_DATA_FOLDER_W (names table)
 #include "../../pushmpc/include/pushmpc/pm_players.h"   // the players table (schema/players.json): how each player is found
+#include "../../platform/gpu/adapter.h"   // the graphics adapters (DXGI) and their family
 
 #include <windowsx.h>
 #include <commctrl.h>
 #include <algorithm>
 #include <shellapi.h>
-#include <dxgi.h>
 #include <thread>
 #include <cwctype>
 
@@ -222,32 +222,16 @@ std::wstring FoundLog(const std::vector<Found>& all, bool dshow) {
     for (auto& f : all) if (GroupOf(*f.row) == Group::Mpv) s += (s.empty() ? L"" : L", ") + Label(f, all) + L" (" + f.exe + L")";
     return L"mpv-family players: " + (s.empty() ? std::wstring(L"none") : s) + (g_payload.vsplugin ? L"" : L"; this setup has no mpv route component");
 }
+// the first hardware adapter's name (the platform's adapter read; Windows' software adapter skipped)
 std::wstring GpuName() {
-    IDXGIFactory1* f = nullptr;
-    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&f)))) return {};
-    std::wstring name;
-    IDXGIAdapter1* a = nullptr;
-    for (UINT i = 0; f->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
-        DXGI_ADAPTER_DESC1 d{}; a->GetDesc1(&d); a->Release();
-        if (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
-        name = d.Description; break;
-    }
-    f->Release();
-    return name;
+    for (const GpuAdapter& a : GpuAdapters()) if (!a.software) return a.name;
+    return {};
 }
 // size of Veyra's runtime package a first install downloads: the script takes the NVIDIA package when any video
 // controller is NVIDIA's, else the AMD one (pushmpc-install.ps1 Resolve-GpuVendor and its download step)
 std::wstring RuntimeDownloadSize() {
-    IDXGIFactory1* f = nullptr;
-    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&f)))) return L"about 760 to 960 MB";
     bool any = false, nvidia = false;
-    IDXGIAdapter1* a = nullptr;
-    for (UINT i = 0; f->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
-        DXGI_ADAPTER_DESC1 d{}; a->GetDesc1(&d); a->Release();
-        if (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
-        any = true; if (d.VendorId == 0x10DE) nvidia = true;
-    }
-    f->Release();
+    for (const GpuAdapter& a : GpuAdapters()) if (!a.software) { any = true; nvidia = nvidia || NvidiaRuntimes(a.family); }
     return !any ? L"about 760 to 960 MB" : nvidia ? L"about 760 MB" : L"about 960 MB";
 }
 std::string InstalledVersion() { return ReadManifest(JoinPath(g_installDir, L"filter")).get("version"); }
