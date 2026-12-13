@@ -186,7 +186,7 @@ void CPushMpcFilter::AdmissionTick()
     const pm::step::Posted posted = pm::step::PostTake(m_admPosted, pm::LadderUnpack(m_ladSeen).epoch);   // a05: what other threads posted since the last tick; R2: a post of a newer graph word than the one read above stays for that graph's tick
     m_admGrace = pm::step::TakePosted(m_ev, m_admGrace, posted);
     if (posted.swapStart) { m_admSwapLogs = 0; m_admSwapWins = 0; m_admSwapLate = 0; }   // P278: the swap's excuse counts start again
-    pm::AdmRec rec; rec.graceIn = m_admGrace; rec.histIn = m_ev.histN; rec.goodIn = m_ev.good;   // S2a: the record (log-only): state at entry
+    pm::AdmRec rec;   // S2a: the record (log-only); S2b: its entry state is the one the beside-call's entry is given (snap, below)
     {
         pm::LadderCtl nc = ladTop.nc;
         // P683: the cost terms compare against the word just read (P721: a new graph keeps its ask, a source change clears it; a re-seeded ask
@@ -327,7 +327,11 @@ void CPushMpcFilter::AdmissionTick()
     // state before its entry (refreshed after the rung-2 poll); this composition decides, a differing reason or feed is logged with the
     // entry's time (the 1st, 2nd, 4th, ... mismatch); a store lost to a new graph is not comparable
     pm::step::TickFacts tf; tf.flushed = flushed;
-    pm::step::TickState sh{ m_ev, m_pace, m_rungs, m_admBusyRun };
+    pm::step::TickState sh; sh.busyRun = m_admBusyRun;
+    // S2b: the entry's state and the record's entry state in one place (after the tick top's Commits; again after the rung-2 poll, where
+    // m_admGrace is the grace the window step reads): a replay of the record feeds the entry what the beside-call fed it
+    const auto snap = [&] { sh.e = m_ev; sh.p = m_pace; sh.r = m_rungs; rec.graceIn = m_admGrace; rec.histIn = m_ev.histN; rec.goodIn = m_ev.good; };
+    snap();
     bool storeLost = false;
     auto shadow = [&](const char* why, int feed) {
         if (storeLost) { ++m_tickShadow.lost; return; }
@@ -440,7 +444,7 @@ void CPushMpcFilter::AdmissionTick()
         m_rung2Avail = avail;
         if (!avail && m_rungs.ctl.pos.rung2On) if (const pm::step::Plan lost = pm::step::PlanRung2Lost(m_rungs); LadderStore(lost.ctl)) { pm::step::Commit(m_ev, m_pace, m_rungs, lost, q, QpcFreq()); Log("FG ladder: rung 2 -> normal model (the fast model is not loaded on this graph; level 0 was already sent) [P497]"); }
     }
-    sh.e = m_ev; sh.p = m_pace; sh.r = m_rungs;   // a10: the entry's state after the rung-2 poll's commit
+    snap();   // a10: the entry's state after the rung-2 poll's commit
     {
         // P663: the half-step from its sources (k = the running graph k, one load; a busy-lock window uses the last locked
         // stats while the ladder epoch is the same). P667: the half is on (LadderAvailRoundA reads m_ladHalfPub with m_ladHalfFor)
