@@ -93,7 +93,7 @@ v- | SdrToHdr=SZ:"ON" | load sdrToHdr=On | save SdrToHdr=SZ:"On" | reload same
 v- | SdrToHdr=SZ:"0" | load sdrToHdr=Off | save SdrToHdr=SZ:"Off" | reload same
 v- | SdrToHdr=SZ:"1" | load sdrToHdr=On | save SdrToHdr=SZ:"On" | reload same
 v- | SdrToHdr=SZ:"2" | load - | save - | reload same
-v- | SdrToHdr=SZ:"yes" | load - | save - | reload same
+v- | SdrToHdr=SZ:"yes" | load sdrToHdr=On | save SdrToHdr=SZ:"On" | reload same
 v- | SdrToHdr=SZ:"" | load - | save - | reload same
 v- | SdrToHdr=SZ:"junk" | load - | save - | reload same
 v- | SdrToHdr=DWORD:0 | load sdrToHdr=Off | save SdrToHdr=SZ:"Off" | reload same
@@ -110,7 +110,7 @@ v- | Deband=SZ:"ON" | load deband=On | save Deband=SZ:"On" | reload same
 v- | Deband=SZ:"0" | load deband=Off | save Deband=SZ:"Off" | reload same
 v- | Deband=SZ:"1" | load deband=On | save Deband=SZ:"On" | reload same
 v- | Deband=SZ:"2" | load - | save - | reload same
-v- | Deband=SZ:"yes" | load - | save - | reload same
+v- | Deband=SZ:"yes" | load deband=On | save Deband=SZ:"On" | reload same
 v- | Deband=SZ:"" | load - | save - | reload same
 v- | Deband=SZ:"junk" | load - | save - | reload same
 v- | Deband=DWORD:0 | load deband=Off | save Deband=SZ:"Off" | reload same
@@ -127,7 +127,7 @@ v- | GrainRemoval=SZ:"ON" | load grainRemoval=On | save GrainRemoval=SZ:"On" | r
 v- | GrainRemoval=SZ:"0" | load grainRemoval=Off | save GrainRemoval=SZ:"Off" | reload same
 v- | GrainRemoval=SZ:"1" | load grainRemoval=On | save GrainRemoval=SZ:"On" | reload same
 v- | GrainRemoval=SZ:"2" | load - | save - | reload same
-v- | GrainRemoval=SZ:"yes" | load - | save - | reload same
+v- | GrainRemoval=SZ:"yes" | load grainRemoval=On | save GrainRemoval=SZ:"On" | reload same
 v- | GrainRemoval=SZ:"" | load - | save - | reload same
 v- | GrainRemoval=SZ:"junk" | load - | save - | reload same
 v- | GrainRemoval=DWORD:0 | load grainRemoval=Off | save GrainRemoval=SZ:"Off" | reload same
@@ -144,7 +144,7 @@ v- | SubtitleHold=SZ:"ON" | load subtitleHold=On | save SubtitleHold=SZ:"On" | r
 v- | SubtitleHold=SZ:"0" | load subtitleHold=Off | save SubtitleHold=SZ:"Off" | reload same
 v- | SubtitleHold=SZ:"1" | load subtitleHold=On | save SubtitleHold=SZ:"On" | reload same
 v- | SubtitleHold=SZ:"2" | load - | save - | reload same
-v- | SubtitleHold=SZ:"yes" | load - | save - | reload same
+v- | SubtitleHold=SZ:"yes" | load subtitleHold=On | save SubtitleHold=SZ:"On" | reload same
 v- | SubtitleHold=SZ:"" | load - | save - | reload same
 v- | SubtitleHold=SZ:"junk" | load - | save - | reload same
 v- | SubtitleHold=DWORD:0 | load subtitleHold=Off | save SubtitleHold=SZ:"Off" | reload same
@@ -161,7 +161,7 @@ v- | HudLock=SZ:"ON" | load hudLock=On | save HudLock=SZ:"On" | reload same
 v- | HudLock=SZ:"0" | load hudLock=Off | save HudLock=SZ:"Off" | reload same
 v- | HudLock=SZ:"1" | load hudLock=On | save HudLock=SZ:"On" | reload same
 v- | HudLock=SZ:"2" | load - | save - | reload same
-v- | HudLock=SZ:"yes" | load - | save - | reload same
+v- | HudLock=SZ:"yes" | load hudLock=On | save HudLock=SZ:"On" | reload same
 v- | HudLock=SZ:"" | load - | save - | reload same
 v- | HudLock=SZ:"junk" | load - | save - | reload same
 v- | HudLock=DWORD:0 | load hudLock=Off | save HudLock=SZ:"Off" | reload same
@@ -178,7 +178,7 @@ v- | Animation=SZ:"ON" | load animation=On | save Animation=SZ:"On" | reload sam
 v- | Animation=SZ:"0" | load animation=Off | save Animation=SZ:"Off" | reload same
 v- | Animation=SZ:"1" | load animation=On | save Animation=SZ:"On" | reload same
 v- | Animation=SZ:"2" | load - | save - | reload same
-v- | Animation=SZ:"yes" | load - | save - | reload same
+v- | Animation=SZ:"yes" | load animation=On | save Animation=SZ:"On" | reload same
 v- | Animation=SZ:"" | load - | save - | reload same
 v- | Animation=SZ:"junk" | load - | save - | reload same
 v- | Animation=DWORD:0 | load animation=Off | save Animation=SZ:"Off" | reload same
@@ -195,7 +195,7 @@ v- | HoldTransients=SZ:"ON" | load holdTransients=On | save HoldTransients=SZ:"O
 v- | HoldTransients=SZ:"0" | load holdTransients=Off | save HoldTransients=SZ:"Off" | reload same
 v- | HoldTransients=SZ:"1" | load holdTransients=On | save HoldTransients=SZ:"On" | reload same
 v- | HoldTransients=SZ:"2" | load - | save - | reload same
-v- | HoldTransients=SZ:"yes" | load - | save - | reload same
+v- | HoldTransients=SZ:"yes" | load holdTransients=On | save HoldTransients=SZ:"On" | reload same
 v- | HoldTransients=SZ:"" | load - | save - | reload same
 v- | HoldTransients=SZ:"junk" | load - | save - | reload same
 v- | HoldTransients=DWORD:0 | load holdTransients=Off | save HoldTransients=SZ:"Off" | reload same
@@ -212,7 +212,7 @@ v- | HoldUnexplained=SZ:"ON" | load holdUnexplained=On | save HoldUnexplained=SZ
 v- | HoldUnexplained=SZ:"0" | load holdUnexplained=Off | save HoldUnexplained=SZ:"Off" | reload same
 v- | HoldUnexplained=SZ:"1" | load holdUnexplained=On | save HoldUnexplained=SZ:"On" | reload same
 v- | HoldUnexplained=SZ:"2" | load - | save - | reload same
-v- | HoldUnexplained=SZ:"yes" | load - | save - | reload same
+v- | HoldUnexplained=SZ:"yes" | load holdUnexplained=On | save HoldUnexplained=SZ:"On" | reload same
 v- | HoldUnexplained=SZ:"" | load - | save - | reload same
 v- | HoldUnexplained=SZ:"junk" | load - | save - | reload same
 v- | HoldUnexplained=DWORD:0 | load holdUnexplained=Off | save HoldUnexplained=SZ:"Off" | reload same
@@ -229,7 +229,7 @@ v- | LineArt=SZ:"ON" | load lineArt=On | save LineArt=SZ:"On" | reload same
 v- | LineArt=SZ:"0" | load lineArt=Off | save LineArt=SZ:"Off" | reload same
 v- | LineArt=SZ:"1" | load lineArt=On | save LineArt=SZ:"On" | reload same
 v- | LineArt=SZ:"2" | load - | save - | reload same
-v- | LineArt=SZ:"yes" | load - | save - | reload same
+v- | LineArt=SZ:"yes" | load lineArt=On | save LineArt=SZ:"On" | reload same
 v- | LineArt=SZ:"" | load - | save - | reload same
 v- | LineArt=SZ:"junk" | load - | save - | reload same
 v- | LineArt=DWORD:0 | load lineArt=Off | save LineArt=SZ:"Off" | reload same
@@ -766,7 +766,7 @@ v=1 | SettingsVersion=SZ:"1" SdrToHdr=SZ:"ON" | load sdrToHdr=On | save SdrToHdr
 v=1 | SettingsVersion=SZ:"1" SdrToHdr=SZ:"0" | load sdrToHdr=Off | save SdrToHdr=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" SdrToHdr=SZ:"1" | load sdrToHdr=On | save SdrToHdr=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" SdrToHdr=SZ:"2" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" SdrToHdr=SZ:"yes" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" SdrToHdr=SZ:"yes" | load sdrToHdr=On | save SdrToHdr=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" SdrToHdr=SZ:"" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" SdrToHdr=SZ:"junk" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" SdrToHdr=DWORD:0 | load sdrToHdr=Off | save SdrToHdr=SZ:"Off" | reload same
@@ -783,7 +783,7 @@ v=1 | SettingsVersion=SZ:"1" Deband=SZ:"ON" | load deband=On | save Deband=SZ:"O
 v=1 | SettingsVersion=SZ:"1" Deband=SZ:"0" | load deband=Off | save Deband=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" Deband=SZ:"1" | load deband=On | save Deband=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" Deband=SZ:"2" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" Deband=SZ:"yes" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" Deband=SZ:"yes" | load deband=On | save Deband=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" Deband=SZ:"" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Deband=SZ:"junk" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Deband=DWORD:0 | load deband=Off | save Deband=SZ:"Off" | reload same
@@ -800,7 +800,7 @@ v=1 | SettingsVersion=SZ:"1" GrainRemoval=SZ:"ON" | load grainRemoval=On | save 
 v=1 | SettingsVersion=SZ:"1" GrainRemoval=SZ:"0" | load grainRemoval=Off | save GrainRemoval=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" GrainRemoval=SZ:"1" | load grainRemoval=On | save GrainRemoval=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" GrainRemoval=SZ:"2" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" GrainRemoval=SZ:"yes" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" GrainRemoval=SZ:"yes" | load grainRemoval=On | save GrainRemoval=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" GrainRemoval=SZ:"" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" GrainRemoval=SZ:"junk" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" GrainRemoval=DWORD:0 | load grainRemoval=Off | save GrainRemoval=SZ:"Off" | reload same
@@ -817,7 +817,7 @@ v=1 | SettingsVersion=SZ:"1" SubtitleHold=SZ:"ON" | load subtitleHold=On | save 
 v=1 | SettingsVersion=SZ:"1" SubtitleHold=SZ:"0" | load subtitleHold=Off | save SubtitleHold=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" SubtitleHold=SZ:"1" | load subtitleHold=On | save SubtitleHold=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" SubtitleHold=SZ:"2" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" SubtitleHold=SZ:"yes" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" SubtitleHold=SZ:"yes" | load subtitleHold=On | save SubtitleHold=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" SubtitleHold=SZ:"" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" SubtitleHold=SZ:"junk" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" SubtitleHold=DWORD:0 | load subtitleHold=Off | save SubtitleHold=SZ:"Off" | reload same
@@ -834,7 +834,7 @@ v=1 | SettingsVersion=SZ:"1" HudLock=SZ:"ON" | load hudLock=On | save HudLock=SZ
 v=1 | SettingsVersion=SZ:"1" HudLock=SZ:"0" | load hudLock=Off | save HudLock=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" HudLock=SZ:"1" | load hudLock=On | save HudLock=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" HudLock=SZ:"2" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" HudLock=SZ:"yes" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HudLock=SZ:"yes" | load hudLock=On | save HudLock=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" HudLock=SZ:"" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HudLock=SZ:"junk" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HudLock=DWORD:0 | load hudLock=Off | save HudLock=SZ:"Off" | reload same
@@ -851,7 +851,7 @@ v=1 | SettingsVersion=SZ:"1" Animation=SZ:"ON" | load animation=On | save Animat
 v=1 | SettingsVersion=SZ:"1" Animation=SZ:"0" | load animation=Off | save Animation=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" Animation=SZ:"1" | load animation=On | save Animation=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" Animation=SZ:"2" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" Animation=SZ:"yes" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" Animation=SZ:"yes" | load animation=On | save Animation=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" Animation=SZ:"" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Animation=SZ:"junk" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" Animation=DWORD:0 | load animation=Off | save Animation=SZ:"Off" | reload same
@@ -868,7 +868,7 @@ v=1 | SettingsVersion=SZ:"1" HoldTransients=SZ:"ON" | load holdTransients=On | s
 v=1 | SettingsVersion=SZ:"1" HoldTransients=SZ:"0" | load holdTransients=Off | save HoldTransients=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" HoldTransients=SZ:"1" | load holdTransients=On | save HoldTransients=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" HoldTransients=SZ:"2" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" HoldTransients=SZ:"yes" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HoldTransients=SZ:"yes" | load holdTransients=On | save HoldTransients=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" HoldTransients=SZ:"" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HoldTransients=SZ:"junk" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HoldTransients=DWORD:0 | load holdTransients=Off | save HoldTransients=SZ:"Off" | reload same
@@ -885,7 +885,7 @@ v=1 | SettingsVersion=SZ:"1" HoldUnexplained=SZ:"ON" | load holdUnexplained=On |
 v=1 | SettingsVersion=SZ:"1" HoldUnexplained=SZ:"0" | load holdUnexplained=Off | save HoldUnexplained=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" HoldUnexplained=SZ:"1" | load holdUnexplained=On | save HoldUnexplained=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" HoldUnexplained=SZ:"2" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" HoldUnexplained=SZ:"yes" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" HoldUnexplained=SZ:"yes" | load holdUnexplained=On | save HoldUnexplained=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" HoldUnexplained=SZ:"" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HoldUnexplained=SZ:"junk" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" HoldUnexplained=DWORD:0 | load holdUnexplained=Off | save HoldUnexplained=SZ:"Off" | reload same
@@ -902,7 +902,7 @@ v=1 | SettingsVersion=SZ:"1" LineArt=SZ:"ON" | load lineArt=On | save LineArt=SZ
 v=1 | SettingsVersion=SZ:"1" LineArt=SZ:"0" | load lineArt=Off | save LineArt=SZ:"Off" | reload same
 v=1 | SettingsVersion=SZ:"1" LineArt=SZ:"1" | load lineArt=On | save LineArt=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" LineArt=SZ:"2" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" LineArt=SZ:"yes" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" LineArt=SZ:"yes" | load lineArt=On | save LineArt=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" LineArt=SZ:"" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" LineArt=SZ:"junk" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" LineArt=DWORD:0 | load lineArt=Off | save LineArt=SZ:"Off" | reload same
@@ -1439,7 +1439,7 @@ v=2 | SettingsVersion=SZ:"2" SdrToHdr=SZ:"ON" | load sdrToHdr=On | save SdrToHdr
 v=2 | SettingsVersion=SZ:"2" SdrToHdr=SZ:"0" | load sdrToHdr=Off | save SdrToHdr=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" SdrToHdr=SZ:"1" | load sdrToHdr=On | save SdrToHdr=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" SdrToHdr=SZ:"2" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" SdrToHdr=SZ:"yes" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" SdrToHdr=SZ:"yes" | load sdrToHdr=On | save SdrToHdr=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" SdrToHdr=SZ:"" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" SdrToHdr=SZ:"junk" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" SdrToHdr=DWORD:0 | load sdrToHdr=Off | save SdrToHdr=SZ:"Off" | reload same
@@ -1456,7 +1456,7 @@ v=2 | SettingsVersion=SZ:"2" Deband=SZ:"ON" | load deband=On | save Deband=SZ:"O
 v=2 | SettingsVersion=SZ:"2" Deband=SZ:"0" | load deband=Off | save Deband=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" Deband=SZ:"1" | load deband=On | save Deband=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" Deband=SZ:"2" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" Deband=SZ:"yes" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" Deband=SZ:"yes" | load deband=On | save Deband=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" Deband=SZ:"" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Deband=SZ:"junk" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Deband=DWORD:0 | load deband=Off | save Deband=SZ:"Off" | reload same
@@ -1473,7 +1473,7 @@ v=2 | SettingsVersion=SZ:"2" GrainRemoval=SZ:"ON" | load grainRemoval=On | save 
 v=2 | SettingsVersion=SZ:"2" GrainRemoval=SZ:"0" | load grainRemoval=Off | save GrainRemoval=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" GrainRemoval=SZ:"1" | load grainRemoval=On | save GrainRemoval=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" GrainRemoval=SZ:"2" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" GrainRemoval=SZ:"yes" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" GrainRemoval=SZ:"yes" | load grainRemoval=On | save GrainRemoval=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" GrainRemoval=SZ:"" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" GrainRemoval=SZ:"junk" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" GrainRemoval=DWORD:0 | load grainRemoval=Off | save GrainRemoval=SZ:"Off" | reload same
@@ -1490,7 +1490,7 @@ v=2 | SettingsVersion=SZ:"2" SubtitleHold=SZ:"ON" | load subtitleHold=On | save 
 v=2 | SettingsVersion=SZ:"2" SubtitleHold=SZ:"0" | load subtitleHold=Off | save SubtitleHold=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" SubtitleHold=SZ:"1" | load subtitleHold=On | save SubtitleHold=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" SubtitleHold=SZ:"2" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" SubtitleHold=SZ:"yes" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" SubtitleHold=SZ:"yes" | load subtitleHold=On | save SubtitleHold=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" SubtitleHold=SZ:"" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" SubtitleHold=SZ:"junk" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" SubtitleHold=DWORD:0 | load subtitleHold=Off | save SubtitleHold=SZ:"Off" | reload same
@@ -1507,7 +1507,7 @@ v=2 | SettingsVersion=SZ:"2" HudLock=SZ:"ON" | load hudLock=On | save HudLock=SZ
 v=2 | SettingsVersion=SZ:"2" HudLock=SZ:"0" | load hudLock=Off | save HudLock=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" HudLock=SZ:"1" | load hudLock=On | save HudLock=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" HudLock=SZ:"2" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" HudLock=SZ:"yes" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HudLock=SZ:"yes" | load hudLock=On | save HudLock=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" HudLock=SZ:"" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HudLock=SZ:"junk" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HudLock=DWORD:0 | load hudLock=Off | save HudLock=SZ:"Off" | reload same
@@ -1524,7 +1524,7 @@ v=2 | SettingsVersion=SZ:"2" Animation=SZ:"ON" | load animation=On | save Animat
 v=2 | SettingsVersion=SZ:"2" Animation=SZ:"0" | load animation=Off | save Animation=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" Animation=SZ:"1" | load animation=On | save Animation=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" Animation=SZ:"2" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" Animation=SZ:"yes" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" Animation=SZ:"yes" | load animation=On | save Animation=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" Animation=SZ:"" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Animation=SZ:"junk" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" Animation=DWORD:0 | load animation=Off | save Animation=SZ:"Off" | reload same
@@ -1541,7 +1541,7 @@ v=2 | SettingsVersion=SZ:"2" HoldTransients=SZ:"ON" | load holdTransients=On | s
 v=2 | SettingsVersion=SZ:"2" HoldTransients=SZ:"0" | load holdTransients=Off | save HoldTransients=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" HoldTransients=SZ:"1" | load holdTransients=On | save HoldTransients=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" HoldTransients=SZ:"2" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" HoldTransients=SZ:"yes" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HoldTransients=SZ:"yes" | load holdTransients=On | save HoldTransients=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" HoldTransients=SZ:"" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HoldTransients=SZ:"junk" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HoldTransients=DWORD:0 | load holdTransients=Off | save HoldTransients=SZ:"Off" | reload same
@@ -1558,7 +1558,7 @@ v=2 | SettingsVersion=SZ:"2" HoldUnexplained=SZ:"ON" | load holdUnexplained=On |
 v=2 | SettingsVersion=SZ:"2" HoldUnexplained=SZ:"0" | load holdUnexplained=Off | save HoldUnexplained=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" HoldUnexplained=SZ:"1" | load holdUnexplained=On | save HoldUnexplained=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" HoldUnexplained=SZ:"2" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" HoldUnexplained=SZ:"yes" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" HoldUnexplained=SZ:"yes" | load holdUnexplained=On | save HoldUnexplained=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" HoldUnexplained=SZ:"" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HoldUnexplained=SZ:"junk" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" HoldUnexplained=DWORD:0 | load holdUnexplained=Off | save HoldUnexplained=SZ:"Off" | reload same
@@ -1575,7 +1575,7 @@ v=2 | SettingsVersion=SZ:"2" LineArt=SZ:"ON" | load lineArt=On | save LineArt=SZ
 v=2 | SettingsVersion=SZ:"2" LineArt=SZ:"0" | load lineArt=Off | save LineArt=SZ:"Off" | reload same
 v=2 | SettingsVersion=SZ:"2" LineArt=SZ:"1" | load lineArt=On | save LineArt=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" LineArt=SZ:"2" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" LineArt=SZ:"yes" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" LineArt=SZ:"yes" | load lineArt=On | save LineArt=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" LineArt=SZ:"" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" LineArt=SZ:"junk" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" LineArt=DWORD:0 | load lineArt=Off | save LineArt=SZ:"Off" | reload same

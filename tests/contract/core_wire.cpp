@@ -168,4 +168,9 @@ LOGIC_MODULE(core_wire) {
         int stored = -99; CHECK(!w::Over(*a, 1 << 20, stored) && stored == -99);
         for (int i = 0; i < a->nCodes; ++i) { int v = -99; CHECK(w::FromAbi(*a, a->codes[i].saved, v) && w::ToAbi(*a, v) == a->codes[i].saved); }
     }
+    for (const auto& [word, on] : {std::pair{"yes", 1}, {"TRUE", 1}, {"no", 0}, {"False", 0}}) {   // (10) user card 12-13: yes/no everywhere, any case
+        int hud = -99, en = -99;   // the on/off kinds' words: the wire (VLC), the hosts' option parse (VapourSynth, mpv) and a dwordbool row
+        CHECK(w::Parse(st::kTable[st::kRow_hudLock], std::string_view(word), hud) && hud == on && pm::ParseOnOff(std::wstring(word, word + std::strlen(word)), -99) == on
+              && w::Parse(st::kTable[st::kRow_enable], std::string_view(word), en) && en == on);
+    }
 }

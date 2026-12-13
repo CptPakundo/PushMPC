@@ -39,9 +39,9 @@
   },
   "typed": [["true", "On"], ["yes", "On"], ["false", "Off"], ["no", "Off"], ["0", "Off"], ["none", "Off"], ["opticalflow", "NVOF"], ["optical-flow", "NVOF"], ["fsr1", "FSR"], ["2160p", "4K"]],
   "kinds": {
-    "onoff": { "words": [["Auto", -1], ["Off", 0], ["On", 1]], "aliases": [["0", "Off"], ["1", "On"]] },
+    "onoff": { "words": [["Auto", -1], ["Off", 0], ["On", 1]], "aliases": [["0", "Off"], ["1", "On"], ["yes", "On"], ["true", "On"], ["no", "Off"], ["false", "Off"]] },
     "choice": { "words": [["Auto", -1], ["Off", 0]] },
-    "dwordbool": { "words": [["Off", 0], ["On", 1]], "aliases": [["0", "Off"], ["1", "On"]] }
+    "dwordbool": { "words": [["Off", 0], ["On", 1]], "aliases": [["0", "Off"], ["1", "On"], ["yes", "On"], ["true", "On"], ["no", "Off"], ["false", "Off"]] }
   },
   "settings": [
     { "field": "enable", "key": "Enable", "option": "enable", "ctype": "bool", "store": "dword", "kind": "dwordbool", "default": "On", "reach": ["dshow"], "label": "Enable PushMPC", "tip": "Off: players show their own picture.", "kodi": { "id": "enabled", "level": 0, "label": 30001, "help": 30101 } },
