@@ -6,8 +6,8 @@
 #include <cstdint>
 #include <string>
 #include "window.h"
-#include "../plan_types.h"        // AutoPreset
-#include "../ladder.h"            // the one reader of the built-in policies (LadderOrderOf) and the walk (nextDown / nextUp)
+#include "../plan_types.h"
+#include "../policy_set.h"        // the loaded policy set (OrderOf) over the one reader (ladder.h) and the walk (nextDown / nextUp)
 
 namespace pm {
 
@@ -89,10 +89,10 @@ inline LadderState LadderDownBackstop(int level) { return { level + 1 > 2 ? 2 : 
 // rungs (VSR level down, anime -> VSR) never sit in this list: they run BEHIND an active live rung (SwapRungAllowed).
 struct LadderPos { int level = 0; bool rung2On = false; bool halfOn = false; };
 inline bool operator==(const LadderPos& a, const LadderPos& b) { return a.level == b.level && a.rung2On == b.rung2On && a.halfOn == b.halfOn; }
-// a15 / S8d: the Auto preset whose policy orders the rungs (LadderWalk). No default: a RungAvail or MoveFacts that leaves it out does
-// not compile; the delivery side fills it from the one seed (the graph build) and Auto's tick
-struct WalkPreset { AutoPreset v; constexpr explicit WalkPreset(AutoPreset p) : v(p) {} };
-struct RungAvail { WalkPreset preset; bool fast = false; int half = 0;   // half = the half-step multiplier (0 = none)
+// a15 / S8d: the Auto policy (S12: its handle in the loaded set) that orders the rungs (LadderWalk). No default: a RungAvail or
+// MoveFacts that leaves it out does not compile; the delivery side fills it from the one seed (the graph build) and Auto's tick
+struct WalkPolicy { policy::Ref v; constexpr explicit WalkPolicy(policy::Ref p) : v(p) {} };
+struct RungAvail { WalkPolicy preset; bool fast = false; int half = 0;   // half = the half-step multiplier (0 = none)
                   int cost = 0; };   // P673: the per-frame-cost rung's ask (Auto-published code, 0 = no cheaper graph at this multiplier / pinned)
 // 0 full, 1 fast, 2 half, 3 2X, 4 none
 inline int LadderRank(const LadderPos& p) { return p.level >= 2 ? 4 : p.level == 1 ? kRank2X : p.halfOn ? 2 : p.rung2On ? 1 : 0; }
@@ -271,7 +271,7 @@ inline RungAvail LadderAvailNow(const LadderCtl& c, RungAvail a) { if (c.halfDea
 // multiplier it was computed from (one load), appliedNow = the applied multiplier now. With the cap off: no half computed for another
 // multiplier (a lift landing between the two loads) and none while a lifted cap has not left the screen yet (8 -> 4 -> 2 otherwise)
 // P681 (B2a): cost = Auto's published per-frame-cost code (m_ladderCostNext), through LadderAvailNow (dead / <= taken -> 0)
-inline RungAvail LadderAvailLive(const LadderCtl& c, WalkPreset p, bool fast, int halfPub, int halfFor, int appliedNow, int cost = 0)
+inline RungAvail LadderAvailLive(const LadderCtl& c, WalkPolicy p, bool fast, int halfPub, int halfFor, int appliedNow, int cost = 0)
 {
     int half = LadderHalfAvail(halfPub, appliedNow, c.cap);
     if (c.cap <= 0 && (halfFor != appliedNow || (c.liftedCap > 0 && appliedNow == c.liftedCap))) half = 0;
@@ -335,7 +335,7 @@ inline int LadderCapCarried(int raw, int resolved) { return raw > 0 && resolved 
 // with no parsed policy, reported at start): the mechanisms below the policy act (rung 2 before it; 2X and none after it, a15d)
 inline std::string LadderWalk(const LadderCtl& c, const RungAvail& a, bool down)
 {
-    const LadderOrder& o = LadderOrderOf(a.preset.v);
+    const LadderOrder& o = policy::OrderOf(a.preset.v);
     if (!o.ok) return {};
     const bool off = LadderRank(c.pos) >= 2;
     policy::State s; for (auto& t : o.facts) s.facts.push_back({ t, 0, 0 });
@@ -367,7 +367,7 @@ inline LadderCtl LadderCtlDown(LadderCtl c, RungAvail a, bool backstop, bool cos
     a = LadderAvailNow(c, a);
     const int r = LadderRank(c.pos);
     if (r == 0 && a.fast) { c.pos = { 0, true, false }; return c; }   // rung 2: the live bridge, before the walk (a15d)
-    const std::string e = LadderWalk(c, a, true); const LadderOrder& o = LadderOrderOf(a.preset.v);
+    const std::string e = LadderWalk(c, a, true); const LadderOrder& o = policy::OrderOf(a.preset.v);
     if (LadderRungOf(o, e)) { c.costPending = true; c.costPendingMs = 0.0; c.costAsk = a.cost; return c; }   // P673: the cheaper per-frame graph (pos unchanged, rate held)
     if (!e.empty() && e == o.half) {   // the half: the cap and the pending state; rung 2 kept as it was
         c.pos = { 0, c.pos.rung2On, true }; c.cap = a.half; c.pending = true; c.pendingMs = 0.0;
@@ -439,7 +439,7 @@ inline LadderCtl LadderCtlUp(LadderCtl c, RungAvail a)
     // = the policy's fg.multiplier up edge, to rung 2 where it exists; else full
     const int r = LadderRank(c.pos);
     const LadderPos n = r == 4 ? LadderPos{ 1, false, false } : r == kRank2X ? (a.half >= 2 ? LadderPos{ 0, false, true } : LadderPos{ 0, a.fast, false })
-                      : LadderWalk(c, a, false) == LadderOrderOf(a.preset.v).half && !LadderOrderOf(a.preset.v).half.empty() ? LadderPos{ 0, a.fast, false } : LadderPos{};
+                      : LadderWalk(c, a, false) == policy::OrderOf(a.preset.v).half && !policy::OrderOf(a.preset.v).half.empty() ? LadderPos{ 0, a.fast, false } : LadderPos{};
     if (LadderRank(c.pos) == 2) { c.liftedCap = c.cap; c.cap = 0; c.msSinceHalfUp = 0.0; }   // P629: left the half upward (gate: LadderHalfUpWins)
     else if (n.halfOn && c.cap <= 0) { c.cap = a.half; c.pending = true; c.pendingMs = 0.0; }   // CAD-21: an entry from below keeps the re-trip count
     c.pos = n;

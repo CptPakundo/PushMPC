@@ -19,7 +19,7 @@ inline Settings ToNvl(const pm::Settings& p)
     s.enable = p.enable;
     s.smoother = pm::wire::ToAbi(pm::settings::kAbi_smoother, p.smoother);   // Settings: 0 Auto, 1 off, 2..16
     s.sharper = p.sharper == pm::kAuto ? 0 : p.sharper == pm::kOff ? -1 : p.sharper;
-    s.preset = p.preset == pm::AutoPreset::Smoothness ? 2 : 0;
+    s.preset = pm::StartsBefore(pm::policy::OrderOf(p.preset), "upscale.level", "fg.multiplier") ? 0 : 2;   // S12: an order query (P5: the Ref itself)
     s.fgQuality = p.fgQuality == pm::FgQuality::Auto ? -1 : int(p.fgQuality);
     s.fgMethod = p.fgMethod == pm::FgMethod::Vfg ? 0 : p.fgMethod == pm::FgMethod::Nvof ? 1 : -1;   // the methods this route has; any other = Auto
     s.sdrToHdr = p.sdrToHdr == pm::kAuto ? 0 : p.sdrToHdr == pm::kOff ? -1 : 1;

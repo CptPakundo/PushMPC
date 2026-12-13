@@ -441,7 +441,7 @@ static void Prepare(pm_pc* pc, const pm_pc_cfg* cfg)
     // presets without writing the user's settings. Read on every open (GetEnvironmentVariableW: the test sets it at run time)
     if (cfg->warp == 1) {
         const std::wstring p = EnvStr(L"PUSHMPC_TEST_PC_PRESET");
-        if (!p.empty()) { s.preset = pm::ParseAutoPreset(p, s.preset); Log("VLC: test hook: Auto preset " + Narrow(pm::AutoPresetStr(s.preset))); }
+        if (!p.empty()) { pm::stored::ReadValue(pm::settings::kTable[pm::settings::kRow_preset], pm::stored::Value{ p }, s.preset, pm::stored::kIni); Log("VLC: test hook: Auto preset " + s.preset); }
     }
     // P427 test hook (WARP only, read at the open alone): the open's frame generation multiplier capped, so a reopen row
     // can see the lower-only rule keep the open's step when the new decision asks for more
@@ -884,11 +884,12 @@ extern "C" int pm_pc_decide(const pm_pc_cfg* cfgIn, int* kOut, char* err, size_t
 extern "C" int pm_pc_anime_step(pm_pc* pc, char* err, size_t errsize)
 {
     if (!pc) { SetErr(err, errsize, "no instance"); return -1; }
-    if (pc->s.preset != pm::AutoPreset::Smoothness || pc->s.upscaler != pm::Upscaler::Auto) return 1;
+    // S12: an order query on the user's policy (P5 replaces the Prefer visuals compare below with an anime-pinned one)
+    if (pm::StartsBefore(pm::policy::OrderOf(pc->s.preset), "upscale.anime", "fg.multiplier") || pc->s.upscaler != pm::Upscaler::Auto) return 1;
     pm::Source src = pc->src;
     src.contentClass = pushmpc::content::kDrawn; src.contentCg = false; src.contentConf = 1.0f;
     const pm::Settings s = ViewOf(pc, pc->cfg);   // as Build
-    pm::Settings sv = s; sv.preset = pm::AutoPreset::Visuals;
+    pm::Settings sv = s; sv.preset = "visuals";
     const pm::Choice smooth = pm::Decide(s, src, pc->real, pc->costs, pc->g);
     const pm::Choice vis = pm::Decide(sv, src, pc->real, pc->costs, pc->g);
     if (vis.srMethod == pm::Upscaler::Anime && smooth.srMethod != pm::Upscaler::Anime && smooth.multiplier > vis.multiplier) {

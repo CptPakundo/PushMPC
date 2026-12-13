@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#include "../settings/settings.h"   // AutoPreset
+#include "../settings/settings.h"   // Running's settings
 #include "policy.h"                 // the parser and the walk (nextDown / nextUp)
 #include "policy_builtin.h"         // the built-in policies
 #include "nr_cost.h"                // S11: NrSizeDeclared, the natives the planner reads
@@ -48,18 +48,6 @@ inline LadderOrder LadderOrderLoad(std::string_view id)
     if (!o.ok) o.err = std::string(id) + ": " + o.err;
     return o;
 }
-inline const LadderOrder& LadderOrderOf(AutoPreset p)
-{
-    static const LadderOrder vis = LadderOrderLoad("visuals"), smo = LadderOrderLoad("smoothness");
-    return p == AutoPreset::Smoothness ? smo : vis;
-}
-// the start report: "ok", or each failed built-in with its error (without a policy the ladder has no cost step and no half)
-inline std::string LadderOrderReport()
-{
-    std::string r;
-    for (AutoPreset p : { AutoPreset::Visuals, AutoPreset::Smoothness }) if (!LadderOrderOf(p).ok) r += (r.empty() ? "" : "; ") + LadderOrderOf(p).err;
-    return r.empty() ? "ok" : "FAILED " + r;
-}
 // a16: the fill's order question: does the order's start (protected most first) take type `a` before type `b`? Not parsed (reported
 // at start): false for every pair
 inline bool StartsBefore(const LadderOrder& o, std::string_view a, std::string_view b)
@@ -74,9 +62,9 @@ inline int CostCodeOf(const LadderOrder& o, std::string_view type, int tier) { c
 // S11, the one walk rule: a rung moves only the type it names, and at the half (the ladder lowered the frame rate) only the half's type
 // (the data's o.half) moves: every other type keeps what the running graph runs. Decide asks it per planner block
 inline bool LadderHolds(const LadderOrder& o, const Running& run, std::string_view type) { return run.halfHold && type != o.half; }
-inline const char* LadderStepName(AutoPreset p, int code)
+inline const char* LadderStepName(const LadderOrder& o, int code)
 {
-    const LadderOrder& o = LadderOrderOf(p); const char* n = o.rungs.empty() ? "per-frame cost" : o.rungs.front().label.c_str();
+    const char* n = o.rungs.empty() ? "per-frame cost" : o.rungs.front().label.c_str();
     for (auto& r : o.rungs) if (code >= r.first) n = r.label.c_str();
     return n;
 }

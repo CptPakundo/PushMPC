@@ -460,6 +460,7 @@ function rows(t) {
             if (rng && !(Number(rng[0]) <= n && n <= Number(rng[1]))) fail(`${f}: default ${d} out of range`);
             dv = real ? flt(n) : String(n);
         } else fail(`${f}: default ${JSON.stringify(d)} is no word and no number in range`);
+        if (r.ctype === 'string' && words.some(([w, v]) => v !== '' && v !== w)) fail(`${f}: a text word stands for none ("") or for itself`);
         if (r.ctype === 'string' && ![d, dv].every((s) => /^[\x20-\x7e]*$/.test(s)))   // Text<T>() widens byte by byte
             fail(`${f}: string default ${JSON.stringify(d)} -> ${JSON.stringify(dv)} is not printable ASCII`);
         for (const x of r.reach) if (!hostsOfRoutes(t).includes(x)) fail(`${f}: host ${x} unknown`);
@@ -589,7 +590,7 @@ function genSettings(t) {
         '// other spellings a store typed by hand takes: word stands for means, on every row that has that word and not the spelling',
         'struct Spelling { const char* word; const char* means; };', `inline constexpr Spelling kTyped[] = { ${t.typed.map(([w, m]) => (t.onOff.some(([a]) => a === w) ? fail(`typed ${w}: an onOff spelling, kept there only`) : `{"${c(w)}", "${c(m)}"}`)).join(', ')} };`, '');
     for (const x of R) {
-        const num = (v) => (x.ctype === 'string' ? '0' : v);
+        const num = (v) => (x.ctype === 'string' ? (v === '' ? '0' : '1') : v);   // a text word stands for none (0) or for itself (1)
         const ws = [...x.words.map(([w, v]) => `{"${c(w)}", ${num(v)}, nullptr}`),
             ...x.aliases.map(([a, to]) => `{"${c(a)}", ${num(x.val.get(to))}, "${c(to)}"}`)];
         const plain = (l) => l.map(([w, v]) => `{"${c(w)}", ${v}, nullptr}`);

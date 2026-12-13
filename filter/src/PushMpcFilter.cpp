@@ -54,7 +54,7 @@ CPushMpcFilter::CPushMpcFilter(LPUNKNOWN pUnk, HRESULT* phr) : CTransformFilter(
     m_settingsSeen = g_settingsSerial.load();
     Log(std::format("filter {} created ({}); settings: enable {}, Auto preset {}, smoother {}, sharper {}, Neural Rendering {}, SDR to HDR {}, FG quality {}, upscale to {}, Neural Rendering Custom strength {}, "
         "upscale style {}, deband {} ({}), upscaler {}{}; HDR {}, lead {}, admission {}; built-in Auto policies {}",
-        PUSHMPC_VERSION_STR, (void*)this, m_cfg.enable, Narrow(pm::AutoPresetStr(m_cfg.user.preset)), Narrow(pm::ChoiceStr(m_cfg.user.smoother)), Narrow(pm::ChoiceStr(m_cfg.user.sharper)),
+        PUSHMPC_VERSION_STR, (void*)this, m_cfg.enable, m_cfg.user.preset, Narrow(pm::ChoiceStr(m_cfg.user.smoother)), Narrow(pm::ChoiceStr(m_cfg.user.sharper)),
         Narrow(pm::NrPageLabel(pm::NrPageIndex(m_cfg.user.cleanUp, m_cfg.user.nrPreset))), Narrow(pm::OnOffStr(m_cfg.user.sdrToHdr)), Narrow(pm::FgQualityStr(m_cfg.user.fgQuality)),
         Narrow(pm::TargetStr(m_cfg.user.target)), Narrow(pm::StrengthLabel(m_cfg.user.strength)),
         Narrow(pm::VsrStyleStr(m_cfg.user.vsrStyle)), Narrow(pm::OnOffStr(m_cfg.user.deband)), Narrow(pm::DebandStrengthStr(m_cfg.user.debandStrength)),
@@ -206,7 +206,7 @@ void CPushMpcFilter::AdmissionTick()
         if (gaveUp) Log(std::format("FG ladder: the half-step gave up ({}x not applied within {:.0f} s) -> 2X midpoints; no half-step on this graph [P648]", capWas, pm::kHalfPendingMaxMs / 1000.0));
         // P681 (B2a): the per-frame-cost rung's end (the next confirmed bad window takes the frame-rate step after a give-up)
         if (costLanded && ladTop.costSame) {   // P787: a lowering with nothing dearer to build: no rebuild, so no window reset, no hold
-            Log(std::format("FG ladder: {} ask lowered without a rebuild (cap code {} -> {}: the dearer code plans the running graph, nothing dearer to build; no retry timer, no hold) [P787]", pm::LadderStepName(pm::AutoPreset(m_ladPreset.load()), costTakenWas), costTakenWas, nc.costTaken));
+            Log(std::format("FG ladder: {} ask lowered without a rebuild (cap code {} -> {}: the dearer code plans the running graph, nothing dearer to build; no retry timer, no hold) [P787]", pm::LadderStepName(pm::policy::OrderOf(pm::policy::Ref{ m_ladPreset.load() }), costTakenWas), costTakenWas, nc.costTaken));
         }
         else if (costLanded) {
             // P707 (orchestrator 12-06): the cheaper plan is judged on fresh windows (no frame-rate step from windows before the landing)
@@ -214,15 +214,15 @@ void CPushMpcFilter::AdmissionTick()
             pm::step::Plan cl; cl.kind = pm::step::Move::CostLanded; cl.graceWas = m_admGrace;
             m_admGrace = pm::step::Commit(m_ev, m_pace, m_rungs, cl, q, QpcFreq()).grace;
             // P809: the deband step (code 5) is named as such; codes 1-4 keep the upscaler wording
-            if (nc.costTaken < costTakenWas) Log(std::format("FG ladder: {} step landed (recovery: cap code {} -> {}, the dearer per-frame graph runs at the same frame rate; window history cleared [P707]) [P756]", pm::LadderStepName(pm::AutoPreset(m_ladPreset.load()), costTakenWas), costTakenWas, nc.costTaken));
-            else Log(std::format("FG ladder: {} step landed (cap code {}: the cheaper per-frame graph runs at the same frame rate; window history cleared [P707]) [P681]", pm::LadderStepName(pm::AutoPreset(m_ladPreset.load()), nc.costTaken), nc.costTaken));
+            if (nc.costTaken < costTakenWas) Log(std::format("FG ladder: {} step landed (recovery: cap code {} -> {}, the dearer per-frame graph runs at the same frame rate; window history cleared [P707]) [P756]", pm::LadderStepName(pm::policy::OrderOf(pm::policy::Ref{ m_ladPreset.load() }), costTakenWas), costTakenWas, nc.costTaken));
+            else Log(std::format("FG ladder: {} step landed (cap code {}: the cheaper per-frame graph runs at the same frame rate; window history cleared [P707]) [P681]", pm::LadderStepName(pm::policy::OrderOf(pm::policy::Ref{ m_ladPreset.load() }), nc.costTaken), nc.costTaken));
         }
-        if (costGaveUp && costAskWas < nc.costAsk) Log(std::format("FG ladder: {} step gave up (recovery: cap code {} did not land; the cheaper graph at code {} keeps running, no new swap; the next lowering waits {:.0f} s (failure {} on this source) [P773], the upscaler step down stays the first rung [P764]) [P756]", pm::LadderStepName(pm::AutoPreset(m_ladPreset.load()), nc.costAsk), costAskWas, nc.costAsk, nc.lowerRetryMs / 1000.0, nc.lowerFails));
-        else if (costGaveUp) Log(std::format("FG ladder: {} step gave up (cap code {}: no cheaper graph landed; the ask falls back to code {}) -> the next step down is the frame rate [P681]; the {} step and its lowering come back in {:.0f} s (failure {} on this source) [P787]", pm::LadderStepName(pm::AutoPreset(m_ladPreset.load()), costAskWas), costAskWas, nc.costAsk, pm::LadderStepName(pm::AutoPreset(m_ladPreset.load()), costAskWas), nc.deadRetryMs / 1000.0, nc.deadFails));
+        if (costGaveUp && costAskWas < nc.costAsk) Log(std::format("FG ladder: {} step gave up (recovery: cap code {} did not land; the cheaper graph at code {} keeps running, no new swap; the next lowering waits {:.0f} s (failure {} on this source) [P773], the upscaler step down stays the first rung [P764]) [P756]", pm::LadderStepName(pm::policy::OrderOf(pm::policy::Ref{ m_ladPreset.load() }), nc.costAsk), costAskWas, nc.costAsk, nc.lowerRetryMs / 1000.0, nc.lowerFails));
+        else if (costGaveUp) Log(std::format("FG ladder: {} step gave up (cap code {}: no cheaper graph landed; the ask falls back to code {}) -> the next step down is the frame rate [P681]; the {} step and its lowering come back in {:.0f} s (failure {} on this source) [P787]", pm::LadderStepName(pm::policy::OrderOf(pm::policy::Ref{ m_ladPreset.load() }), costAskWas), costAskWas, nc.costAsk, pm::LadderStepName(pm::policy::OrderOf(pm::policy::Ref{ m_ladPreset.load() }), costAskWas), nc.deadRetryMs / 1000.0, nc.deadFails));
         if (nc.costHeld && !ladTop.was.costHeld)   // P795: once per held stretch
-            Log(std::format("FG ladder: {} ask lowering waits (cap code {} -> {}: Auto holds the dearer plan back for now; no timer, no failure, re-checked when the hold ends) [P795]", pm::LadderStepName(pm::AutoPreset(m_ladPreset.load()), nc.costTaken), nc.costTaken, nc.costAsk));
+            Log(std::format("FG ladder: {} ask lowering waits (cap code {} -> {}: Auto holds the dearer plan back for now; no timer, no failure, re-checked when the hold ends) [P795]", pm::LadderStepName(pm::policy::OrderOf(pm::policy::Ref{ m_ladPreset.load() }), nc.costTaken), nc.costTaken, nc.costAsk));
         if (costEnd.withdrawn)
-            Log(std::format("FG ladder: the held {} ask lowering was withdrawn (off full; cap code {} keeps running, no failure) [P795]", pm::LadderStepName(pm::AutoPreset(m_ladPreset.load()), nc.costTaken), nc.costTaken));
+            Log(std::format("FG ladder: the held {} ask lowering was withdrawn (off full; cap code {} keeps running, no failure) [P795]", pm::LadderStepName(pm::policy::OrderOf(pm::policy::Ref{ m_ladPreset.load() }), nc.costTaken), nc.costTaken));
         if (pm::LadderCostEndHolds(costEnd)) {   // P773: as a landing: Auto republishes at once (P745) and no rung until it did or 1 s (P749)
             m_ladLandQpc = Qpc();   // the clock first, then the serial (as NewGraph)
             m_ladWakeSerial++;
@@ -323,7 +323,7 @@ void CPushMpcFilter::AdmissionTick()
     // a12: the tick's one decision (pm::step::TickDecide, logic/auto/step/move.h) decides. This side reads the facts when the step asks for
     // them (the entry's try-lock and facts gate first, the stats at Poll, the window's and the move's facts at Move), stores through
     // LadderStore, applies the output (the state, the grace, the landing clock) and writes the counters, lines and rows keyed on the exit
-    pm::step::TickFacts tf{ .flushed = flushed, .m = { pm::WalkPreset(pm::AutoPreset(m_ladPreset.load())) } };   // S8d: the walk's preset as published (no default)
+    pm::step::TickFacts tf{ .flushed = flushed, .m = { pm::WalkPolicy(pm::policy::Ref{ m_ladPreset.load() }) } };   // S8d: the walk's preset as published (no default)
     rec.graceIn = m_admGrace; rec.histIn = m_ev.histN; rec.goodIn = m_ev.good;   // S2b: the record's entry state (a replay feeds it to the entry)
     // feed: 2 = a judged window (both traces), 1 = a window the real tick lost (as designed only), 0 = left out by the
     // normal rules too (hold excuse), -1 = the history reset (both)
@@ -535,7 +535,7 @@ void CPushMpcFilter::AdmissionTick()
         const uint32_t p = mv.pres, l = mv.late; const int nWin = mv.wins;
         if (mv.kind == Move::Withdrawn) {   // P795: a bad window withdrew a held lowering: no step; the P773 end path
             Log(std::format("FG ladder: {} of {} generated frames late in {:.2f} s -> the held {} ask lowering is withdrawn (cap code {} keeps running, no failure); the next bad window asks the upscaler step first [P795]",
-                l, p + l, 0.25 * nWin, pm::LadderStepName(pm::AutoPreset(m_ladPreset.load()), nc.costTaken), nc.costTaken));
+                l, p + l, 0.25 * nWin, pm::LadderStepName(pm::policy::OrderOf(pm::policy::Ref{ m_ladPreset.load() }), nc.costTaken), nc.costTaken));
             admAction = "down (held lowering withdrawn)";
             trace(o.why, o.feed);
             return;
@@ -545,7 +545,7 @@ void CPushMpcFilter::AdmissionTick()
                 pm::kSwapHoldMaxMs, pm::kCostSwapMaxMs / 1000.0));
         if (mv.kind == Move::CostAsk) {   // P681 (B2a): a fresh cost ask: position and rate unchanged
             Log(std::format("FG ladder: {} of {} generated frames late in {:.2f} s -> {} step asked (cap code {}: a cheaper per-frame graph at the same frame rate; no frame-rate step while it is pending except a severe window past the swap hold [P738], give-up after {:.0f} s) [P681: {}]",
-                l, p + l, 0.25 * nWin, pm::LadderStepName(pm::AutoPreset(m_ladPreset.load()), nc.costAsk), nc.costAsk, pm::kCostPendingMaxMs / 1000.0, rule));
+                l, p + l, 0.25 * nWin, pm::LadderStepName(pm::policy::OrderOf(pm::policy::Ref{ m_ladPreset.load() }), nc.costAsk), nc.costAsk, pm::kCostPendingMaxMs / 1000.0, rule));
             admAction = "down (upscaler step)";
             trace(o.why, o.feed);
             return;
@@ -629,8 +629,8 @@ void CPushMpcFilter::AdmissionTick()
             goodWas * 0.25, goodWas >= rung2Need ? "" : " (30 s probe) [P498]", predictedFull, budget));
     } else if (mv.kind == Move::AskLowered) {   // P756 (C1): last in the recovery: the upscaler ask comes down one code; code 1 -> the memory clears
         admAction = "up (upscaler ask lowered)";
-        if (nc.costPending) Log(std::format("FG ladder: {:.2f} s clean at full groups -> {} ask lowered one code ({} -> {}: the dearer per-frame graph is asked; a give-up keeps the cheaper graph) [P756]", goodWas * 0.25, pm::LadderStepName(pm::AutoPreset(m_ladPreset.load()), takenWas), takenWas, nc.costAsk));
-        else Log(std::format("FG ladder: {:.2f} s clean at full groups -> {} ask cleared (code {} -> none: Auto plans without the cap) [P756]", goodWas * 0.25, pm::LadderStepName(pm::AutoPreset(m_ladPreset.load()), takenWas), takenWas));
+        if (nc.costPending) Log(std::format("FG ladder: {:.2f} s clean at full groups -> {} ask lowered one code ({} -> {}: the dearer per-frame graph is asked; a give-up keeps the cheaper graph) [P756]", goodWas * 0.25, pm::LadderStepName(pm::policy::OrderOf(pm::policy::Ref{ m_ladPreset.load() }), takenWas), takenWas, nc.costAsk));
+        else Log(std::format("FG ladder: {:.2f} s clean at full groups -> {} ask cleared (code {} -> none: Auto plans without the cap) [P756]", goodWas * 0.25, pm::LadderStepName(pm::policy::OrderOf(pm::policy::Ref{ m_ladPreset.load() }), takenWas), takenWas));
     } else if (mv.kind == Move::Up) {   // P640: a frame-rate level up through the ladder controller
         admAction = "up";
         Log(std::format("FG admission: {} -> {} (full groups predicted {:.1f} ms{}, budget {:.1f} ms, ratio {:.2f})", why, level == 0 ? (nc.pos.rung2On ? "full groups on rung 2 (VFG fast model) [P497]" : "full groups") : "2X midpoints", predictedFull,
@@ -931,7 +931,7 @@ void CPushMpcFilter::AutoLoop()
             if (plan.capRead.raw != po.capRawWas) recTag(pm::CapJustTightened(plan.capRead.raw, po.capRawWas) ? pm::kActCapSet : pm::kActCapLift);   // S3b: the ladder's half-step cap move (its lines are the delivery side's [P648/P645])
             s.autoCap = plan.capRead.resolved;
             c = po.choice; recTag.In(serial, po.asked, src, d, m_learnSession, c);   // P707: the settings copy Decide saw (the hold in it)
-            m_ladderCostNext = po.costNext; m_ladPreset = int(s.preset);   // a15: the walk's preset with its code
+            m_ladderCostNext = po.costNext; m_ladPreset = pm::policy::Resolve(s.preset).h;   // a15: the walk's preset with its code
             m_ladCostPubFor = ladSerTick;   // P749: after the code (the delivery side's hold ends on this)
         }
         PublishNotes(s, c);
@@ -1172,8 +1172,8 @@ void CPushMpcFilter::AutoLoop()
         // P820: the ladder's why names its step (pm::LadderStepName; a lowering is one code, so a lowered ask k undoes step k + 1); held here, as routeWhy
         std::string ladWhy, nrWhy;   // W4e: nrWhy holds the Neural Rendering switch-off why (the menu word)
         if (!inputsBase && askInput)
-            ladWhy = askLowered ? std::format("the FG ladder's recovery: the {} ask lowered one code (dearer per-frame plan, same multiplier) [P756]", pm::LadderStepName(pm::AutoPreset(m_ladPreset.load()), ladTickWord.costAsk + 1))
-                                : std::format("the FG ladder's {} step (cheaper per-frame plan, same multiplier) [P690]", pm::LadderStepName(pm::AutoPreset(m_ladPreset.load()), ladTickWord.costAsk));
+            ladWhy = askLowered ? std::format("the FG ladder's recovery: the {} ask lowered one code (dearer per-frame plan, same multiplier) [P756]", pm::LadderStepName(pm::policy::OrderOf(pm::policy::Ref{ m_ladPreset.load() }), ladTickWord.costAsk + 1))
+                                : std::format("the FG ladder's {} step (cheaper per-frame plan, same multiplier) [P690]", pm::LadderStepName(pm::policy::OrderOf(pm::policy::Ref{ m_ladPreset.load() }), ladTickWord.costAsk));
         // OSD-M2: the decision record's input flags, taken now (rateSeen is marked below, before the record is read)
         pm::AutoWhyIn whyIn;
         whyIn.inputs = inputs; whyIn.inputsBase = inputsBase; whyIn.ask = askInput; whyIn.askLowered = askLowered;
@@ -1369,7 +1369,7 @@ void CPushMpcFilter::AutoLoop()
         } else if (path == pm::step::ApplyPath::NrCut) {
             nrWhy = std::format("Neural Rendering {}: hand-drawn animation, off at the scene cut", Narrow(pm::NrPageLabel(pm::NrPageIndex(s.cleanUp, s.nrPreset))));
         } else if (path == pm::step::ApplyPath::HeldEnd) {
-            ladWhy =std::format("the FG ladder's recovery: a held {} ask lowering lands now that Auto's hold ended (no measured-cost wait) [P809]", pm::LadderStepName(pm::AutoPreset(m_ladPreset.load()), ladTickWord.costAsk + 1));
+            ladWhy =std::format("the FG ladder's recovery: a held {} ask lowering lands now that Auto's hold ended (no measured-cost wait) [P809]", pm::LadderStepName(pm::policy::OrderOf(pm::policy::Ref{ m_ladPreset.load() }), ladTickWord.costAsk + 1));
         }
         // OSD-M2: the one decision record names this switch for the log and the on-screen change line (no second chain)
         whyIn.path = path; whyIn.routeCounted = routeCounted;

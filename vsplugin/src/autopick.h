@@ -44,9 +44,9 @@ inline bool ApplyOverride(pm::Settings& s, const std::wstring& key, const std::w
     if (key == L"neural_rendering_structure") { s.nrStructure = pm::ParseNrUnit(v); return true; }
     if (key == L"sdr_to_hdr") { s.sdrToHdr = pm::ParseOnOff(v, s.sdrToHdr); return true; }
     if (key == L"deband") { s.deband = pm::ParseOnOff(v, s.deband); return true; }
-    // what Auto spends the GPU on first: visuals | smoothness (performance = smoothness, balanced = visuals; unknown words
-    // keep the setting)
-    if (key == L"auto_preset") { s.preset = pm::ParseAutoPreset(v, s.preset); return true; }
+    // what Auto spends the GPU on first: a policy id (visuals | smoothness | a user policy's; performance = smoothness, balanced =
+    // visuals; an id no policy has resolves to Prefer visuals, policy_set.h)
+    if (key == L"auto_preset") { pm::stored::ReadValue(pm::settings::kTable[pm::settings::kRow_preset], pm::stored::Value{ v }, s.preset, pm::stored::kIni); return true; }
     // a setting's generated words; an unknown word = the default, as a stored one
     auto word = [&](const auto& list, auto& out, auto def) { out = pm::FromWord(list, v, def); return true; };
     if (key == L"fg_quality") return word(pm::settings::kWords_fgQuality, s.fgQuality, pm::FgQuality::Auto);

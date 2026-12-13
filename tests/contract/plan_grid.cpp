@@ -137,13 +137,13 @@ struct Grid {
         Expect("r1.avail", "rule 1: the method is available on this GPU", fg, g.has(CapOf(r.fgMethod)), id);
         // rule 2: the High upgrade never gives up a multiplier step (Prefer smoothness: the ladder the rule was written for;
         // Prefer visuals trades multiplier for VFG High by the user's 12-02 choice, PushMpcAuto.h Decide)
-        if (autoM && s.fgQuality == FgQuality::Auto && s.preset == AutoPreset::Smoothness && fg) {
+        if (autoM && s.fgQuality == FgQuality::Auto && s.preset == "smoothness" && fg) {
             Settings m = s; m.fgQuality = FgQuality::Medium;
             const int m0 = Decide(m, src, d, c, g).multiplier;
             Expect("r2.noStep", "rule 2 (Smoothness): Auto quality never a lower M than the base quality pinned", true, r.multiplier >= m0, id + " M " + std::to_string(r.multiplier) + " vs " + std::to_string(m0));
         }
         // rule 3: frame generation is never lowered to raise VSR (Smoothness): Auto's VSR level gives the M of VSR pinned at 1
-        if (autoM && s.sharper == kAuto && s.preset == AutoPreset::Smoothness && r.sr && !r.artifactReduction) {
+        if (autoM && s.sharper == kAuto && s.preset == "smoothness" && r.sr && !r.artifactReduction) {
             Settings m = s; m.sharper = 1;
             const int m0 = Decide(m, src, d, c, g).multiplier;
             Expect("r3.vsrLast", "rule 3 (Smoothness): Auto VSR level never lowers M against VSR level 1", true, r.multiplier >= m0, id + " M " + std::to_string(r.multiplier) + " vs " + std::to_string(m0));
@@ -188,7 +188,7 @@ struct Grid {
         // upscaler against frame generation, one rule (methods.h GivesWay): a better upscaler gives way only where that buys frame generation (Visuals: to have
         // any; Smoothness: any step), and then it does; a late plan gives way to one that fits, else to a cheaper one. Reach: the multiplier that fits; 0 = the upscaler alone is too slow. Auto's anime upscaler stays in Visuals
         if (s.upscaler == Upscaler::Auto && r.sr) {
-            const int most = s.preset == AutoPreset::Visuals ? 2 : 99;
+            const int most = s.preset == "visuals" ? 2 : 99;
             auto reach = [&](const Choice& p) { return std::min(most, p.predictedMs <= p.budgetMs + 1e-6 ? p.multiplier : p.multiplier >= 2 ? 1 : 0); };
             const int now = reach(r); bool before = r.animeModel < 0;
             for (const UpRank& k : kUpRanks) {   // Auto's own list, after the anime upscaler; one that gives way by its levels ends it. Its order and content: the table
@@ -299,7 +299,7 @@ LOGIC_MODULE(plan) {
         const Gpu g = MakeGpu(gr);
         for (int si : gr.in.srcs) for (int di : gr.in.disps) for (int p = 0; p < 2; ++p) for (int cls : gr.in.classes) for (int ci : gr.in.ceils) {
             const auto& sr = kSrcs[si]; const auto& dr = kDisps[di]; const auto& cr = kCeils[ci];
-            Settings s; s.preset = AutoPreset(p);
+            Settings s; s.preset = p ? "smoothness" : "visuals";
             Source src = sr.s; src.contentClass = cls; src.contentConf = cls ? 0.9f : 0.0f;
             grid.Row(std::string(gr.id) + "/" + sr.id + "/" + dr.id + (p ? "/smo/" : "/vis/") + std::to_string(cls) + "/" + cr.id, s, src, dr.d, g, cr.core);
         }
@@ -326,7 +326,7 @@ LOGIC_MODULE(plan) {
     const NrVar nrVars[] = { { "nrAutoVis", kNrAuto, NrPriority::Visuals }, { "nrAutoPerf", kNrAuto, NrPriority::Performance }, { "nrCustom", kNrCustom, NrPriority::Visuals },
                              { "nrAutoPerfM2", kNrAuto, NrPriority::Performance, 2 } };
     for (const auto& nv : nrVars) for (int gi : { 0, 1, 2, 3, 5, 6 }) for (int si : { 0, 2, 4 }) for (int di : { 0, 5, 3, 6 }) for (int p = 0; p < 2; ++p) {
-        Settings s; s.preset = AutoPreset(p); s.cleanUp = nv.mode; s.nrPriority = nv.pri; s.smoother = nv.smoother;
+        Settings s; s.preset = p ? "smoothness" : "visuals"; s.cleanUp = nv.mode; s.nrPriority = nv.pri; s.smoother = nv.smoother;
         Source src = kSrcs[si].s; src.contentClass = 3; src.contentConf = 0.9f;
         grid.Row(std::string(kGpus[gi].id) + "/" + kSrcs[si].id + "/" + kDisps[di].id + (p ? "/smo/3/c16/" : "/vis/3/c16/") + nv.id, s, src, kDisps[di].d, MakeGpu(kGpus[gi]), {});
     }
@@ -335,7 +335,7 @@ LOGIC_MODULE(plan) {
     {
         int perf = 0, vis = 0;
         for (int pri = 0; pri < 2; ++pri) for (int gi : { 0, 1, 2, 3, 5, 6 }) for (int si : { 0, 2, 4 }) for (int di : { 0, 5, 3, 6 }) for (int p = 0; p < 2; ++p) {
-            Settings s; s.preset = AutoPreset(p); s.cleanUp = kNrAuto; s.nrPriority = pri ? NrPriority::Performance : NrPriority::Visuals;
+            Settings s; s.preset = p ? "smoothness" : "visuals"; s.cleanUp = kNrAuto; s.nrPriority = pri ? NrPriority::Performance : NrPriority::Visuals;
             Source src = kSrcs[si].s; src.contentClass = 3; src.contentConf = 0.9f;
             const Display& d = kDisps[di].d; Gpu g = MakeGpu(kGpus[gi]); g.core = {};
             Costs c0; c0.card = CardFactor(g.name, g.family); Costs c = c0; c.card *= 1.6;
@@ -361,7 +361,7 @@ LOGIC_MODULE(plan) {
         for (int p = 0; p < 2; ++p) {
             const LadderOrder t720 = LadderOrderParse(withLevel("3"), bytes(p ? "smoothness" : "visuals"), policy::builtin::kBinaryVersion);
             for (int gi : { 0, 1, 2, 3, 5, 6 }) for (int si : { 0, 2, 4 }) for (int di : { 0, 5, 3, 6 }) {
-                Settings s; s.preset = AutoPreset(p); s.cleanUp = kNrAuto; s.nrPriority = NrPriority::Performance;
+                Settings s; s.preset = p ? "smoothness" : "visuals"; s.cleanUp = kNrAuto; s.nrPriority = NrPriority::Performance;
                 Source src = kSrcs[si].s; src.contentClass = 3; src.contentConf = 0.9f;
                 Gpu g = MakeGpu(kGpus[gi]); g.core = {}; Costs c; c.card = CardFactor(g.name, g.family); Running run; run.ladderUpCap = 6;
                 const Choice a = Decide(s, src, kDisps[di].d, c, g, run), b = Decide(t720, s, src, kDisps[di].d, c, g, run);

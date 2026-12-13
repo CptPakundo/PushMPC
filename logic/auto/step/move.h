@@ -17,7 +17,7 @@ struct Rungs { LadderCtl ctl; Retrip rung2, lower; int64_t rung2Change = 0; };
 
 // Facts of one move. level and rung2On are the atomics as read (the copier's writes win); the ctl's own position can differ
 struct MoveFacts {
-    WalkPreset preset;                                                           // a15: Auto's preset as its tick last published (the rungs' order); no default
+    WalkPolicy preset;                                                       // a15: Auto's preset as its tick last published (the rungs' order); no default
     int64_t q = 0; double freq = 1.0;
     int level = 0; bool rung2On = false;
     bool fast = false; int halfPub = 0, halfFor = 0, graphK = 0, costNext = 0;   // what the rungs' availability is made from

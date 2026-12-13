@@ -44,7 +44,7 @@
 #include "nr_cost.h"      // Neural Rendering's work sizes and cost
 #include "plan_costs.h"   // Costs: this run's copy of the priors, what a measurement teaches it
 #include "plan_types.h"   // Display, Source, Running, Choice, the budget and bitrate constants (and the settings)
-#include "ladder.h"       // a16: the preset's start order (StartsBefore), the one reader of the built-in policies
+#include "policy_set.h"   // a16: the preset's start order (StartsBefore); S12: the loaded policy set (OrderOf)
 #include "sizes.h"        // Pix, Even, the upscale targets
 
 namespace pm {
@@ -69,7 +69,7 @@ inline constexpr bool kHoldUnexplainedAuto = true;
 inline constexpr bool kSignsAuto = true;
 // Film-grain removal: Auto is off in both presets until it is proven never worse on clean film and Auto counts its cost (then
 // Auto = pushcore 2: on while the meter has evidence); a pinned On / Off wins in both.
-inline int GrainRemovalValue(const Settings& s, AutoPreset /*preset: both the same*/)
+inline int GrainRemovalValue(const Settings& s)
 {
     return s.grainRemoval == kOff || s.grainRemoval == kAuto ? 0 : 1;
 }
@@ -551,7 +551,7 @@ inline Choice PlanWith(const LadderOrder& ord, const Settings& s, const Source& 
     const bool debandAuto = deband && s.deband == kAuto;
     const double debandAutoMs = debandAuto ? std::exchange(p.debandMs, 0.0) : 0.0;
     // film-grain removal: both presets the same, a pinned value wins
-    r.grainRemoval = GrainRemovalValue(s, s.preset);
+    r.grainRemoval = GrainRemovalValue(s);
     r.grainStrength = s.grainStrength;
     r.grainNote = s.grainRemoval == kOff ? L"off" : s.grainRemoval != kAuto ? L"on (pinned)" : L"Auto: off until its checks on clean film are done";
 
@@ -768,7 +768,7 @@ inline Choice Decide(const LadderOrder& ord, const Settings& s, const Source& sr
 // S11: the user's preset's built-in policy (the one enum lookup; DR-P1's policy handle replaces it)
 inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{}, const Running& run = Running{})
 {
-    return Decide(LadderOrderOf(s.preset), s, src, d, costsIn, g, run);
+    return Decide(policy::OrderOf(s.preset), s, src, d, costsIn, g, run);
 }
 
 } // namespace pm

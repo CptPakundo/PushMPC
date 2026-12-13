@@ -113,7 +113,7 @@ struct Caps {
 };
 struct Settings {
     bool enable = true;
-    int preset = 0;         // Auto preset (PushMpcSettings.h AutoPreset): 0 Prefer visuals (the default), 2 Prefer smoothness (1, the
+    int preset = 0;         // Auto preset (nvl_settings.h: the policy's start order): 0 Prefer visuals (the default), 2 Prefer smoothness (1, the
                             // former Balanced, is not used: the parsers read it as 0)
     int smoother = PM_SMOOTHER_AUTO;   // Auto, Off or 2..16 (VFG; the optical-flow tier stops at 8)
     int sharper = 0;        // 0 Auto, 1..4 fixed VSR level, -1 off

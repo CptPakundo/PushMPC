@@ -182,7 +182,7 @@ inline PlanOut PlanTick(PlanState& st, const PlanFacts& f, const PlanIn& in)
     // code while any swap is open or the latch's own rebuild is asked; CAD-16: graph k against the running k
     if (LadderCostStepOpen(f.active, o.runK, GraphMultOf(o.choice), st.latch, st.askQ != 0, f.swapOpen)) {
         Settings ts = in.s; ts.autoCap = o.runK;
-        o.costNext = LadderCostNext(LadderOrderOf(in.s.preset), o.choice, f.costAsk, [&](int k) { Running rt = o.run; rt.ladderUpCap = k; return Decide(ts, in.src, in.d, in.costs, in.g, rt); });
+        o.costNext = LadderCostNext(policy::OrderOf(in.s.preset),o.choice, f.costAsk, [&](int k) { Running rt = o.run; rt.ladderUpCap = k; return Decide(ts, in.src, in.d, in.costs, in.g, rt); });
     }
     return o;
 }

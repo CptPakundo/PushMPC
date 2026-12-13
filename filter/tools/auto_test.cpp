@@ -150,8 +150,8 @@ static Gpu Family(uint32_t f, const wchar_t* name)
     return g;
 }
 // the checks written for the multiplier-first ladder (Auto before the presets) run it as Prefer smoothness
-static const WalkPreset kVisWalk(AutoPreset::Visuals);   // S8d: the walk's preset has no default; these rows walk Visuals' order
-static Settings Ladder() { Settings s; s.preset = AutoPreset::Smoothness; return s; }
+static const WalkPolicy kVisWalk(pm::policy::Resolve("visuals"));   // S8d: the walk's preset has no default; these rows walk Visuals' order
+static Settings Ladder() { Settings s; s.preset = "smoothness"; return s; }
 // the budget-edge checks (cadence, spare, route cost) at the quality they were written for: Medium, so that Prefer
 // smoothness's Low for a higher multiplier does not step around the edge they test
 static Settings LadderMed() { Settings s = Ladder(); s.fgQuality = FgQuality::Medium; return s; }
@@ -630,11 +630,11 @@ int main()
             check(PUSHCORE_FEATURE2_GRAIN == 1u && (PUSHCORE_FEATURE2_GRAIN & (1u << 15)) == 0,
                   L"grain removal feature: PUSHCORE_FEATURE2_GRAIN in pushcore_features2 (bit 15 of pushcore_features untouched)");
             // settings default + Auto presets: Auto is off for now in both presets (GrainRemovalValue says why); a pinned value wins
-            Settings g; Settings gs; gs.preset = AutoPreset::Smoothness; Settings gon; gon.grainRemoval = 1; Settings goff; goff.grainRemoval = kOff;
-            Settings gonS = gon; gonS.preset = AutoPreset::Smoothness; Settings goffS = goff; goffS.preset = AutoPreset::Smoothness;
-            check(g.grainRemoval == kAuto && g.grainStrength == 0.5 && GrainRemovalValue(g, AutoPreset::Visuals) == 0 && GrainRemovalValue(gs, AutoPreset::Smoothness) == 0
-                  && GrainRemovalValue(gon, AutoPreset::Visuals) == 1 && GrainRemovalValue(gonS, AutoPreset::Smoothness) == 1
-                  && GrainRemovalValue(goff, AutoPreset::Visuals) == 0 && GrainRemovalValue(goffS, AutoPreset::Smoothness) == 0,
+            Settings g; Settings gs; gs.preset = "smoothness"; Settings gon; gon.grainRemoval = 1; Settings goff; goff.grainRemoval = kOff;
+            Settings gonS = gon; gonS.preset = "smoothness"; Settings goffS = goff; goffS.preset = "smoothness";
+            check(g.grainRemoval == kAuto && g.grainStrength == 0.5 && GrainRemovalValue(g) == 0 && GrainRemovalValue(gs) == 0
+                  && GrainRemovalValue(gon) == 1 && GrainRemovalValue(gonS) == 1
+                  && GrainRemovalValue(goff) == 0 && GrainRemovalValue(goffS) == 0,
                   L"grain removal Auto presets: default Auto, off for now (0) in Prefer visuals and Prefer smoothness; pinned On 1 / Off 0 win in both");
             const Source gsrc{ 1920, 1040, 23.976, false, 0.5 };
             const Choice gv = Decide(g, gsrc, d4k, {}, {}), gsm = Decide(gs, gsrc, d4k, {}, {}), gpin = Decide(gonS, gsrc, d4k, {}, {});
@@ -741,7 +741,7 @@ int main()
             check(c15.multiplier == 16, L"VFG16: a 15 fps source on 240 Hz: 16x (240 fps)", c15.smootherNote + L" | " + c15.stoppedAt);
             const Choice c480 = Decide(Ladder(), clipA, w480, {}, {});
             check(c480.multiplier >= 10 && c480.multiplier <= 16 && c480.predictedMs <= c480.budgetMs, L"VFG16: 480 Hz: above 8x within the GPU budget", c480.smootherNote + L" | " + c480.stoppedAt);
-            Settings f16; f16.preset = AutoPreset::Smoothness; f16.smoother = 16; Settings f12; f12.preset = AutoPreset::Smoothness; f12.smoother = 12;
+            Settings f16; f16.preset = "smoothness"; f16.smoother = 16; Settings f12; f12.preset = "smoothness"; f12.smoother = 12;
             check(Decide(f16, clipA, w240, {}, {}).multiplier == 16, L"VFG16: Smoother 16x is honoured with VFG");
             Settings pf16 = f16; pf16.fgMethod = FgMethod::PushFlow;
             check(Decide(pf16, clipA, w240, {}, {}).multiplier == 16, L"PushFlow16: Smoother 16x with PushFlow is honoured (flow once above 4x)");
@@ -779,13 +779,13 @@ int main()
             const Choice a = Decide(LadderMed(), dd, w240, {}, {});
             check(a.coreToneMap && a.multiplier == 10 && a.predictedMs <= a.budgetMs, L"HDR on an SDR desktop, windowed 240 Hz: PushMPC tone-maps, 10x fits",
                   std::format(L"{}x core {} {:.1f}/{:.1f} | {}", a.multiplier, int(a.coreToneMap), a.predictedMs, a.budgetMs, a.toneMapNote));
-            Settings player; player.preset = AutoPreset::Smoothness; player.fgQuality = FgQuality::Medium; player.hdrToSdr = HdrToSdr::Player;
+            Settings player; player.preset = "smoothness"; player.fgQuality = FgQuality::Medium; player.hdrToSdr = HdrToSdr::Player;
             const Choice b = Decide(player, dd, w240, {}, {}), bf = Decide(player, dd, vrr240, {}, {});
             check(!b.coreToneMap && b.multiplier == 5 && bf.multiplier == 10, L"HDR to SDR by the renderer: windowed 240 Hz 5x (10x would not fit), fullscreen VRR 10x",
                   std::format(L"{}x / {}x | {}", b.multiplier, bf.multiplier, b.stoppedAt));
             const Choice h = Decide(LadderMed(), dd, hdrOn, {}, {});
             check(!h.coreToneMap && h.toneMapNote.find(L"Windows HDR is on") != std::wstring::npos, L"Windows HDR on: no tone map (HDR10 to the renderer)", h.toneMapNote);
-            Settings forced; forced.preset = AutoPreset::Smoothness; forced.fgQuality = FgQuality::Medium; forced.hdrToSdr = HdrToSdr::PushMpc; forced.smoother = kOff;
+            Settings forced; forced.preset = "smoothness"; forced.fgQuality = FgQuality::Medium; forced.hdrToSdr = HdrToSdr::PushMpc; forced.smoother = kOff;
             check(Decide(forced, dd, w240, {}, {}).coreToneMap && !Decide(LadderMed(), { 1920, 1080, 23.976, false, 0.5 }, w240, {}, {}).coreToneMap,
                   L"HdrToSdr PushMPC is honoured (Smoother off too); an SDR source never tone-maps");
             // the fixed-refresh spare: a GPU 10 % slower than the 5090 tables
@@ -861,14 +861,14 @@ int main()
                 auto next = [&](const Settings& st, int taken) {
                     const Choice b = Decide(st, live, d, {}, rtx50, capC(taken));
                     Settings ts = st; ts.autoCap = b.multiplier;
-                    return LadderCostNext(LadderOrderOf(AutoPreset::Visuals),b, taken, [&](int k) { return Decide(ts, live, d, {}, rtx50, capC(k)); });
+                    return LadderCostNext(pm::policy::OrderOf("visuals"),b, taken, [&](int k) { return Decide(ts, live, d, {}, rtx50, capC(k)); });
                 };
                 const int n0 = next({}, 0), n2 = next({}, 2), n4 = next({}, 4), np = next(sh4, 0);
                 check(n0 == 2 && n2 == 3 && n4 == 0 && np == 0,
                       L"ladder upscaler cap (P676): the published code skips a same-plan code (anime off on live action), re-arms per taken code, ends at the last level; pinned -> 0 (arm: Auto -> 2)",
                       std::format(L"taken 0 -> {}, taken 2 -> {}, taken 4 -> {}, pinned level -> {}; drawn 1080p (info) -> {}", n0, n2, n4, np,
                                   [&] { const Choice b = Decide({}, bd, d, {}, rtx50); Settings ts; ts.autoCap = b.multiplier;
-                                        return LadderCostNext(LadderOrderOf(AutoPreset::Visuals),b, 0, [&](int k) { return Decide(ts, bd, d, {}, rtx50, capC(k)); }); }()));
+                                        return LadderCostNext(pm::policy::OrderOf("visuals"),b, 0, [&](int k) { return Decide(ts, bd, d, {}, rtx50, capC(k)); }); }()));
                 // P801 (C2): code 5 = Auto's deband off, the last per-frame-cost rung (low-bitrate 8-bit live action: Auto deband on)
                 Source lb = live; lb.bppEq = 0.2;
                 const Choice b4 = Decide({}, lb, d, {}, rtx50, capC(4)), b5 = Decide({}, lb, d, {}, rtx50, capC(5)), b0 = Decide({}, lb, d, {}, rtx50);
@@ -884,7 +884,7 @@ int main()
                 auto nextOn = [&](const Source& sr, int taken) {
                     const Choice b = Decide({}, sr, d, {}, rtx50, capC(taken));   // the filter's base: Auto's plan under the taken code
                     Settings ts; ts.autoCap = b.multiplier;
-                    return LadderCostNext(LadderOrderOf(AutoPreset::Visuals),b, taken, [&](int k) { return Decide(ts, sr, d, {}, rtx50, capC(k)); });
+                    return LadderCostNext(pm::policy::OrderOf("visuals"),b, taken, [&](int k) { return Decide(ts, sr, d, {}, rtx50, capC(k)); });
                 };
                 const int lb4 = nextOn(lb, 4), lb5 = nextOn(lb, 5), bd4 = nextOn(bd, 4);
                 check(lb4 == 5 && lb5 == 0 && bd4 == 5 && n4 == 0,
@@ -897,7 +897,7 @@ int main()
                         Settings bs; bs.onBattery = m;
                         Settings ts = bs; ts.autoCap = Decide(bs, lb, db, {}, rtx50, capC(4)).multiplier;
                         const Choice b = Decide(ts, lb, db, {}, rtx50, capC(4));   // the base under the same cap (P820: Light re-costs the 2x plan; the uncapped base has its own row below)
-                        return LadderCostNext(LadderOrderOf(AutoPreset::Visuals),b, 4, [&](int k) { return Decide(ts, lb, db, {}, rtx50, capC(k)); });
+                        return LadderCostNext(pm::policy::OrderOf("visuals"),b, 4, [&](int k) { return Decide(ts, lb, db, {}, rtx50, capC(k)); });
                     };
                     const int light = nextBat(BatteryMode::Light), same = nextBat(BatteryMode::Same);
                     check(light == 0 && same == 5, L"ladder upscaler cap (P809): battery Light (deband off anyway) offers no code 5 after 4 (arm: OnBattery = Same -> 5)",
@@ -922,7 +922,7 @@ int main()
                         const Choice fb = Decide(bs, lb, db, {}, rtx50);
                         Settings ts = bs; ts.autoCap = fb.multiplier;
                         const Choice t0 = Decide(ts, lb, db, {}, rtx50);
-                        const int nb = LadderCostNext(LadderOrderOf(AutoPreset::Visuals),fb, 0, [&](int k) { return Decide(ts, lb, db, {}, rtx50, capC(k)); });
+                        const int nb = LadderCostNext(pm::policy::OrderOf("visuals"),fb, 0, [&](int k) { return Decide(ts, lb, db, {}, rtx50, capC(k)); });
                         check(fb.multiplier == 2 && t0.multiplier == 2 && fb.fgMethod == t0.fgMethod && fb.fgQuality == t0.fgQuality && fb.srLevel == t0.srLevel
                               && std::abs(fb.predictedMs - t0.predictedMs) < 1e-6 && nb == 4,
                               L"ladder upscaler cap (P820): battery Light, the filter's uncapped base costs the 2x plan that runs: taken 0 -> 4 (arm: costed before the clamp -> 1)",
@@ -1028,7 +1028,7 @@ int main()
                 check(!StepBackInPlace(1) && StepBackInPlace(2), L"Auto step back (P333): at the 2X midpoints through the seamless swap, with no generated frames in place");
             }
             {   // P324 (b): the cut guard's optical flow is reserved before the RTX VSR fill, with hysteresis for a running guard
-                Settings sm; sm.preset = AutoPreset::Smoothness;
+                Settings sm; sm.preset = "smoothness";
                 int raisedNoFlow = 0, raisedWithFlow = 0, held = 0, overHold = 0, offDiffers = 0;
                 for (double b4 = 0.0; b4 <= 30.0; b4 += 0.05) {
                     Costs cc; cc.base4k = b4;
@@ -1156,7 +1156,7 @@ int main()
         }
         {   // the delivery check: late frames at 10x cap Auto one step lower; at 240 Hz fixed that is 5x (the even cadence), VRR 9x
             check(!DeliveryOverloaded(9, 100) && !DeliveryOverloaded(20, 4000) && DeliveryOverloaded(30, 2400), L"delivery check: 1 % late (and at least 10 frames) in 10 s");
-            Settings capped; capped.preset = AutoPreset::Smoothness; capped.autoCap = 9;
+            Settings capped; capped.preset = "smoothness"; capped.autoCap = 9;
             const Source clipA{ 1920, 1040, 23.976, false, 0.5 };
             const Choice w = Decide(capped, clipA, d4k, {}, {}), v = Decide(capped, clipA, d4kVrr, {}, {});
             check(w.multiplier == 5 && v.multiplier == 9 && v.stoppedAt.find(L"Auto's cap after late frames") != std::wstring::npos,
@@ -1197,7 +1197,7 @@ int main()
             const CapScreen sBurst = run10s(burst);
             const bool capB = DeliveryCapConfirmed(lateNow, sBurst.valid, sBurst.confirmed);
             DeliveryCap dc; const bool upd = dc.Update(capB, 8, 10000);
-            Settings capped; capped.preset = AutoPreset::Smoothness; capped.autoCap = dc.cap;
+            Settings capped; capped.preset = "smoothness"; capped.autoCap = dc.cap;
             const Choice c = Decide(capped, { 1920, 1080, 29.97, false, 0.5 }, d4k, {}, {});
             const bool b = capB && upd && dc.cap == 7 && c.multiplier == 4 && sBurst.missing == 30;
             std::vector<int> spread(40, 0); for (int i = 0; i < 30; ++i) spread[size_t(i)] = 1;   // the same 30 missing, 1 per window
@@ -1228,15 +1228,14 @@ int main()
             }
             {   // the Auto presets (the user's two, 2026-12-03: "Yes, two presets"): what Auto spends the GPU on first. Default
                 // Prefer visuals; the former Balanced reads as Visuals, Performance (the old name of Smoothness) as Smoothness
-                check(Settings{}.preset == AutoPreset::Visuals && ParseAutoPreset(L"visuals", AutoPreset::Smoothness) == AutoPreset::Visuals &&
-                      ParseAutoPreset(L"Balanced", AutoPreset::Smoothness) == AutoPreset::Visuals && ParseAutoPreset(L"balanced", AutoPreset::Smoothness) == AutoPreset::Visuals &&
-                      ParseAutoPreset(L"Smoothness", AutoPreset::Visuals) == AutoPreset::Smoothness && ParseAutoPreset(L"Performance", AutoPreset::Visuals) == AutoPreset::Smoothness &&
-                      ParseAutoPreset(L"PreferPerformance", AutoPreset::Visuals) == AutoPreset::Smoothness && ParseAutoPreset(L"", AutoPreset::Visuals) == AutoPreset::Visuals &&
-                      ParseAutoPreset(L"nonsense", AutoPreset::Smoothness) == AutoPreset::Smoothness &&
-                      std::wstring(AutoPresetStr(AutoPreset::Visuals)) == L"Visuals" && std::wstring(AutoPresetStr(AutoPreset::Smoothness)) == L"Smoothness" &&
-                      std::wstring(AutoPresetLabel(AutoPreset::Smoothness)) == L"Prefer smoothness",
-                      L"Auto preset setting: default Visuals; Balanced reads as Visuals, Smoothness / Performance / PreferPerformance as Smoothness; unknown words keep the setting");
-                Settings vis, perf; vis.preset = AutoPreset::Visuals; perf.preset = AutoPreset::Smoothness;
+                // S12: the row is the policy's id; an id no policy has resolves to Prefer visuals (policy_set.h Resolve)
+                const auto rd = [](const wchar_t* w, std::string was) { pm::stored::ReadValue(pm::settings::kTable[pm::settings::kRow_preset], pm::stored::Value{ w }, was, pm::stored::kIni); return was; };
+                check(Settings{}.preset == "visuals" && rd(L"Visuals", "smoothness") == "visuals" && rd(L"Balanced", "smoothness") == "visuals" &&
+                      rd(L"balanced", "smoothness") == "visuals" && rd(L"Smoothness", "visuals") == "smoothness" && rd(L"Performance", "visuals") == "smoothness" &&
+                      rd(L"PreferPerformance", "visuals") == "smoothness" && rd(L"", "smoothness") == "smoothness" &&
+                      pm::policy::IdOf(pm::policy::Resolve(rd(L"nonsense", "smoothness"))) == "visuals" && pm::policy::Current().entries[pm::policy::Resolve("smoothness").h].name == "Prefer smoothness",
+                      L"Auto preset setting: default visuals; Balanced reads as visuals, Smoothness / Performance / PreferPerformance as smoothness; an unknown id resolves to visuals");
+                Settings vis, perf; vis.preset = "visuals"; perf.preset = "smoothness";
                 const Display dV = d4kVrr;
                 bool ok = true; std::wstring got;
                 for (const double fps : { 23.976, 29.97, 59.94 }) {
@@ -1263,7 +1262,7 @@ int main()
                         const Source s1080{ 1920, 1080, fps, false, 0.5, false };
                         for (const Settings* st : { &vis, &perf }) {
                             const Choice c = Decide(*st, s1080, dd, {}, {});
-                            if (c.predictedMs > c.budgetMs) { fitOk = false; fitGot += std::format(L"[{:.2f} {} preset {}: {:.2f} of {:.2f} ms] ", fps, dd.name, (int)st->preset, c.predictedMs, c.budgetMs); }
+                            if (c.predictedMs > c.budgetMs) { fitOk = false; fitGot += std::format(L"[{:.2f} {} preset {}: {:.2f} of {:.2f} ms] ", fps, dd.name, std::wstring(st->preset.begin(), st->preset.end()), c.predictedMs, c.budgetMs); }
                         }
                     }
                     check(fitOk, L"Auto presets: no plan's predicted time exceeds its budget (24/30/60p, both presets, 240 Hz fixed and VRR)", fitGot);
@@ -1279,7 +1278,7 @@ int main()
                             const Choice lo = Decide(floorS, s1080, dd, {}, {});
                             const bool cannot = lo.predictedMs > lo.budgetMs;
                             if (cannot) ++pinNoFit;
-                            if (c.predictedMs > c.budgetMs && !cannot) { pinOk = false; pinGot += std::format(L"[{:.2f} {} preset {} {}x: {:.2f} of {:.2f} ms] ", fps, dd.name, (int)st->preset, mx, c.predictedMs, c.budgetMs); }
+                            if (c.predictedMs > c.budgetMs && !cannot) { pinOk = false; pinGot += std::format(L"[{:.2f} {} preset {} {}x: {:.2f} of {:.2f} ms] ", fps, dd.name, std::wstring(st->preset.begin(), st->preset.end()), mx, c.predictedMs, c.budgetMs); }
                         }
                     }
                     wprintf(L"  pinned multipliers: %d cases, %d cannot fit even at Low, VSR level 1\n", pinCases, pinNoFit);
@@ -1624,7 +1623,7 @@ int main()
                       std::format(L"again {:.2f}/{:.2f} back {:.2f}/{:.2f} uncleared {:.2f}", again.nrTone, again.nrStructure, back.nrTone, back.nrStructure, backOld.nrTone));
             }
             {   // the general Auto never turns NR on: both presets, at low bitrate with headroom (1080p and 4K)
-                Settings sm; sm.preset = AutoPreset::Smoothness;
+                Settings sm; sm.preset = "smoothness";
                 const Choice v1 = Decide({}, low1080, d60, {}, {}), s1 = Decide(sm, low1080, d60, {}, {});
                 const Choice v4 = Decide({}, low4k, d4k, {}, {}), s4 = Decide(sm, low4k, d4k, {}, {});
                 check(!v1.nr && !s1.nr && !v4.nr && !s4.nr, L"NR drop-down Off: the general Auto never turns it on (Prefer visuals and Prefer smoothness, 1080p and 4K)",
@@ -1693,10 +1692,10 @@ int main()
                     const Costs stores[4] = { Costs{}, store(0.839), store(1.034), old1080 };
                     bool okB = true; std::wstring dB, dA, dAp;
                     for (double hz : { 143.936, 119.88, 239.96 })
-                        for (AutoPreset p : { AutoPreset::Visuals, AutoPreset::Smoothness })
+                        for (int p : { 0, 1 })
                             for (int k = 0; k < 4; ++k) {
                                 const Display dd{ L"4K HDR", hz, 3840, 2160, true };
-                                Settings ss = na; ss.preset = p;
+                                Settings ss = na; ss.preset = p ? "smoothness" : "visuals";
                                 const Choice b = Decide(ss, b60, dd, stores[k], {}), a = Decide(ss, a24, dd, stores[k], {});
                                 okB = okB && b.nr && b.multiplier == 1 && b.nrCountedMs >= 11.6;
                                 dB += std::format(L"{}{:.0f}/{}/{} x{} nr {:.2f} {:.1f}of{:.1f}", dB.empty() ? L"" : L"; ", hz, int(p), k, b.multiplier, b.nrCountedMs, b.predictedMs, b.budgetMs);
@@ -1741,9 +1740,9 @@ int main()
                             else ms = (gg.family == kRtx40 ? 6.0 : 4.0) * NrSizeScale(mpx);
                         };
                         bool okV = true, okP = true; std::wstring dV, dP;
-                        for (AutoPreset p : { AutoPreset::Visuals, AutoPreset::Smoothness })
+                        for (int p : { 0, 1 })
                             for (int k = 0; k < 3; ++k) {
-                                Settings sv = na; sv.preset = p; Settings sp = nap; sp.preset = p;
+                                Settings sv = na; sv.preset = p ? "smoothness" : "visuals"; Settings sp = nap; sp.preset = p ? "smoothness" : "visuals";
                                 const Choice v = Decide(sv, b60, d144, stores[k], {}), q = Decide(sp, b60, d144, stores[k], {});
                                 okV = okV && v.nr && v.multiplier == 1 && v.nrDials.size == kNrSizeNative && v.nrCountedMs >= 11.6;
                                 double want = 0; nrPlanAt(stores[k], Gpu{}, q.nrDials.size, want);
@@ -1804,9 +1803,9 @@ int main()
                         // info: case A (23.976p) under NR Performance (NR may shrink to gain a multiplier step: the orchestrator's call)
                         std::wstring dAP;
                         for (double hz : { 143.936, 119.88, 239.96 })
-                            for (AutoPreset p : { AutoPreset::Visuals, AutoPreset::Smoothness }) {
+                            for (int p : { 0, 1 }) {
                                 const Display dd{ L"4K HDR", hz, 3840, 2160, true };
-                                Settings sp = nap; sp.preset = p;
+                                Settings sp = nap; sp.preset = p ? "smoothness" : "visuals";
                                 const Choice a = Decide(sp, a24, dd, {}, {});
                                 dAP += std::format(L"{}{:.0f}/{} x{} {}", dAP.empty() ? L"" : L"; ", hz, int(p), a.multiplier, NrSizeLabel(a.nrDials.size));
                             }
@@ -2494,7 +2493,7 @@ int main()
             // a route that leaves 10x no room even at the lowest VSR level: the largest multiplier that fits with it
             Source armed2 = anime; armed2.route = f2w3; armed2.route.repairMs = 8.0;
             const Choice w2 = Decide(lm, armed2, disp, base, {});
-            Settings fixedUp; fixedUp.preset = AutoPreset::Smoothness; fixedUp.fgQuality = FgQuality::Medium; fixedUp.smoother = w2.multiplier + 1;
+            Settings fixedUp; fixedUp.preset = "smoothness"; fixedUp.fgQuality = FgQuality::Medium; fixedUp.smoother = w2.multiplier + 1;
             const Choice up1 = Decide(fixedUp, armed2, disp, base, {});
             check(w2.multiplier >= 2 && (disp.vrr ? w2.multiplier < without.multiplier : w2.multiplier <= without.multiplier) && w2.predictedMs <= w2.budgetMs && (!disp.vrr || up1.predictedMs > up1.budgetMs),
                   L"Decide F2 " + dn + L": a route over 10x's room at any VSR level: the highest multiplier that fits with it",
@@ -2508,7 +2507,7 @@ int main()
             check(f.multiplier == 10 && f.routeMs > 0, L"Decide F2 " + dn + L": a faster GPU keeps 10x with the route counted",
                   std::format(L"{}x {:.1f} of {:.1f} ms", f.multiplier, f.predictedMs, f.budgetMs));
             // a fixed Smoother stays the user's: the route term never moves it
-            Settings five; five.preset = AutoPreset::Smoothness; five.smoother = 5;
+            Settings five; five.preset = "smoothness"; five.smoother = 5;
             check(Decide(five, armed, disp, base, {}).multiplier == 5 && Decide(five, anime, disp, base, {}).multiplier == 5, L"Decide F2 " + dn + L": a fixed Smoother stays as set with the route counted");
         }
         {   // P305, the user's decision (12-05): when Auto's anime upscaler costs a frame generation step beside the driver's
@@ -2516,7 +2515,7 @@ int main()
             // higher step with the driver's VSR. F2's input (1080p drawn, 4K 240 Hz VRR) with the upscaler on Auto; the
             // reference is the same input without the anime upscaler. FG quality Medium in both (the step the cost estimate
             // shows for F2: 10x -> 9x); on the default quality this input loses no step (the anime upscaler then stays)
-            Settings vis; vis.fgQuality = FgQuality::Medium; Settings smo = vis; smo.preset = AutoPreset::Smoothness;
+            Settings vis; vis.fgQuality = FgQuality::Medium; Settings smo = vis; smo.preset = "smoothness";
             Gpu noAnime; noAnime.available &= ~(1u << kCapAnimeSr);
             const Choice vRef = Decide(vis, anime, d4kVrr, base, noAnime), sRef = Decide(smo, anime, d4kVrr, base, noAnime);
             const Choice cv = Decide(vis, anime, d4kVrr, base, {}), cs = Decide(smo, anime, d4kVrr, base, {});
@@ -5302,7 +5301,7 @@ int main()
               std::format(L"carried L{} {:.2f} ms; reference L{} {:.2f} ms; Low graph L{}", carriedNg.srLevel, carriedNg.predictedMs, ref.srLevel, ref.predictedMs, noR2.srLevel));
         check(!r2(noR2), L"P597 R2 sensitivity: the row on the Low graph's choice FAILS", std::format(L"Low graph L{} {:.2f} ms", noR2.srLevel, noR2.predictedMs));
         // R3: Prefer visuals is unchanged by rung 2 (High running at its multiplier)
-        Settings vis; vis.preset = AutoPreset::Visuals;
+        Settings vis; vis.preset = "visuals";
         const Choice v0 = at(vis, sc2, -1, 0, false); const Choice vR = at(vis, sc2, v0.fgQuality, v0.multiplier, true, 1), vN = at(vis, sc2, v0.fgQuality, v0.multiplier, false, 1);
         auto same = [](const Choice& a, const Choice& b) { return a.fgQuality == b.fgQuality && a.multiplier == b.multiplier && a.srLevel == b.srLevel && a.rung2Carried == b.rung2Carried && std::fabs(a.predictedMs - b.predictedMs) < 1e-6; };
         check(same(vR, vN) && !vR.rung2Carried, L"P597 R3 Prefer visuals: rung 2 loaded changes nothing (q, multiplier, VSR level, plan)",
@@ -5663,7 +5662,7 @@ int main()
         }
         // ---- P603: Prefer visuals carry, R3 made real: a running High multiplier ABOVE Visuals' pick, over budget, rung 2 loaded ----
         {
-            Settings vis; vis.preset = AutoPreset::Visuals;
+            Settings vis; vis.preset = "visuals";
             const Choice v0 = at(vis, sc2, -1, 0, false);
             auto atV = [&](int runM, bool r2, bool all) { Costs c; c.fgScale[kKeyVfgMed] = sc2; c.fgLearned[kKeyVfgMed] = true;
                 Running run; run.fgRunningMethod = int(FgMethod::Vfg); run.fgRunningQ = v0.fgQuality; run.fgRunningMult = runM; run.rung2Loaded = r2 || all; run.guardFlowRunning = 1;

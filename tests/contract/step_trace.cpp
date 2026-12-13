@@ -11,6 +11,9 @@
 #include "logic/auto/step/keeps.h"
 #include "filter/src/PushMpcAdmission.h"
 #include "logic/auto/cadence.h"   // kFpsMoved, kSeenMoved (CapOnlyInput's rows)
+#include "logic/settings/stored.h"
+#include "platform/store/policy_files.h"
+#include "pushmpc/include/pushmpc/pm_data_root.h"   // DataPath, EnvW   // S12: the user policy files' loader
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -46,7 +49,7 @@ pm::ScreenGate Gate(const pm::step::TraceRec& t)   // the record's 8-window scre
     g.n = t.scrN; return g;
 }
 // S8d: the walk's preset has no default; these rows walk Visuals' order (the record holds no preset: no move is replayed)
-pm::step::TickFacts VisFacts() { return { .m = { pm::WalkPreset(pm::AutoPreset::Visuals) } }; }
+pm::step::TickFacts VisFacts() { return { .m = { pm::WalkPolicy(pm::policy::Resolve("visuals")) } }; }
 // the tick's one entry with the facts as set (no gather) and a store that holds unless told (n counts the stores)
 pm::step::TickOut Tick(pm::step::TickState s, pm::step::TickFacts f, bool hold = true, int* n = nullptr)
 {
@@ -327,7 +330,7 @@ bool RunMoveRow(const MoveRow& w)
             continue;
         }
         before = r.ctl.pos;
-        MoveFacts f{ pm::WalkPreset(pm::AutoPreset::Visuals) }; f.q = 1000000000; f.freq = 1000.0; f.level = r.ctl.pos.level; f.rung2On = r.ctl.pos.rung2On; f.halfFor = f.graphK = 8; f.liftFits = f.fullFits = true;
+        MoveFacts f{ pm::WalkPolicy(pm::policy::Resolve("visuals")) }; f.q = 1000000000; f.freq = 1000.0; f.level = r.ctl.pos.level; f.rung2On = r.ctl.pos.rung2On; f.halfFor = f.graphK = 8; f.liftFits = f.fullFits = true;
         Plan m;
         if (o == "D" || o == "U") {
             bool back = false, rel = false;
@@ -754,8 +757,8 @@ LOGIC_MODULE(step_plan)
     CHECK(!RunPlanRow({ "planted: a wrong value is seen", "pos=r2 mult=4 n=11", "latch=0" }) && !RunPlanRow({ "planted: an unknown field is seen", "pos=r2 mult=4 n=11", "latched=1" }));
     // a15: the cost walk is the policy's down order (both built-ins) over the code map. Known answer (P676 / P801 / P809): the
     // smallest code above the taken one whose plan is cheaper at the same FG plan; every set of cheaper codes x every taken code
-    for (const auto preset : { pm::AutoPreset::Visuals, pm::AutoPreset::Smoothness }) {
-        const pm::LadderOrder& o = pm::LadderOrderOf(preset);
+    for (const auto preset : { "visuals", "smoothness" }) {
+        const pm::LadderOrder& o = pm::policy::OrderOf(preset);
         int bad = 0;
         const int top = pm::LadderCodes(o);
         for (int mask = 0; mask < 1 << top; ++mask) for (int taken = 0; taken <= top; ++taken) {
@@ -766,7 +769,7 @@ LOGIC_MODULE(step_plan)
         }
         pm::Choice b2; b2.multiplier = 4; b2.predictedMs = 10.0;   // a cheaper plan at another multiplier saves nothing: passed through
         const int moved = pm::LadderCostNext(o, b2, 0, [&](int k) { pm::Choice t = b2; t.predictedMs = 9.0; t.multiplier = k < 5 ? 3 : 4; return t; });
-        if (!o.ok || bad || moved != 5) std::printf("  step plan: a15 cost walk (%d): ok %d, %d of %d differ, other multiplier -> %d\n", int(preset), int(o.ok), bad, (1 << top) * (top + 1), moved);
+        if (!o.ok || bad || moved != 5) std::printf("  step plan: a15 cost walk (%s): ok %d, %d of %d differ, other multiplier -> %d\n", preset,int(o.ok), bad, (1 << top) * (top + 1), moved);
         CHECK(o.ok && bad == 0 && moved == 5);
     }
     // S8b W1 / W2: the start report names a built-in that fails (never silent); the reader's own version decides (a types file
@@ -776,18 +779,30 @@ LOGIC_MODULE(step_plan)
     const std::string rep = pm::LadderOrderReport();
     if (rep != "ok" || older.ok || older.err.empty() || !same.ok) std::printf("  step plan: S8b report \"%s\"; read as 0.9.0: ok %d (%s); as this binary: ok %d\n", rep.c_str(), int(older.ok), older.err.c_str(), int(same.ok));
     CHECK(rep == "ok" && !older.ok && !older.err.empty() && same.ok);
-    // S10: the rungs come from the policy DATA: a third policy (Prefer visuals with deband's down block after fg.multiplier), read at run
-    // time by the same parser, walks other codes with no code change. Every code cheaper, the next code from each taken one
+    // S12 (DR-P1 P1, replaces S10's in-memory row): a user policy FILE reaches the walk. A third policy (Prefer visuals with deband's
+    // down block after fg.multiplier) in a scratch data folder's policy\user, selected by its id through the stored settings, then
+    // edited (deband back in place) with no rebuild: the loader reads it again. Every code cheaper, the next code from taken 0..7
+    namespace fs = std::filesystem;
+    const std::wstring dataWas = pm::EnvW(L"PUSHMPC_DATA_DIR");
+    const fs::path root = fs::temp_directory_path() / "pm-s12-policy";
+    std::error_code ec; fs::create_directories(root / "policy" / "user", ec);
+    _wputenv_s(L"PUSHMPC_DATA_DIR", root.wstring().c_str());
+    const auto own = [](std::string b) { for (const auto& [a, z] : { std::pair<std::string, std::string>{ "\"id\": \"visuals\"", "\"id\": \"s12\"" }, { "\"readOnly\": true", "\"readOnly\": false" } }) b.replace(b.find(a), a.size(), z); return b; };
     std::string third = bytes("visuals"); const std::string db = "    {\"block\": \"deband\"},\n", fm = "    {\"block\": \"fg.multiplier\"},\n";
     third.erase(third.rfind(db), db.size()); third.insert(third.rfind(fm) + fm.size(), db);
-    const pm::LadderOrder t3 = pm::LadderOrderParse(bytes("types"), third, pm::policy::builtin::kBinaryVersion);
-    std::string got;
-    for (const pm::LadderOrder* o : { &pm::LadderOrderOf(pm::AutoPreset::Visuals), &t3 }) for (int taken = 0; taken <= 7; ++taken) {
-        pm::Choice b; b.multiplier = 4; b.predictedMs = 10.0;
-        got += std::to_string(pm::LadderCostNext(*o, b, taken, [&](int) { pm::Choice t = b; t.predictedMs = 9.0; return t; }));
+    std::string got, report;
+    for (const std::string& file : { own(third), own(bytes("visuals")) }) {
+        std::ofstream(root / "policy" / "user" / "s12.json", std::ios::binary) << file;
+        report += pm::policy_files::Load(pm::DataPath(L"policy")) + " ";
+        const pm::Settings s = pm::stored::Read([](const char* n) { return pm::stored::Value{ std::string_view(n) == "AutoPreset" ? L"s12" : L"" }; });
+        for (int taken = 0; taken <= 7; ++taken) {
+            pm::Choice b; b.multiplier = 4; b.predictedMs = 10.0;
+            got += std::to_string(pm::LadderCostNext(pm::policy::OrderOf(s.preset), b, taken, [&](int) { pm::Choice t = b; t.predictedMs = 9.0; return t; }));
+        }
     }
-    if (got != "1234567012345600") std::printf("  step plan: S10 data-only order: built-in then third policy, next code from taken 0..7: %s (want 1234567012345600; third parsed %d)\n", got.c_str(), int(t3.ok));
-    CHECK(got == "1234567012345600");
+    _wputenv_s(L"PUSHMPC_DATA_DIR", dataWas.c_str()); pm::policy_files::Load(pm::DataPath(L"policy")); fs::remove_all(root, ec);
+    if (got != "1234560012345670") std::printf("  step plan: S12 file policy: selected by id, then edited: got %s (want 1234560012345670; loads %s)\n", got.c_str(), report.c_str());
+    CHECK(got == "1234560012345670");
 }
 
 // a08: a yes / no rule of the tick on data rows: the rule's answer for the row's facts, and the expected one
