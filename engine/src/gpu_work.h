@@ -4,6 +4,7 @@
 #include "engine/src/core_device.h"
 #include "pushmpc/src/FenceWait.h"   // P71: CPU fence waits decide by the completed value, not by the shared event
 #include "veyra/Log.h"
+#include <chrono>
 #include <format>
 #include <string>
 #include <unordered_map>
@@ -22,6 +23,7 @@ protected:
 struct GpuWork : Device11, Device12, Fences12, DirectOpen {
     std::string error;   // the last failure (pushcore_lastError)
     std::unordered_map<ID3D12Resource*, ComPtr<ID3D11Texture2D>> opened;  // direct: graph pool in D3D11
+    double openMs = 0;   // P419: the time of the actual opens (not the found ones); the egress reads and resets it per poll
 
     int fail(std::string message) {
         error = std::move(message);
@@ -65,12 +67,13 @@ struct GpuWork : Device11, Device12, Fences12, DirectOpen {
     }
     bool direct(ID3D12Resource* r, ID3D11Texture2D*& t) override {
         if (const auto it = opened.find(r); it != opened.end()) { t = it->second.Get(); return true; }
-        HANDLE h = nullptr;
+        const auto t0 = std::chrono::steady_clock::now(); HANDLE h = nullptr;
         HRESULT hr = ctx.device()->CreateSharedHandle(r, nullptr, GENERIC_ALL, nullptr, &h);
         if (hrFail(hr, "D3D12 CreateSharedHandle(graph output)")) return false;
         ComPtr<ID3D11Texture2D> o;
         hr = d11_1->OpenSharedResource1(h, IID_PPV_ARGS(&o));
         CloseHandle(h);
+        openMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         if (hrFail(hr, "D3D11 OpenSharedResource1(graph output)")) return false;
         t = o.Get();
         opened.emplace(r, std::move(o));

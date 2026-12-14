@@ -1,7 +1,6 @@
 // egress.cpp: the egress's pass (egress.h): the one handout, the copy and curve rings and the list that fills them, the release
 #include "engine/src/stages/egress.h"
 #include <algorithm>
-#include <chrono>
 #include <format>
 #include <utility>
 
@@ -46,9 +45,7 @@ int Egress::handOut(PushCoreFrame* frames, uint32_t& count, PushCoreFrame o, Lea
         if (graphLease) pendingCopyLeases.push_back(std::move(*graphLease));   // may go once the copy is queued (same queue, in order)
     } else if (graphLease) {
         ID3D11Texture2D* t = nullptr;
-        const auto to = Clock::now(); const bool od = w.direct(src, t);
-        openMs += std::chrono::duration<double, std::milli>(Clock::now() - to).count();
-        if (!od) return PUSHCORE_ERROR;   // e.g. an exclusion texture
+        if (!w.direct(src, t)) return PUSHCORE_ERROR;   // e.g. an exclusion texture
         o.texture = t;
         l.graphLease = std::move(*graphLease);
     }

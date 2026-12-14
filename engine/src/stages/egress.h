@@ -42,7 +42,6 @@ struct EgressRings {
     std::map<uint64_t, Lease> leases;   // the frames the host holds
     uint64_t nextLease = 1;
     uint32_t egressMode = PUSHCORE_EGRESS_DIRECT;
-    double openMs = 0;   // P419: the poll's openDirect time
 };
 
 class Egress : private EgressRings {
@@ -82,7 +81,7 @@ public:
     bool leasesOpen() const { return !leases.empty(); }
     size_t leaseCount() const { return leases.size(); }
     uint32_t mode() const { return egressMode; }
-    double openDirectMs(bool reset) { const double ms = openMs; if (reset) openMs = 0; return ms; }   // P419 (the poll's start resets)
+    double openDirectMs(bool reset) { double& t = on_.gpu->openMs; const double ms = t; if (reset) t = 0; return ms; }   // P419: actual opens (the poll's start resets)
     void collectTimes();   // the curve pass's GPU times that are done
     uint64_t oldest() const { return std::min(curveTimer.oldest(), copyJobs.empty() ? kNoFrame : copyJobs.front().frame); }
 private:
