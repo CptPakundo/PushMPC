@@ -73,7 +73,9 @@ LOGIC_MODULE(policy) {
         const bool kept = &Current() == &user && Find(Current(), "mine") && Find(Current(), "mine")->err.empty();
         // S21 (AUDIT-26 F6): past a handle's 64 policies each extra file is rejected on its own, never the whole set: the set
         // installs, the last file that fits loads, the next is "(not loaded)" and resolves to an entry a handle can hold
-        std::vector<File> many; for (int i = 0; i <= int(kMaxEntries); ++i) many.push_back({ "m" + std::to_string(i), Rep(Rep(vis, "\"id\": \"visuals\"", "\"id\": \"m" + std::to_string(i) + "\""), "\"readOnly\": true", "\"readOnly\": false") });
+        // S22: each file named after itself, so the label shows the file's own name, not the fallback's ("Prefer visuals")
+        std::vector<File> many; for (int i = 0; i <= int(kMaxEntries); ++i) { const std::string m = "m" + std::to_string(i);
+            many.push_back({ m, Rep(Rep(Rep(vis, "\"id\": \"visuals\"", "\"id\": \"" + m + "\""), "\"name\": \"Prefer visuals\"", "\"name\": \"" + m + "\""), "\"readOnly\": true", "\"readOnly\": false") }); }
         const Set& over = Install(Build(many));
         const size_t fit = kMaxEntries - (over.entries.size() - many.size()) - 1;   // the last file whose entry index is kMaxEntries - 1
         const Entry* last = Find(over, "m" + std::to_string(fit)), *next = Find(over, "m" + std::to_string(fit + 1));
