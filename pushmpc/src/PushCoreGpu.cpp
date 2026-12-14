@@ -2583,7 +2583,8 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         core->gateFeed.reads({ core, core, core, &core->pump, core, core, &core->repair, &core->planner, &core->hold });   // the route's gate feed (route_feed.h)
         core->pump.reads({ core, &core->testReads, core, core, &core->repair, &core->planner, core, &core->gateFeed, core, core });   // the held pump (held_pump.h)
         core->xroute.reads({ core, core, core });   // the XeFG route (xefg_route.h)
-        core->egress.reads({ core, core, core, core, &core->st, &core->stage, &core->spans, &core->hold.composeAfter11 });   // the egress (egress.h)
+        core->egressGraph.g = core;
+        core->egress.reads({ core, core, &core->egressGraph, core, &core->st, &core->stage, &core->spans, &core->hold.composeAfter11 });   // the egress (egress.h)
         core->stream = *stream; core->intervalMeter.Reset(); core->measuredIntervalMs = 0.0;
         core->dataDir = config->dataDir ? std::wstring(config->dataDir) : (veyra::runtime::userDataDirectory() / L"user-data-2.0.0").wstring();
         core->runtimeDir = config->runtimeDir && *config->runtimeDir ? std::wstring(config->runtimeDir) : veyra::runtime::localRuntimeDirectory().wstring();

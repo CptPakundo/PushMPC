@@ -15,6 +15,31 @@
 
 namespace pushmpc::core {
 
+// the graph as the egress sees it, read live on every call (never cached: a live multiplier/HDR change re-describes the graph);
+// the core's is GraphStateView, a test's a fake
+struct GraphView {
+    virtual bool on() const = 0;   // a graph is built
+    virtual uint32_t width() const = 0;
+    virtual uint32_t height() const = 0;
+    virtual DXGI_FORMAT format() const = 0;
+    virtual void pool(std::vector<ID3D12Resource*>& r) const = 0;   // DIRECT: the graph's output textures
+    virtual void presented(uint32_t parity, ID3D12Fence* f, uint64_t v) const = 0;   // DIRECT: the host drew a real frame
+protected:
+    ~GraphView() = default;
+};
+struct GraphStateView final : GraphView {
+    const GraphState* g = nullptr;
+    bool on() const override { return g->graph != nullptr; }
+    uint32_t width() const override { return g->graph->workWidth(); }
+    uint32_t height() const override { return g->graph->workHeight(); }
+    DXGI_FORMAT format() const override { return g->graph->outputFormat(); }
+    void pool(std::vector<ID3D12Resource*>& r) const override {
+        r = {g->graph->videoFrameResource(0), g->graph->videoFrameResource(1)};
+        for (uint32_t i = 0; i < veyra::pipeline::kGeneratedPoolSlots; ++i) r.push_back(g->graph->generatedFrameResource(i));
+    }
+    void presented(uint32_t parity, ID3D12Fence* f, uint64_t v) const override { g->graph->presentationSubmitted(parity, f, v); }
+};
+
 // what the egress owns: its rings, their list, the poll's jobs, the host's leases, the mode
 struct EgressRings {
     struct OutSlot { ComPtr<ID3D12Resource> res; ComPtr<ID3D11Texture2D> tex; uint64_t releaseValue = 0; bool held = false; };
@@ -52,7 +77,7 @@ public:
     protected:
         ~Calls() = default;
     };
-    struct Reads { Calls* calls = nullptr; GpuWork* gpu = nullptr; const GraphState* graph = nullptr; const PlaybackShape* shape = nullptr;
+    struct Reads { Calls* calls = nullptr; GpuWork* gpu = nullptr; const GraphView* graph = nullptr; const PlaybackShape* shape = nullptr;
                    PushCoreStats* stats = nullptr; pushmpc::stagecost::Set* stage = nullptr; FrameSpans* spans = nullptr;
                    const uint64_t* composeAfter11 = nullptr; };   // composeAfter11: the hold's D3D11 composes the copies wait for
     void reads(Reads on) { on_ = on; }
@@ -89,6 +114,7 @@ private:
 };
 struct EgressUnit {
     Egress egress;
+    GraphStateView egressGraph;   // the egress's view of the core's graph
 };
 
 }  // namespace pushmpc::core

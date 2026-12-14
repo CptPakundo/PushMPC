@@ -9,8 +9,7 @@
 namespace pushmpc::core {
 
 int Egress::curveMode(const pushmpc::hdrcurve::Constants* k) const {
-    const auto& graph = on_.graph->graph;
-    return curveFailed || !graph ? -1 : pushmpc::hdrcurve::Mode(k, on_.shape->hdrOut, graph->outputFormat());
+    return curveFailed || !on_.graph->on() ? -1 : pushmpc::hdrcurve::Mode(k, on_.shape->hdrOut, on_.graph->format());
 }
 
 // The ring the next graph frame (mode = curveMode, as handOut's) goes into is held by the host: the curve ring for a curved
@@ -31,7 +30,6 @@ uint32_t Egress::room() const {
 int Egress::handOut(PushCoreFrame* frames, uint32_t& count, PushCoreFrame o, Lease l, std::shared_ptr<veyra::pipeline::FrameLease>* graphLease,
                     const pushmpc::hdrcurve::Constants* curve, ID3D12Resource* src) {
     GpuWork& w = *on_.gpu;
-    const auto& graph = on_.graph->graph;
     if (graphLease) src = (*graphLease)->texture.Get();
     int mode = src ? curveMode(curve) : -1;
     if (mode >= 0 && !curveReady(curveRingSize())) mode = -1;   // not made: logged once, frames go out without the curve
@@ -59,7 +57,7 @@ int Egress::handOut(PushCoreFrame* frames, uint32_t& count, PushCoreFrame o, Lea
         o.texture = it->second.Get();
         l.graphLease = std::move(*graphLease);
     }
-    o.width = graph->workWidth(); o.height = graph->workHeight();
+    o.width = on_.graph->width(); o.height = on_.graph->height();
     l.kind = o.kind;
     o.lease = nextLease++;
     leases.emplace(o.lease, std::move(l));
@@ -93,7 +91,7 @@ int Egress::presented(uint64_t token, ID3D11DeviceContext* c) {
         s.held = false;
     } else if (egressMode == PUSHCORE_EGRESS_DIRECT && l.graphLease) {
         // The real frame comes last in its batch, so its value also covers the batch's generated reads.
-        if (l.kind == PUSHCORE_FRAME_REAL && w.value11) on_.graph->graph->presentationSubmitted(l.parity, w.fence11in12.Get(), w.value11);
+        if (l.kind == PUSHCORE_FRAME_REAL && w.value11) on_.graph->presented(l.parity, w.fence11in12.Get(), w.value11);
     }
     leases.erase(it);
     return PUSHCORE_OK;
@@ -120,13 +118,13 @@ int Egress::build(bool shareable, bool xefg) {
     reset();
     egressMode = shareable ? PUSHCORE_EGRESS_DIRECT : PUSHCORE_EGRESS_COPY;
     if (xefg) return PUSHCORE_OK;   // XeFG route: XefgStage's captured outputs are the egress (shared textures, one copy each)
-    const auto& graph = on_.graph->graph;
+    const GraphView& graph = *on_.graph;
     if (egressMode == PUSHCORE_EGRESS_DIRECT) {
         // Open the whole pool now so the hot path never creates handles.
-        std::vector<ID3D12Resource*> pool{graph->videoFrameResource(0), graph->videoFrameResource(1)};
-        for (uint32_t i = 0; i < veyra::pipeline::kGeneratedPoolSlots; ++i) pool.push_back(graph->generatedFrameResource(i));
+        std::vector<ID3D12Resource*> pool;
+        graph.pool(pool);
         for (auto* r : pool)
-            if (r && r->GetDesc().Width == graph->workWidth() && r->GetDesc().Height == graph->workHeight() && !on_.gpu->openDirect(r))
+            if (r && r->GetDesc().Width == graph.width() && r->GetDesc().Height == graph.height() && !on_.gpu->openDirect(r))
                 return PUSHCORE_ERROR;
         veyra::log::info("pushcore", std::format("egress direct: {} graph output textures opened in D3D11", on_.gpu->opened.size()));
         return PUSHCORE_OK;
@@ -164,13 +162,13 @@ bool Egress::curveReady(uint32_t count) {
 // One shared D3D12 ring the host opens in D3D11 (the copy egress and the HDR curve), plus the list that fills it
 bool Egress::makeRing(std::vector<OutSlot>& r, uint32_t count, D3D12_RESOURCE_FLAGS flags) {
     GpuWork& w = *on_.gpu;
-    const auto& graph = on_.graph->graph;
+    const GraphView& graph = *on_.graph;
     r.resize(count);
     for (auto& slot : r) {
         D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC td{}; td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        td.Width = graph->workWidth(); td.Height = graph->workHeight(); td.DepthOrArraySize = 1; td.MipLevels = 1;
-        td.Format = graph->outputFormat(); td.SampleDesc.Count = 1; td.Flags = flags;
+        td.Width = graph.width(); td.Height = graph.height(); td.DepthOrArraySize = 1; td.MipLevels = 1;
+        td.Format = graph.format(); td.SampleDesc.Count = 1; td.Flags = flags;
         if (w.hrFail(w.ctx.device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &td, D3D12_RESOURCE_STATE_COMMON, nullptr,
                                                              IID_PPV_ARGS(&slot.res)), "egress ring texture")) return false;
         HANDLE h = nullptr;
@@ -191,7 +189,7 @@ bool Egress::makeRing(std::vector<OutSlot>& r, uint32_t count, D3D12_RESOURCE_FL
 
 int Egress::flushCopies(PushCoreFrame* frames) {
     GpuWork& w = *on_.gpu;
-    const auto& graph = on_.graph->graph;
+    const GraphView& graph = *on_.graph;
     if (copyJobs.empty()) return PUSHCORE_OK;
     const uint32_t a = copyNext++ % kCopyLists;
     if (!w.allocatorFree(copyAllocValue[a], "copy egress list")) return w.fail("copy egress: the copy list's last copies did not finish");
@@ -209,7 +207,7 @@ int Egress::flushCopies(PushCoreFrame* frames) {
         b[1].Transition = {dst, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, pass ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_COPY_DEST};
         copyList->ResourceBarrier(2, b);
         if (pass) curvePass.record(w.ctx.device(), copyList.Get(), a * uint32_t(curveSlots.size()) + uint32_t(j.dst - curveSlots.data()), j.src, dst,
-                                   graph->outputFormat(), graph->workWidth(), graph->workHeight(), j.mode, j.k);   // pair (list, slot): free once list a is
+                                   graph.format(), graph.width(), graph.height(), j.mode, j.k);   // pair (list, slot): free once list a is
         else copyList->CopyResource(dst, j.src);
         std::swap(b[0].Transition.StateBefore, b[0].Transition.StateAfter);
         std::swap(b[1].Transition.StateBefore, b[1].Transition.StateAfter);
