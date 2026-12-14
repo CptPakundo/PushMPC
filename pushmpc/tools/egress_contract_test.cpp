@@ -29,9 +29,9 @@ GpuWork& warp() {
 }
 
 struct FakeGraph final : GraphView {
-    DXGI_FORMAT fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+    DXGI_FORMAT fmt = DXGI_FORMAT_R8G8B8A8_UNORM; uint32_t w = 64;
     bool on() const override { return true; }
-    uint32_t width() const override { return 64; }
+    uint32_t width() const override { return w; }
     uint32_t height() const override { return 32; }
     DXGI_FORMAT format() const override { return fmt; }
     void pool(std::vector<ID3D12Resource*>& r) const override { r.clear(); }
@@ -66,16 +66,17 @@ const Row kRows[] = {
          if (r.out(Lease{.xefgSlot = 0}) != PUSHCORE_OK || r.e.leaseCount() != 1) return false;
          return r.e.presented(r.last, nullptr) == PUSHCORE_OK && r.calls.released == 1 && !r.calls.drawn && r.e.leaseCount() == 0;
      }},
-    // a curve ring that cannot be made asks the core to re-read the HDR info exactly once, the frames still go out, the curve stays off
+    // a curve ring that cannot be made (here a 0-wide graph output the device refuses) asks the core to re-read the HDR info
+    // exactly once, the frames still go out, the curve stays off
     {"curve_fail", [] {
-         Rig r;
-         _putenv_s("PUSHMPC_TEST_CURVE_FAIL", "1");
-         r.view.fmt = DXGI_FORMAT_R16G16B16A16_FLOAT; r.shape.hdrOut = true;
+         Rig r(&warp());
+         r.gpu->error.clear();
+         r.view.w = 0; r.view.fmt = DXGI_FORMAT_R16G16B16A16_FLOAT; r.shape.hdrOut = true;
          pushmpc::hdrcurve::Constants k{}; k.on = true;
          auto* src = reinterpret_cast<ID3D12Resource*>(&k);   // never touched: the failed curve hands out without a copy
          const bool ok = r.out(Lease{.xefgSlot = 0}, &k, src) == PUSHCORE_OK && r.out(Lease{.xefgSlot = 1}, &k, src) == PUSHCORE_OK;
-         _putenv_s("PUSHMPC_TEST_CURVE_FAIL", "");
-         return ok && r.calls.curveOff == 1 && r.e.curveMode(&k) == -1 && r.e.leaseCount() == 2;
+         return ok && r.calls.curveOff == 1 && r.e.curveMode(&k) == -1 && r.e.leaseCount() == 2 &&
+                r.gpu->error.find("egress ring texture") != std::string::npos;
      }},
     // a seek in COPY mode drops the graph frames the queued copies hold (between handOut and the flush); the host's output
     // stays out until presented, which frees its ring slot

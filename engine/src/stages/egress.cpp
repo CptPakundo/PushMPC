@@ -2,7 +2,6 @@
 #include "engine/src/stages/egress.h"
 #include <algorithm>
 #include <chrono>
-#include <cstdlib>
 #include <format>
 #include <utility>
 
@@ -145,8 +144,7 @@ bool Egress::curveReady(uint32_t count) {
     if (!curveSlots.empty()) return true;
     if (curveFailed) return false;
     GpuWork& w = *on_.gpu;
-    const char* t = std::getenv("PUSHMPC_TEST_CURVE_FAIL");   // TEST ONLY: =1 forces this failure
-    if (!(t && *t == '1') && makeRing(curveSlots, count, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS |
+    if (makeRing(curveSlots, count, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS |
             D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) && curvePass.make(w.ctx.device(), count * kCopyLists)) {
         if (!curveTimer.ready() && !curveTimer.init(w.ctx.device(), w.ring.queue(), kCopyLists)) veyra::log::warn("pushcore", "HDR curve: no GPU timestamps (its cost is not measured)");
         return true;
