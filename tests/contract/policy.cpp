@@ -95,6 +95,15 @@ LOGIC_MODULE(policy) {
         if (S23_default != "smoothness") std::printf("  policy: S23 default seed -> %s\n", S23_default.c_str());
         CHECK(S23_default == "smoothness");
         Install(Build({}));
+        {   // S23 (S20's refusal): past kMaxSets sets a reload is refused: the set in effect stays and the start report names it
+            Registry& g = Reg(); const Set* was = &Current(); const uint32_t n = g.n; g.n = kMaxSets;
+            const std::string got = Install(Build({})).report, start = pm::LadderOrderReport();
+            const bool S23_refused = got.rfind("REFUSED reload", 0) == 0 && &Current() == was && start.find(got) != std::string::npos;
+            g.n = n;
+            if (!S23_refused) std::printf("  policy: S23 refused: %s | %s\n", got.c_str(), start.c_str());
+            CHECK(S23_refused);
+            Install(Build({}));
+        }
         if (ids != "smoothness visuals") std::printf("  policy: S13 listed: %s\n", ids.c_str());
         if (!kept) std::printf("  policy: S13 default install replaced the user set\n");
         CHECK(ids == "smoothness visuals");
