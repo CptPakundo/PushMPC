@@ -321,6 +321,42 @@ LOGIC_MODULE(plan) {
         if (differ || !rows) std::printf("  plan S13 broken Visuals file: %d of %d rows differ\n", differ, rows);
         CHECK(rows > 0 && differ == 0);
     }
+    // S24 (P5): the anime-vs-frame-generation answer and the kept-upscaler note name the preset from its data: user copies of both built-ins
+    // under their own names say so on every drawn grid row the built-ins do; prints the bridge's old answer (Visuals compare) vs the new
+    {
+        auto copy = [](const char* id, const char* name, const char* to, const char* toName) {
+            std::string b; for (auto& f : policy::builtin::kFiles) if (std::string_view(f.id) == id) b = f.bytes;
+            for (const auto& [a, z] : { std::pair<std::string, std::string>{ std::format("\"id\": \"{}\"", id), std::format("\"id\": \"{}\"", to) },
+                 { std::format("\"name\": \"{}\"", name), std::format("\"name\": \"{}\"", toName) }, { "\"readOnly\": true", "\"readOnly\": false" } }) b.replace(b.rfind(a), a.size(), z);
+            return policy::File{ to, b }; };
+        policy::Install(policy::Build({ copy("smoothness", "Prefer smoothness", "s24s", "S24 smooth"), copy("visuals", "Prefer visuals", "s24v", "S24 vis") }));
+        const auto renamed = [](std::wstring t, std::wstring_view from, std::wstring_view to) { if (size_t at = t.find(from); at != std::wstring::npos) t.replace(at, from.size(), to); return t; };
+        int rows = 0, kept = 0, notes = 0, bad = 0, moved[2] = {};
+        std::wstring firstBad;
+        const auto same = [&](const std::wstring& got, const std::wstring& want) { if (got != want && firstBad.empty()) firstBad = got; return int(got != want); };
+        for (const auto& gr : kGpus) for (int si : gr.in.srcs) for (int di : gr.in.disps) for (int ci : gr.in.ceils) {
+            Settings s; Source src = kSrcs[si].s; src.contentClass = 1; src.contentConf = 1.0f;
+            Gpu g = MakeGpu(gr); g.core = kCeils[ci].core; Costs c; c.card = CardFactor(g.name, g.family); const Display& d = kDisps[di].d; ++rows;
+            const auto plan = [&](const char* p) { s.preset = p; return Decide(s, src, d, c, g); };
+            const auto step = [&](const char* p) { s.preset = p; return AnimeStepKept(s, src, d, c, g); };
+            const std::wstring ks = step("smoothness"), ks2 = step("s24s");
+            kept += !ks.empty(); bad += same(ks2, renamed(ks, L"Prefer smoothness keeps", L"S24 smooth keeps"));
+            const Choice v = plan("visuals"), v2 = plan("s24v");
+            const std::wstring nv = v.animeSrNote + v.sharperNote, nv2 = v2.animeSrNote + v2.sharperNote;
+            notes += nv.find(L": Prefer visuals keeps ") != std::wstring::npos; bad += same(nv2, renamed(nv, L": Prefer visuals keeps ", L": S24 vis keeps "));
+            for (int p = 0; p < 2; ++p) {   // the bridge before S24: an order query, then the user's plan against built-in Visuals'
+                const char* id = p ? "smoothness" : "visuals";
+                const Choice own = plan(id);
+                const bool oldNo = !StartsBefore(policy::OrderOf(id), "upscale.anime", "fg.multiplier") && v.srMethod == Upscaler::Anime && own.srMethod != Upscaler::Anime && own.multiplier > v.multiplier;
+                moved[p] += oldNo != !step(id).empty();
+            }
+        }
+        policy::Install(policy::Build({}));
+        std::printf("  plan S24 preset names: %d rows, %d anime steps kept, %d kept-upscaler notes, %d wrong; bridge answer moved vs the Visuals compare: visuals %d, smoothness %d\n",
+                    rows, kept, notes, bad, moved[0], moved[1]);
+        if (bad) std::printf("  plan S24 first wrong text: %ls\n", firstBad.c_str());
+        CHECK(kept > 0 && notes > 0 && bad == 0);
+    }
     // the settings sub-grid: each user setting a rule names, on a few GPUs, sources and displays (drawn content, today's core)
     const int subGpus[] = { 0, 2, 3, 4, 5, 9 };
     const int subSrcs[] = { 1, 4, 6 };

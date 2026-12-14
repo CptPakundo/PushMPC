@@ -16,7 +16,8 @@
 
 namespace pm::policy_files {
 
-// every *.json in <root>\user, by name (stem), sorted so a set is the same on every scan of the same folder
+// every *.json in <root>\user, by name (stem), sorted so a set is the same on every scan of the same folder (the menus' order is the
+// files' own "menuOrder", policy_set.h Listed)
 inline std::vector<policy::File> Scan(const std::wstring& root)
 {
     namespace fs = std::filesystem;

@@ -63,10 +63,8 @@ void pm_engine_forget(pm_engine *e);          /* a seek or a gap: no pair until 
 void pm_engine_stats_get(const pm_engine *e, pm_engine_stats *out);
 int pm_engine_threads(const pm_engine *e);
 
-/* Auto: the multiplier for this source on this display within the CPU budget (vsplugin's DecidePortableK rule).
- * smoother: 0 Auto, 1 off, 2..8 fixed. display_hz <= 0: unknown. Measures the engine once at this size (cached per
- * size). why: a one-line explanation for the log. */
-/* Auto for an open engine: its own measured costs (the GPU engine has no x2 cap above 1080p) */
+/* Auto for an open engine (logic/auto/portable_k.h DecidePortable): its own measured costs, cached per size; smoother: 0 Auto,
+ * 1 off, 2..8 fixed; display_hz <= 0: unknown; why: a one-line explanation for the log */
 int pm_engine_decide(pm_engine *e, int smoother, double src_fps, double display_hz, char *why, size_t whysize);
 /* 1 = the player is full screen, 0 = windowed, -1 = unknown (before pm_engine_decide; Auto counts a window's composition) */
 void pm_engine_set_fullscreen(pm_engine *e, int fullscreen);

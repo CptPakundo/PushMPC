@@ -7,7 +7,7 @@
     "copies: pmml": 810,
     "copies: routes/dshow": 1751,
     "copies: routes/kodi": 1258,
-    "copies: routes/mpv": 5942,
+    "copies: routes/mpv": 5844,
     "copies: routes/vapoursynth": 8832,
     "copies: routes/vlc": 2200,
     "copies: schema": 133,
@@ -45,6 +45,6 @@
     "owner: reading a stored setting by name": 53,
     "owner: reading the PCI vendor id": 33,
     "owner: registry access": 82,
-    "owner: second Auto": 33
+    "owner: second Auto": 23
   }
 }

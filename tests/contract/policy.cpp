@@ -66,21 +66,54 @@ LOGIC_MODULE(policy) {
     // ---- S13 (policy_set.h): the menus offer the policies meant for users (the data's "listed"); a reader's default install never
     // replaces a set a loader installed
     {
+        // S25 (ruling S24-1): the menus' order is data: each file's "menuOrder" (unset: types' defaultMenuOrder), ties by name, then id
+        const auto ids = [] { std::string s; for (const Entry* e : Listed()) s += (s.empty() ? "" : " ") + e->id; return s; };
         Install(Build({}));
-        std::string ids; for (const Entry* e : Listed()) ids += (ids.empty() ? "" : " ") + e->id;
+        const std::string builtins = ids();
+        const auto mk = [&](const std::string& id, const std::string& name, const std::string& order) { return File{ id, Rep(Rep(Rep(Rep(vis, "\"id\": \"visuals\"", "\"id\": \"" + id + "\""),
+            "\"name\": \"Prefer visuals\"", "\"name\": \"" + name + "\""), "\"readOnly\": true", "\"readOnly\": false"), "  \"menuOrder\": 10,\n", order) }; };
+        Install(Build({ mk("aa", "Zz", ""), mk("mine", "Mine", "  \"menuOrder\": 15,\n"), mk("zz", "Aa", "") }));
+        const std::string menu = ids();
+        std::printf("  policy: S25 built-ins: %s\n  policy: S25 menu order: %s\n", builtins.c_str(), menu.c_str());
+        CHECK(builtins == "visuals smoothness" && menu == "visuals mine smoothness zz aa");
+        Install(Build({}));
         const Set& user = Install(Build({ { "mine", Rep(Rep(vis, "\"id\": \"visuals\"", "\"id\": \"mine\""), "\"readOnly\": true", "\"readOnly\": false") } }));
         InstallDefault();
         const bool kept = &Current() == &user && Find(Current(), "mine") && Find(Current(), "mine")->err.empty();
-        // S18: a set past a handle's 64 policies is refused and reported; the set in effect stays
-        std::vector<File> many; for (int i = 0; i < int(kMaxEntries); ++i) many.push_back({ "m" + std::to_string(i), Rep(Rep(vis, "\"id\": \"visuals\"", "\"id\": \"m" + std::to_string(i) + "\""), "\"readOnly\": true", "\"readOnly\": false") });
+        // S21 (AUDIT-26 F6): past a handle's 64 policies each extra file is rejected on its own, never the whole set: the set
+        // installs, the last file that fits loads, the next is "(not loaded)" and resolves to an entry a handle can hold
+        // S22: each file named after itself, so the label shows the file's own name, not the fallback's ("Prefer visuals")
+        std::vector<File> many; for (int i = 0; i <= int(kMaxEntries); ++i) { const std::string m = "m" + std::to_string(i);
+            many.push_back({ m, Rep(Rep(Rep(vis, "\"id\": \"visuals\"", "\"id\": \"" + m + "\""), "\"name\": \"Prefer visuals\"", "\"name\": \"" + m + "\""), "\"readOnly\": true", "\"readOnly\": false") }); }
         const Set& over = Install(Build(many));
-        const bool refused = over.report.rfind("REFUSED", 0) == 0 && &Current() == &user;
-        std::printf("  policy: S18 over the handle: %s\n", over.report.substr(0, 60).c_str());
-        CHECK(refused);
+        const size_t fit = kMaxEntries - (over.entries.size() - many.size()) - 1;   // the last file whose entry index is kMaxEntries - 1
+        const Entry* last = Find(over, "m" + std::to_string(fit)), *next = Find(over, "m" + std::to_string(fit + 1));
+        std::string nextLabel; for (const MenuItem& m : Menu()) if (m.e == next) nextLabel = m.label;
+        const Entry* ran = EntryOf(Resolve(next ? next->id : ""));
+        const bool S21_perFile = &Current() == &over && last && last->err.empty() && next && !next->err.empty() && nextLabel == next->name + " (not loaded)"
+            && ran && size_t(ran - over.entries.data()) < kMaxEntries && ran->err.empty();
+        std::printf("  policy: S21 65 files: set in effect %d, %s %s, %s label \"%s\" -> runs %s\n", int(&Current() == &over), last ? last->id.c_str() : "-",
+            last && last->err.empty() ? "loads" : "NOT LOADED", next ? next->id.c_str() : "-", nextLabel.c_str(), ran ? ran->id.c_str() : "-");
+        CHECK(S21_perFile);
+        // S19 (F-c): an id neither loaded nor based on a loaded one resolves to the set's declared default, not to a name in code
+        { Set d = Build({}); d.def = "smoothness"; Install(std::move(d)); }
+        const std::string S19_default = IdOf(Resolve("no-such-policy"));
+        if (S19_default != "smoothness") std::printf("  policy: S19 unknown id -> %s\n", S19_default.c_str());
+        CHECK(S19_default == "smoothness");
+        const std::string S23_default = IdOf(Default());   // S23 (F5): the handle seed is the set's default, not a name in code
+        if (S23_default != "smoothness") std::printf("  policy: S23 default seed -> %s\n", S23_default.c_str());
+        CHECK(S23_default == "smoothness");
         Install(Build({}));
-        if (ids != "smoothness visuals") std::printf("  policy: S13 listed: %s\n", ids.c_str());
+        {   // S23 (S20's refusal): past kMaxSets sets a reload is refused: the set in effect stays and the start report names it
+            Registry& g = Reg(); const Set* was = &Current(); const uint32_t n = g.n; g.n = kMaxSets;
+            const std::string got = Install(Build({})).report, start = pm::LadderOrderReport();
+            const bool S23_refused = got.rfind("REFUSED reload", 0) == 0 && &Current() == was && start.find(got) != std::string::npos;
+            g.n = n;
+            if (!S23_refused) std::printf("  policy: S23 refused: %s | %s\n", got.c_str(), start.c_str());
+            CHECK(S23_refused);
+            Install(Build({}));
+        }
         if (!kept) std::printf("  policy: S13 default install replaced the user set\n");
-        CHECK(ids == "smoothness visuals");
         CHECK(kept);
     }
 
@@ -91,7 +124,7 @@ LOGIC_MODULE(policy) {
         {"duplicate key", Rep(vis, "\"readOnly\": true", "\"readOnly\": true, \"readOnly\": true"), "duplicate key"},
         {"bad number", Rep(vis, "\"format\": 1", "\"format\": 1.0.0"), "bad number"},
         {"format version", Rep(vis, "\"format\": 1", "\"format\": 2"), "not supported"},
-        {"unknown field", Rep(vis, "\"readOnly\": true", "\"readOnly\": true, \"colour\": \"red\""), "unknown field"},
+        {"unknown field", Rep(vis, "\"readOnly\": true", "\"readOnly\": true, \"colour\": \"red\""), "The value 'colour' is not one this file can hold"},
         {"wrong field type", Rep(vis, "\"readOnly\": true", "\"readOnly\": \"yes\""), "must be true or false"},
         {"edge twice", Rep(vis, down, "\"down\": [{\"block\": \"upscale.anime\"}, {\"block\": \"upscale.anime\"}, {\"block\": \"upscale.level\"}"), "edge listed twice"},
         {"edges out of order", Rep(vis, down, "\"down\": [{\"step\": \"upscale.level\", \"from\": 1, \"to\": 2}, {\"step\": \"upscale.level\", \"from\": 0, \"to\": 1}, {\"block\": \"upscale.anime\"}"), "out of order"},

@@ -2052,6 +2052,7 @@ v=#2 | SettingsVersion=DWORD:2 VsrStyle=SZ:"Standard" | load vsrStyle=Standard |
 # page combo 1054: Light; Same as plugged in;
 # page combo 1061: Auto; Off; On;
 # page combo 1064: Auto; Full; Camera only; Off;
+# page combo 1117: Prefer visuals; Prefer smoothness;
 # page combo 1119: Auto; Off; On;
 # page combo 1121: Basic; Detailed; Detailed + stats;
 # page combo 1123: Top left; Top right;

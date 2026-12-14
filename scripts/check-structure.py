@@ -234,7 +234,8 @@ def main(a):
         print(f'{k} : no line under exceptions in structure.json (the plan row that ends it)'); bad += 1
     if total(now) > total(old):
         print(f'copies : {total(now)} copied tokens, baseline {total(old)} (--report lists the pairs)'); bad += 1
-    for x in raised(git, ref, cfg, old, fine): print(x); bad += 1
+    new = {k: now[k] for k in sorted(now) if now[k]}   # what --update writes: it judges these, not a stale stored count (S22)
+    for x in raised(git, ref, cfg, new if '--update' in a else old, fine): print(x); bad += 1
     h = git('show', 'HEAD:scripts/structure.json')   # what the guards see changes alone
     if h.returncode == 0 and git('rev-parse', '-q', '--verify', 'MERGE_HEAD').returncode:
         was = json.loads(h.stdout.decode('utf-8'))
@@ -247,7 +248,7 @@ def main(a):
     if '--update' in a:
         for k in now:
             if now[k] > old.get(k, 0): print(f'{k} : entry {old.get(k, 0)} -> {now[k]}')   # copies moved between parts
-        bl['counts'] = {k: now[k] for k in sorted(now) if now[k]}
+        bl['counts'] = new
         bl_path.write_bytes((json.dumps(bl, indent=2) + '\n').encode('utf-8'))
         print(f'check-structure: baseline updated ({len(lower)} lowered)'); return 0
     print(f'check-structure: ok ({len(src)} files; edges outside the map {sum(v for k, v in now.items() if k.startswith("map: "))}, '

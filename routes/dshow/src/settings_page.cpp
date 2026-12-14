@@ -34,13 +34,14 @@ public:
     HRESULT OnApplyChanges() override { return Guarded("PushMPC page Apply", E_FAIL, [&] { return ApplyImpl(); }); }
     HRESULT ActivateImpl()
     {
-        { Controls c{ *this }; pm::Settings none; pm::PageRows(pm::PageFill<Controls>{ c }, none, false); }   // the descriptors' words
         FillCombo(m_Dlg, IDC_PM_SMOOTH, { L"Auto", L"Off", L"2x", L"3x", L"4x", L"5x", L"6x", L"7x", L"8x", L"9x", L"10x", L"11x", L"12x", L"13x", L"14x", L"15x", L"16x" });
         FillCombo(m_Dlg, IDC_PM_SHARP, { L"Auto", L"Off", L"Level 1", L"Level 2", L"Level 3", L"Level 4" });
         FillCombo(m_Dlg, IDC_PM_DISPPEAK, { L"Auto", L"400", L"600", L"1000" });
         // what Auto spends the GPU on first: the loaded policy set, by name, in its order (PushMpcPageRows.h PolicyRow)
-        FillCombo(m_Dlg, IDC_PM_PRESET, {}); m_shown = pm::LoadSettings();
-        for (const pm::policy::Entry* e : pm::policy::Listed()) SendDlgItemMessageW(m_Dlg, IDC_PM_PRESET, CB_ADDSTRING, 0, (LPARAM)pm::stored::Wide(e->name).c_str());
+        m_shown = pm::LoadSettings();   // first: it binds the user's preset files the fill lists
+        { Controls c{ *this }; pm::Settings none; pm::PageRows(pm::PageFill<Controls>{ c }, none, false); }   // the descriptors' words and the preset set's names
+        m_presetTip = pm::stored::Wide(pm::policy::MenuTip(pm::policy::Menu()));   // the not-loaded sentences
+        if (!m_presetTip.empty()) m_tips.Add(m_Dlg, IDC_PM_PRESET, m_presetTip.c_str());
         FillCombo(m_Dlg, IDC_PM_NRHDR, { L"Off", L"On" });   // pm::PinIdx order
         // a greyed combo gets no mouse messages: its row's label (SS_NOTIFY, never greyed) carries the same tooltip, so the row says why
         for (const auto& [ids, tip] : { std::pair{ std::array{ IDC_PM_STRENGTH, IDC_PM_STRENGTH_LBL }, L"How strongly Neural Rendering works on the picture. Needs Neural Rendering set to Custom." },
@@ -210,6 +211,7 @@ private:
     pm::NoteRow m_noteRow{ IDC_PM_GSYNC_NOTE };
     std::vector<std::wstring> m_gated;   // the players NVIDIA's gate keeps off (from the last G-SYNC click)
     pm::PageTips m_tips;
+    std::wstring m_presetTip;   // the preset combo's tooltip (PageTips keeps the pointer)
     pm::Settings m_shown;   // the stored settings the page showed: Apply writes only what differs from them (an import is not stored yet)
     pm::NrImported m_nrImported;   // PushFPS's exact tone / structure from the last Import (Read keeps them while the strength is unchanged)
     // Neural Rendering's strength applies to Custom only: greyed for Off and Auto

@@ -203,25 +203,34 @@ static void TestSelect()
     c = SelectBackend("cuda", p); CHECK(!c.ok, "unknown backend is an error");
 }
 
+// Auto's plan (logic/auto/portable_k.h) from the facts the rows below name in this order
+static pm::PortablePlan Decide(int smoother, double fps, double hz, int h, double pairMs, double genMs, bool gpu = false, double showMs = -1, int vrr = -1)
+{
+    return pm::DecidePortable({ smoother, fps, hz, h, vrr, gpu, showMs, false, pairMs, genMs });
+}
+
 static void TestBudget()
 {
+    // capture renders any timestep per refresh: K1's measured fits fact (2.8 + 2 x 5.6 = 14.0 of 25.0 ms) plans every refresh, not x2
+    const auto e = pm::DecidePortable({ 0, 23.976, 60, 1080, -1, false, -1, true, 2.8, 5.6 });
+    CHECK(e.mode == pm::PortablePlan::EveryRefresh, "capture facts: every refresh, not x2 (mode %d, k %d)", int(e.mode), e.k);
     // 1080p23.976 on 240 Hz: display x10; cost 8 + (k - 1) x 3: x6 fits (8 + 15 = 23 <= 25.0), x7 does not; at a fixed 240 Hz
     // x6 holds frames as long as x5 (2 refreshes) and is uneven: x5, the even cadence
-    auto r = DecidePortableK(0, 23.976, 240, 1080, 8, 3);
+    auto r = Decide(0, 23.976, 240, 1080, 8, 3);
     CHECK(r.k == 5 && r.why.find("even cadence") != std::string::npos, "k %d: %s", r.k, r.why.c_str());
     // one new frame per refresh needs 1 ms spare: 30 fps x2 on 60 Hz costs 10 + 9.5 = 19.5 of 20.0 ms, + 1 does not fit -> x1
-    r = DecidePortableK(0, 29.97, 60, 1080, 10, 9.5);
+    r = Decide(0, 29.97, 60, 1080, 10, 9.5);
     CHECK(r.k == 1, "x2 at one frame per refresh needs the spare: %d (%s)", r.k, r.why.c_str());
-    r = DecidePortableK(0, 23.976, 60, 1080, 8, 3); CHECK(r.k == 2, "60 Hz -> x2: %d", r.k);
-    r = DecidePortableK(0, 23.976, 240, 2160, 8, 3); CHECK(r.k == 2 && r.why.find("capped") != std::string::npos, "4K capped at x2: %s", r.why.c_str());
-    r = DecidePortableK(0, 23.976, 240, 2160, 40, 10); CHECK(r.k == 1 && r.why.find("too slow") != std::string::npos, "slow CPU: %s", r.why.c_str());
-    r = DecidePortableK(0, 23.976, 0, 1080, 5, 2); CHECK(r.k == 2, "unknown display -> x2");
-    r = DecidePortableK(0, 59.94, 60, 1080, 1, 1); CHECK(r.k == 1, "60 fps on 60 Hz -> x1");
-    r = DecidePortableK(4, 23.976, 60, 2160, 40, 10); CHECK(r.k == 4 && r.why.find("over the CPU budget") != std::string::npos, "fixed x4 kept: %s", r.why.c_str());
-    r = DecidePortableK(1, 23.976, 240, 1080, 1, 1); CHECK(r.k == 1, "off");
-    r = DecidePortableK(0, 29.97, 120, 720, 2, 1); CHECK(r.k == 4, "720p30 on 120 Hz -> x4: %d", r.k);
-    r = DecidePortableK(0, 23.976, 240, 1080, 8, 3, false, -1, 1); CHECK(r.k == 6, "VRR running (vrr_probe): the largest that fits, x6: %d", r.k);
-    r = DecidePortableK(0, 23.976, 240, 2160, 2, 1, true, 0.0); CHECK(r.k == 10 && r.costMs < 12.0, "GPU, player full screen: no composition share, x10 (%d, %.1f ms)", r.k, r.costMs);
+    r = Decide(0, 23.976, 60, 1080, 8, 3); CHECK(r.k == 2, "60 Hz -> x2: %d", r.k);
+    r = Decide(0, 23.976, 240, 2160, 8, 3); CHECK(r.k == 2 && r.why.find("capped") != std::string::npos, "4K capped at x2: %s", r.why.c_str());
+    r = Decide(0, 23.976, 240, 2160, 40, 10); CHECK(r.k == 1 && r.why.find("too slow") != std::string::npos, "slow CPU: %s", r.why.c_str());
+    r = Decide(0, 23.976, 0, 1080, 5, 2); CHECK(r.k == 2, "unknown display -> x2");
+    r = Decide(0, 59.94, 60, 1080, 1, 1); CHECK(r.k == 1, "60 fps on 60 Hz -> x1");
+    r = Decide(4, 23.976, 60, 2160, 40, 10); CHECK(r.k == 4 && r.why.find("over the CPU budget") != std::string::npos, "fixed x4 kept: %s", r.why.c_str());
+    r = Decide(1, 23.976, 240, 1080, 1, 1); CHECK(r.k == 1, "off");
+    r = Decide(0, 29.97, 120, 720, 2, 1); CHECK(r.k == 4, "720p30 on 120 Hz -> x4: %d", r.k);
+    r = Decide(0, 23.976, 240, 1080, 8, 3, false, -1, 1); CHECK(r.k == 6, "VRR running (vrr_probe): the largest that fits, x6: %d", r.k);
+    r = Decide(0, 23.976, 240, 2160, 2, 1, true, 0.0); CHECK(r.k == 10 && r.costMs < 12.0, "GPU, player full screen: no composition share, x10 (%d, %.1f ms)", r.k, r.costMs);
     {   // the DRM VRR probe runs without crashing anywhere (CI runners: no /dev/dri -> unknown); its answer is a tri-state
         const int v = LinuxVrrActive(), w = VrrActive(-1), x = VrrActive(1);
         CHECK(v >= -1 && v <= 1 && w >= -1 && w <= 1 && x >= -1 && x <= 1, "VRR probes: DRM %d, all (unknown / full screen) %d / %d", v, w, x);
@@ -230,13 +239,12 @@ static void TestBudget()
     CHECK(CadenceK(8, 23.976, 240) == 5 && CadenceK(6, 23.976, 240) == 5 && CadenceK(4, 23.976, 240) == 4 && CadenceK(2, 23.976, 60) == 2 && CadenceK(8, 23.976, 0) == 8,
           "CadenceK: the even cadence at a fixed refresh");
     // up to kPortableMaxK (16, PUSHCORE_MAX_MULTIPLIER): the display's multiple when it fits the budget
-    r = DecidePortableK(0, 23.976, 240, 1080, 1, 1, true); CHECK(r.k == 10, "GPU 24p on 240 Hz -> x10: %d %s", r.k, r.why.c_str());
-    r = DecidePortableK(0, 23.976, 360, 1080, 1, 1, true); CHECK(r.k == 15, "GPU 24p on 360 Hz -> x15: %d", r.k);
-    r = DecidePortableK(0, 23.976, 480, 1080, 1, 1, true); CHECK(r.k == 10, "GPU 24p on a fixed 480 Hz -> x10, the even cadence (x16 holds as long, uneven): %d", r.k);
-    r = DecidePortableK(0, 23.976, 480, 1080, 1, 1, true, -1, 1); CHECK(r.k == kPortableMaxK, "GPU 24p on 480 Hz with VRR -> x16: %d", r.k);
-    r = DecidePortableK(0, 23.976, 240, 2160, 1, 1); CHECK(r.k == 2, "CPU 4K still x2: %d", r.k);
-    r = DecidePortableK(12, 23.976, 240, 1080, 1, 1); CHECK(r.k == 12, "fixed x12: %d", r.k);
-    r = DecidePortableK(20, 23.976, 240, 1080, 1, 1); CHECK(r.k == kPortableMaxK, "fixed above the ceiling -> x16: %d", r.k);
+    r = Decide(0, 23.976, 240, 1080, 1, 1, true); CHECK(r.k == 10, "GPU 24p on 240 Hz -> x10: %d %s", r.k, r.why.c_str());
+    r = Decide(0, 23.976, 360, 1080, 1, 1, true); CHECK(r.k == 15, "GPU 24p on 360 Hz -> x15: %d", r.k);
+    r = Decide(0, 23.976, 480, 1080, 1, 1, true); CHECK(r.k == 10, "GPU 24p on a fixed 480 Hz -> x10, the even cadence (x16 holds as long, uneven): %d", r.k);
+    r = Decide(0, 23.976, 480, 1080, 1, 1, true, -1, 1); CHECK(r.k == kPortableMaxK, "GPU 24p on 480 Hz with VRR -> x16: %d", r.k);
+    r = Decide(12, 23.976, 240, 1080, 1, 1); CHECK(r.k == 12, "fixed x12: %d", r.k);
+    r = Decide(20, 23.976, 240, 1080, 1, 1); CHECK(r.k == kPortableMaxK, "fixed above the ceiling -> x16: %d", r.k);
 }
 
 static void TestPlatform()
@@ -530,16 +538,16 @@ static void TestCadence()
     CHECK(m.count(6) && m[6].kind == Shot::Real && m[6].src == 3, "end: all settled");
     // the GPU's K rule has no 1080p cap; the upscale decision
     // 4K: 2 + (k - 1) + k x 1.0 (the player's share per shown frame) + 1 spare fits up to x11; x10 holds each frame one refresh, the even cadence
-    auto r = DecidePortableK(0, 23.976, 240, 2160, 2, 1, true);
+    auto r = Decide(0, 23.976, 240, 2160, 2, 1, true);
     CHECK(r.k == 10, "GPU at 4K: the display multiple x10 when it fits with the player's share and the spare (%d)", r.k);
-    r = DecidePortableK(0, 23.976, 240, 2160, 2, 1, true, 3.0);   // a heavy player share: x5 costs 2 + 4 + 15 = 21 ms, x7 29 (over)
+    r = Decide(0, 23.976, 240, 2160, 2, 1, true, 3.0);   // a heavy player share: x5 costs 2 + 4 + 15 = 21 ms, x7 29 (over)
     CHECK(r.k == 5 && r.costMs > 20, "GPU: the player's share counts (%d, %.1f ms)", r.k, r.costMs);
     // windowed vs full screen at a fixed 240 Hz: x10 needs 2 + 13.5 + 10 + 1 spare = 26.5 ms windowed (over), 16.5 ms full screen
-    r = DecidePortableK(0, 23.976, 240, 2160, 2, 1.5, true);
+    r = Decide(0, 23.976, 240, 2160, 2, 1.5, true);
     CHECK(r.k == 5, "GPU at 4K windowed, x10 over the budget: x5, the even cadence (%d: %s)", r.k, r.why.c_str());
-    r = DecidePortableK(0, 23.976, 240, 2160, 2, 1.5, true, 0.0);
+    r = Decide(0, 23.976, 240, 2160, 2, 1.5, true, 0.0);
     CHECK(r.k == 10, "GPU at 4K full screen: x10 (%d: %s)", r.k, r.why.c_str());
-    r = DecidePortableK(0, 23.976, 240, 2160, 2, 1.5, true, -1, 1);
+    r = Decide(0, 23.976, 240, 2160, 2, 1.5, true, -1, 1);
     CHECK(r.k == 9, "GPU at 4K windowed with VRR: the largest that fits, x9 (%d: %s)", r.k, r.why.c_str());
     auto u = DecideUpscale("auto", "screen", 3840, 2160, 1920, 1080);
     CHECK(u.kind == kAutoUpscaler && u.w == 3840 && u.h == 2160, "upscale to the screen: %s", u.why.c_str());
@@ -606,12 +614,12 @@ static void TestCalibrate()
     const Calibration c = Calibrate(1920, 1080, 8, 0, 1);
     CHECK(c.meMs > 0 && c.genMs > 0, "calibration");
     CHECK(c.hudMs > 0 && c.meMs > c.hudMs, "calibration counts HUD Lock's update (%.1f ms) in the per-pair cost", c.hudMs);
-    const auto k = DecidePortableK(0, 23.976, 240, 1080, c.meMs, c.genMs);
+    const auto k = Decide(0, 23.976, 240, 1080, c.meMs, c.genMs);
     std::printf("  calibration 1080p 8-bit, %d threads: motion %.1f ms, one generated frame %.1f ms -> %s\n", c.threads, c.meMs, c.genMs, k.why.c_str());
     const Calibration c1 = Calibrate(1920, 1080, 8, 1, 1);
     std::printf("  calibration 1080p 8-bit, 1 thread: motion %.1f ms, one generated frame %.1f ms\n", c1.meMs, c1.genMs);
     const Calibration c4 = Calibrate(3840, 2160, 10, 0, 1);
-    const auto k4 = DecidePortableK(0, 23.976, 240, 2160, c4.meMs, c4.genMs);
+    const auto k4 = Decide(0, 23.976, 240, 2160, c4.meMs, c4.genMs);
     std::printf("  calibration 2160p 10-bit, %d threads: motion %.1f ms, one generated frame %.1f ms -> %s\n", c4.threads, c4.meMs, c4.genMs, k4.why.c_str());
 }
 

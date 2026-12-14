@@ -276,7 +276,8 @@ LOGIC_MODULE(settings) {
     }
     const FILETIME after = RealKeyStamp();
     CHECK(CompareFileTime(&before, &after) == 0);   // the real key was not written
-    {   // the page's combo items from the descriptors (b07): a changed shown word or order moves the reference
+    {   // the page's combo items from the descriptors (b07) and the row maps with their own items (S23: the preset set's labels):
+        // a changed shown word, label or order moves the reference
         PageMap page{ false }; Settings none; PageRows(PageFill<PageMap>{ page }, none, false);
         for (auto& [id, v] : page.items) { text += "# page combo " + std::to_string(id) + ":"; for (auto& w : v) { text += " "; for (wchar_t ch : w) text += char(ch); text += ";"; } text += "\n"; }
     }

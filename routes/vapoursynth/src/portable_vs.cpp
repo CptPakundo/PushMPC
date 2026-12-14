@@ -8,7 +8,7 @@
 // The output keeps the source's format and colour (YUV 4:2:0, same bits), at the upscaled size when the GPU engine
 // upscales; real frames are copied unchanged when it does not. Settings: platform.h (registry on Windows,
 // ~/.config/pushmpc/settings.ini elsewhere), then the plugin arguments. Auto picks k from the display rate (mpv's
-// display_fps) within the budget this machine measures (backend.h DecidePortableK). Frame property PushMPCEngine says
+// display_fps) within the budget this machine measures (portable_k.h DecidePortable). Frame property PushMPCEngine says
 // which engine made the frame ("gpu" or "cpu").
 // Each instance has its own engine; the Vulkan device is shared by the process (vk_context.h).
 #include <algorithm>
@@ -385,8 +385,8 @@ bool GpuCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode
     // Auto's budget: the one GPU seed (once per process, device and configuration; mpv reloads the script on every seek)
     const gpu::GpuCalibration cal = gpu::SeedGpu(d->be.engine);
     if (!cal.ok) { why = "the GPU engine failed its trial run on " + d->be.engine.Device().name; delete d; return false; }
-    const PortableK pk = DecidePortableK(s.smoother, srcFps, displayHz, h, cal.meMs, cal.genMs, true,
-                                         PArgI(in, a, "display_fs", -1) == 1 ? 0.0 : -1.0, VrrActive(int(PArgI(in, a, "display_fs", -1))));   // pushmpc-display.lua; vrr_probe.h
+    const pm::PortablePlan pk = pm::DecidePortable({ s.smoother, srcFps, displayHz, h, VrrActive(int(PArgI(in, a, "display_fs", -1))), true,
+                                                     PArgI(in, a, "display_fs", -1) == 1 ? 0.0 : -1.0, false, cal.meMs, cal.genMs });   // pushmpc-display.lua; vrr_probe.h
     Log(std::format("portable: GPU engine on {}; motion from {}; {}x{} {}-bit, {}/{} fps, {} frames; display {:.3f} Hz{}; quality {}; settings from {}{}",
         d->be.engine.Device().Describe(), !d->be.engine.OpticalFlowActive() ? "PushFPS's block matcher on the GPU" : c.nvofHybrid ? "PushFPS's block matcher with NVIDIA optical flow as a candidate (hybrid)" : "NVIDIA optical flow (VK_NV_optical_flow)",
         w, h, bits, vi->fpsNum, vi->fpsDen, vi->numFrames, displayHz, displayHz > 1 ? " (mpv's display_fps)" : " (unknown)",
@@ -469,7 +469,7 @@ void PortableCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, V
     const double srcFps = vi->fpsNum > 0 && vi->fpsDen > 0 ? double(vi->fpsNum) / double(vi->fpsDen) : 23.976;
     const double displayHz = PArgF(in, a, "display_fps", 0);
     const portable::Calibration cal = portable::Seed(w, h, bits, s.threads, cpuQuality);   // once per process and size: mpv reloads the script on every seek
-    const PortableK pk = DecidePortableK(s.smoother, srcFps, displayHz, h, portable::PairMs(cal, s.hudLock != 0), cal.genMs, false, -1, VrrActive(int(PArgI(in, a, "display_fs", -1))));
+    const pm::PortablePlan pk = pm::DecidePortable({ s.smoother, srcFps, displayHz, h, VrrActive(int(PArgI(in, a, "display_fs", -1))), false, -1, false, portable::PairMs(cal, s.hudLock != 0), cal.genMs });
     Log(std::format("portable: {}x{} {}-bit, {}/{} fps, {} frames; display {:.3f} Hz{}; {} threads, quality {}; settings from {}{}", w, h, bits, vi->fpsNum, vi->fpsDen,
         vi->numFrames, displayHz, displayHz > 1 ? " (mpv's display_fps)" : " (unknown)", cal.threads, cpuQuality ? "balanced" : "fast",
 #ifdef _WIN32

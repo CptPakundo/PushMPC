@@ -12,7 +12,7 @@
 #include "../../../logic/settings/core_wire.h"   // FromAbi: pm_engine_cfg.hud_lock as the HudLock row's value
 #include "engine_portable.h"
 #include "portable_engine.h"
-#include "backend.h"   // pmvs::DecidePortableK: the same Auto rule as the mpv route
+#include "backend.h"   // pm::DecidePortable: the same Auto rule as every portable route
 #include "held_dedup.h" // held frames: PushFPS's duplicate test on the quarter-size luma (CPU engine)
 #include <algorithm>
 #include <chrono>
@@ -484,20 +484,19 @@ extern "C" int pm_engine_decide(pm_engine *e, int smoother, double src_fps, doub
         AppleClose(e);
     }
 #endif
-    // the seed: the one cached seed of the engine that runs (portable_engine.h, gpu_backend.h)
-    double me = 0, gen = 0;
+    // the seed: the one cached seed of the engine that runs (portable_engine.h, gpu_backend.h); GPU: me and gen only
+    pmvs::portable::Calibration cal;
     bool ok = true;
-    if (smoother != PM_SMOOTHER_OFF && !e->gpu) {
-        const pmvs::portable::Calibration cal = pmvs::portable::Seed(e->width, e->height, e->bits, e->threads, pm::wire::CpuLevel(e->quality));
-        me = cal.meMs; gen = cal.genMs;
-    }
+    if (smoother != PM_SMOOTHER_OFF && !e->gpu)
+        cal = pmvs::portable::Seed(e->width, e->height, e->bits, e->threads, pm::wire::CpuLevel(e->quality));
 #ifdef PMVS_GPU
     if (smoother != PM_SMOOTHER_OFF && e->gpu) {
-        const pmvs::gpu::GpuCalibration cal = pmvs::gpu::SeedGpu(*e->g);   // the trial runs in the engine's own reserve: the stream's slots stay
-        ok = cal.ok; me = cal.meMs; gen = cal.genMs;
+        const pmvs::gpu::GpuCalibration g = pmvs::gpu::SeedGpu(*e->g);   // the trial runs in the engine's own reserve: the stream's slots stay
+        ok = g.ok; cal.meMs = g.meMs; cal.genMs = g.genMs;
     }
 #endif
-    const pmvs::PortableK k = pmvs::DecidePortableK(smoother, src_fps, display_hz, e->height, me, gen, e->gpu, e->fullscreen == 1 ? 0.0 : -1.0, pmvs::VrrActive(e->fullscreen));
+    const pm::PortablePlan k = pm::DecidePortable({ smoother, src_fps, display_hz, e->height, pmvs::VrrActive(e->fullscreen), e->gpu != 0,
+                                                    e->fullscreen == 1 ? 0.0 : -1.0, false, pmvs::portable::PairMs(cal, HudMode(e->hudLock) != 0), cal.genMs });
     std::string pre = ok ? "" : "GPU trial run failed; ";
 #ifdef PM_APPLE_MODULE
     if (!appleWhy.empty()) pre += "VideoToolbox not used (" + appleWhy + "); ";

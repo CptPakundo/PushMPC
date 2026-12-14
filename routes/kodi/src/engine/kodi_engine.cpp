@@ -1,7 +1,7 @@
 // kodi_engine: see kodi_engine.h.
 #include "kodi_engine.h"
 #include "hud_planes.h"   // hudlock::FromTri: the HudLock row's value as pushmpc::hud::Mode (first: hud_lock.h's fp rule)
-#include "backend.h"   // pmvs::DecidePortableK: Auto's rule, shared with the mpv route
+#include "backend.h"   // pm::DecidePortable: Auto's rule, shared with every portable route
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -60,7 +60,8 @@ public:
     int DecideK(int smoother, double srcFps, double displayHz, std::string& why) override
     {
         char b[512] = {};
-        const int k = pm_engine_decide_k(pm::wire::ToAbi(pm::settings::kAbi_smoother, smoother), srcFps, displayHz, m_cfg.width, m_cfg.height, m_cfg.bits, m_cfg.threads, m_cfg.quality, b, sizeof(b));
+        const int k = pm_engine_decide_k(pm::wire::ToAbi(pm::settings::kAbi_smoother, smoother), srcFps, displayHz, m_cfg.width, m_cfg.height, m_cfg.bits, m_cfg.threads, m_cfg.quality,
+                                           pmvs::hudlock::FromTri(m_cfg.hudLock) != 0, b, sizeof(b));
         why = b;
         return k;
     }
@@ -210,8 +211,8 @@ public:
         pmvs::gpu::GpuCalibration cal;
         const int k1 = pm::wire::ToAbi(pm::settings::kAbi_smoother, smoother);   // the engines' unit: 1 = off
         if (k1 != 1) { cal = pmvs::gpu::SeedGpu(m_e); m_stats.genMs = cal.genMs; }   // the one GPU seed
-        const pmvs::PortableK k = pmvs::DecidePortableK(k1, srcFps, displayHz, m_cfg.height, cal.meMs, cal.genMs, true,
-                                                        m_cfg.fullscreen == 1 ? 0.0 : -1.0, pmvs::VrrActive(m_cfg.fullscreen));
+        const pm::PortablePlan k = pm::DecidePortable({ k1, srcFps, displayHz, m_cfg.height, pmvs::VrrActive(m_cfg.fullscreen), true,
+                                                        m_cfg.fullscreen == 1 ? 0.0 : -1.0, false, cal.meMs, cal.genMs });
         why = k.why;
         return k.k;
     }

@@ -75,7 +75,7 @@
     "registry access": {"owner": ["platform/"], "marker": "\\bReg(QueryValueEx|GetValue|OpenKeyEx|CreateKeyEx|SetValueEx|DeleteValue)[AW]?\\b", "plan": "b02, b08"},
     "display mode query": {"owner": ["platform/display/"], "marker": "\\b(EnumDisplaySettings(Ex)?[AW]?|QueryDisplayConfig|GetDisplayModeList1?|CGDisplayModeGetRefreshRate|XRRGet\\w+|drmModeGet\\w+)\\b", "plan": "e06"},
     "frame pacing timer": {"owner": ["platform/"], "marker": "\\b(timeBeginPeriod|CreateWaitableTimer(Ex)?W?|clock_nanosleep|DwmFlush)\\b", "plan": "m04"},
-    "second Auto": {"owner": ["logic/auto/"], "marker": "\\bDecidePortableK\\b|\\bpmml::choose\\b|\\bnvl::Plan\\b|\\b(int|bool)\\s+Ml(Want|Auto|Pin)K\\s*\\(", "plan": "f03, f04, f07"},
+    "second Auto": {"owner": ["logic/auto/"], "marker": "\\bPortablePlan\\s+\\w+\\s*\\(|\\bpmml::choose\\b|\\bnvl::Plan\\b|\\b(int|bool)\\s+Ml(Want|Auto|Pin)K\\s*\\(", "plan": "f03, f04, f07"},
     "cut guard flow code": {"owner": ["logic/auto/methods.h"], "marker": "\\bkCutGuardFlow\\s*(=(?!=)|\\{)|define\\s+kCutGuardFlow\\b", "plan": "A14-F4"},
     "reading the PCI vendor id": {"owner": ["logic/auto/"], "marker": "(?i)(?<![\\w.])0x0*(10de|1002|8086)[ul]*\\b", "plan": "PLAN CHANGE 12-13 09:47 + PLAN NOTE 12:08: the family table (logic/auto/) is the one reader; every other site reads its family (design-read-4 #2). One counted line is no vendor id: platform/display/vrr_query.h ADL infoType 0x1002"},
     "UTF-8 conversion": {"owner": ["base/"], "marker": "\\b(WideCharToMultiByte|MultiByteToWideChar)\\s*\\(\\s*CP_UTF8\\b", "plan": "PLAN CHANGE 12-13 09:47 lowering row: each b02-b08 host that moves a file's settings or registry code moves its converters to base/utf8.h (cap = today's count, only down; C files need the map's answer)"},

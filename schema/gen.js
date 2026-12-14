@@ -823,7 +823,7 @@ const POLHEAD = head('schema/auto/', 'the JSON files');
 
 function inputs() {
     const dir = path.join(root, 'schema/auto/policy');
-    const pol = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+    const pol = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();   // a fixed file order only; the menus' order is each file's "menuOrder"
     return [['types', 'schema/auto/types.json'], ...pol.map((f) => [f.slice(0, -5), 'schema/auto/policy/' + f])];
 }
 
@@ -961,7 +961,11 @@ function gpuTable() {
 }
 
 // every output (generate(j) is the names-table part); numbers in settings.json keep their JSON token text
-const settingsTable = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/settings.json'), 'utf8'), (k, v, ctx) => (typeof v === 'number' ? ctx.source : v));
+// S23 (F5): the policy row's default is types.json defaultPolicy, declared there only (the row carries none)
+const settingsTable = () => {
+    const t = JSON.parse(fs.readFileSync(path.join(root, 'schema/settings.json'), 'utf8'), (k, v, ctx) => (typeof v === 'number' ? ctx.source : v)), row = t.settings.find((r) => r.list === 'policy');
+    if (!row || 'default' in row) fail('settings.json: the policy row takes its default from types.json defaultPolicy (it carries none)');
+    row.default = JSON.parse(fs.readFileSync(path.join(root, 'schema/auto/types.json'), 'utf8')).defaultPolicy; return t; };
 const all = () => ({ ...generate(load()), ...genLua(), 'logic/settings/settings_table.h': genSettings(settingsTable()), 'logic/settings/settings_abi.h': genSettingsAbi(settingsTable()),
     [OUT.jsSet]: genSettingsJs(settingsTable()),
     'logic/settings/core_wire_table.h': genCoreWire(settingsTable()), 'logic/settings/eabi_gates.h': genEabiGates(settingsTable()),

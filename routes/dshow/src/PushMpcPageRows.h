@@ -12,6 +12,7 @@
 #include "../../../logic/settings/settings_table.h"
 #include "../../../logic/auto/policy_set.h"   // PolicyRow: the loaded policy set
 #include "../../../platform/os/writer_lock.h"   // StoreSave
+#include "../../../base/utf8.h"   // stored::Wide: a preset's label as the combo shows it
 #include <format>
 #include <string_view>
 #include <vector>
@@ -29,6 +30,7 @@ struct DrawnMotion { static int idx(int v) { return v < 0 ? 0 : v + 1; } static 
 struct PolicyRow {   // S12: the Auto preset combo lists the loaded policy set (S13: its listed entries); a stored id it does not list selects nothing (kept on Apply)
     static int idx(const std::string& v) { const auto e = policy::Listed(); for (size_t i = 0; i < e.size(); ++i) if (policy::SameId(e[i]->id, v)) return int(i); return -1; }
     static std::string val(int i) { return policy::Listed()[size_t(i)]->id; }
+    static std::vector<std::wstring> items() { std::vector<std::wstring> w; for (const policy::MenuItem& m : policy::Menu()) w.push_back(stored::Wide(m.label)); return w; }   // S23: Menu = Listed, idx order
 };
 struct UpscalerRow {
     static int idx(Upscaler v) { return int(std::find_if(std::begin(kUpRows), std::end(kUpRows), [&](const UpRow& r) { return r.v == v; }) - kUpRows); }
@@ -37,7 +39,7 @@ struct UpscalerRow {
 
 // a combo row's items: the descriptor's shown words (the row's say, else its word; schema/settings.json), in the order the
 // row's own map gives the combo, so the items cannot drift from what PageShow selects and PageRead stores. A row passed
-// without its words keeps the list the page fills itself (numbers, GPU names, runtime Auto words).
+// without its words takes its map's own items (PolicyRow) or keeps the list the page fills itself (numbers, GPU names, runtime Auto words).
 template <class Map, size_t N> std::vector<std::wstring> ComboWords(const settings::Word (&w)[N])
 {
     std::vector<std::wstring> items;
@@ -51,7 +53,7 @@ template <class Map, size_t N> std::vector<std::wstring> ComboWords(const settin
 template <class Dlg> struct PageFill {
     Dlg& d;
     template <class Map, class V, size_t N> void combo(int id, const V&, const settings::Word (&w)[N]) { d.fill(id, ComboWords<Map>(w)); }
-    template <class Map, class V> void combo(int, const V&) {}
+    template <class Map, class V> void combo(int id, const V&) { if constexpr (requires { Map::items(); }) d.fill(id, Map::items()); }   // S23: a row map with its own items (PolicyRow)
     template <class... A> void check(A&&...) {}
     template <class... A> void nrMenu(int id, A&&...) { std::vector<std::wstring> items; for (int i = 0; i <= kNrPageCustom; ++i) items.push_back(NrPageLabel(i)); d.fill(id, items); }   // NrPageIndex order
     template <class... A> void peak(A&&...) {}
@@ -91,7 +93,7 @@ template <class Rows, class S> void PageRows(Rows r, S& s, bool showPlaying)
     r.template combo<Plain<OsdDetail>>(IDC_PM_OSDDETAIL, s.osdDetail, settings::kWords_osdDetail);
     r.template combo<Plain<BatteryMode>>(IDC_PM_BATTERY, s.onBattery, settings::kWords_onBattery);
     r.template combo<Plain<OsdCorner>>(IDC_PM_OSDCORNER, s.osdCorner, settings::kWords_osdCorner);
-    r.template combo<PolicyRow>(IDC_PM_PRESET, s.preset);   // the loaded policy set's names, filled by the page (settings_page.cpp)
+    r.template combo<PolicyRow>(IDC_PM_PRESET, s.preset);   // the loaded policy set's names (PolicyRow::items)
     r.template combo<AutoFirst<FgQuality>>(IDC_PM_FGQ, s.fgQuality, settings::kWords_fgQuality);
     r.template combo<Plain<FgMethod>>(IDC_PM_FGMETHOD, s.fgMethod);
     r.template combo<Plain<VrrMode>>(IDC_PM_VRR, s.vrr, settings::kWords_vrr);

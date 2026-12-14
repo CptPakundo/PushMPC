@@ -1,21 +1,24 @@
 // pm::policy, the ONE loaded set of Auto policies (DR-P1 P1): the built-ins (embedded, kFiles order, so their handles never move) and
 // the user's policy files (handed in by platform/store/policy_files.h; this header does no I/O). A set is immutable once installed;
+// S25: the entries' order is only where a handle points; the menus' order is each policy's "menuOrder" (data, Listed).
 // every reader asks it for the order of a stored policy id (OrderOf) instead of a code-side preset list.
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 #include "ladder.h"   // LadderOrder, LadderOrderParse: the parser and the walk's view of one policy
 
 namespace pm::policy {
 
 struct File { std::string name, bytes; };   // a user policy file: its name (stem = the policy's id) and its bytes
-struct Entry { std::string id, name, basedOn; bool user = false, listed = true; LadderOrder order; std::string err; };   // err: why it is not read ("" = readable)
-struct Set { std::vector<Entry> entries; std::string report; uint32_t gen = 0; };   // report: "ok", or each rejected file / failed built-in with its reason
+struct Entry { std::string id, name, basedOn; bool user = false, listed = true; LadderOrder order; std::string err; int menuOrder = 0; };   // err: why it is not read ("" = readable); menuOrder: its menu place (data)
+struct Set { std::vector<Entry> entries; std::string report, def; uint32_t gen = 0; Types types; };   // report: "ok", or each rejected file / failed built-in with its reason; def: the set's default id (types.json defaultPolicy); types: the set's types.json
 // S18 (DR-P1 :61-62): a handle = the installed set's generation (10 bits) and the entry's index in it (6 bits), the 16 bits of the
 // ladder's publish word; a handle names one entry of one set for the whole process (a reload never re-points it)
 constexpr uint32_t kIndexBits = 6, kGenBits = 10, kMaxEntries = 1u << kIndexBits, kMaxSets = 1u << kGenBits;
@@ -35,39 +38,45 @@ inline Set Build(const std::vector<File>& user)
     Set s;
     std::string types;
     for (auto& f : builtin::kFiles) if (std::string_view(f.id) == "types") types = f.bytes;
+    Types& t = s.types; std::string why; parseTypesRaw(types, builtin::kBinaryVersion, nullptr, t, why); s.def = t.defaultPolicy;
     const auto add = [&](std::string_view what, const std::string& bytes, bool isUser) {
         Entry e{ std::string(what), {}, {}, isUser, true, LadderOrderParse(types, bytes, builtin::kBinaryVersion) };
         Policy head;   // a rejected file's header as far as the parser read it (its basedOn: the fallback); the order stays empty
         if (std::string why; !e.order.ok) parsePolicyRaw(bytes, e.order.types, head, why);
         const Policy& p = e.order.ok ? e.order.policy : head;
-        e.err = !e.order.ok ? e.order.err : !isUser ? "" : !SameId(p.id, what) ? "its id \"" + p.id + "\" is not its file name"
+        e.err = s.entries.size() >= kMaxEntries ? "Only " + std::to_string(kMaxEntries) + " presets can be loaded at once"   // S21 (F6): past a handle's index, per file
+            : !e.order.ok ? e.order.err : !isUser ? "" : !SameId(p.id, what) ? "its id \"" + p.id + "\" is not its file name"
             : p.readOnly ? "a user policy is not read-only" : Find(s, p.id) ? "the id of a policy already loaded" : "";
         if (!e.err.empty()) s.report += (s.report.empty() ? "" : "; ") + std::string(what) + ": " + e.err;
-        e.name = p.name.empty() ? e.id : p.name; e.basedOn = p.basedOn; e.listed = p.listed;
+        e.name = p.name.empty() ? e.id : p.name; e.basedOn = p.basedOn; e.listed = p.listed; e.menuOrder = p.menuOrder.value_or(t.defaultMenuOrder);
         s.entries.push_back(std::move(e));
     };
     for (auto& f : builtin::kFiles) if (std::string_view(f.id) != "types") add(f.id, f.bytes, false);
     for (const File& f : user) add(f.name, f.bytes, true);
+    if (const Entry* d = Find(s, s.def); !d || !d->err.empty()) s.report += (s.report.empty() ? "" : "; ") + std::string("the default policy \"") + s.def + "\" is not loaded";
     if (s.report.empty()) s.report = "ok"; else s.report = "FAILED " + s.report;
     return s;
 }
 // the installed sets: grow-only (a set is never freed while the process lives; a reload is a user action, KBs each)
-// S18: a set's slot is its generation (a handle's high bits); past kMaxSets sets or with more than kMaxEntries entries a reload is
-// refused: the set in effect stays and the returned report names the refusal (never a wrapped handle)
-struct Registry { std::mutex m; std::vector<std::unique_ptr<const Set>> keep; std::atomic<const Set*> gens[kMaxSets] = {}; uint32_t n = 0; std::atomic<const Set*> now{ nullptr }; };
+// S18: a set's slot is its generation (a handle's high bits); past kMaxSets sets a reload is refused: the set in effect stays and the
+// returned report names the refusal (never a wrapped handle). S21: an entry past kMaxEntries is never readable (Build), so its
+// index never reaches a handle
+// S20: refused = the last refused set until the next set installs (its report joins the start report, LadderOrderReport)
+struct Registry { std::mutex m; std::vector<std::unique_ptr<const Set>> keep; std::atomic<const Set*> gens[kMaxSets] = {}; uint32_t n = 0; std::atomic<const Set*> now{ nullptr }, refused{ nullptr }; };
 inline Registry& Reg() { static Registry r; return r; }
 inline const Set& Install(Set s)
 {
     Registry& r = Reg();
     std::lock_guard l(r.m);
-    if (r.n >= kMaxSets || s.entries.size() > kMaxEntries) {   // kept for its report only: never in effect, no generation
-        s.report = "REFUSED reload: " + std::to_string(s.entries.size()) + " policies, set " + std::to_string(r.n) + " (a handle holds " + std::to_string(kMaxEntries) + " policies and " + std::to_string(kMaxSets) + " sets per process); the set in effect stays";
+    if (r.n >= kMaxSets) {   // kept for its report only: never in effect, no generation
+        s.report = "REFUSED reload: set " + std::to_string(r.n) + " (a handle holds " + std::to_string(kMaxSets) + " sets per process); the set in effect stays";
         r.keep.push_back(std::make_unique<const Set>(std::move(s)));
+        r.refused = r.keep.back().get();
         return *r.keep.back();
     }
     s.gen = r.n++;
     r.keep.push_back(std::make_unique<const Set>(std::move(s)));
-    r.gens[r.keep.back()->gen] = r.keep.back().get(); r.now = r.keep.back().get();
+    r.gens[r.keep.back()->gen] = r.keep.back().get(); r.now = r.keep.back().get(); r.refused = nullptr;
     return *r.keep.back();
 }
 // the built-ins alone, installed only while no set is (under the lock: a reader never replaces a set a loader installed)
@@ -87,16 +96,22 @@ inline const Set& Current()
     InstallDefault();
     return *Reg().now.load();
 }
-// the entries offered in the preset menus (the policy's own "listed"), in the set's order
-inline std::vector<const Entry*> Listed() { std::vector<const Entry*> out; for (const Entry& e : Current().entries) if (e.listed) out.push_back(&e); return out; }
-// a stored id -> its entry: a readable one as it is; else its basedOn when that is readable; else Prefer visuals (the default row word)
+// the entries offered in the preset menus (the policy's own "listed"), in the data's order (S25: "menuOrder", then name, then id)
+inline std::vector<const Entry*> Listed()
+{
+    std::vector<const Entry*> out; for (const Entry& e : Current().entries) if (e.listed) out.push_back(&e);
+    std::stable_sort(out.begin(), out.end(), [](const Entry* a, const Entry* b) { return std::tie(a->menuOrder, a->name, a->id) < std::tie(b->menuOrder, b->name, b->id); });
+    return out;
+}
+// a stored id -> its entry: a readable one as it is; else its basedOn when that is readable; else the set's declared default (data);
+// else the first entry (only when the default itself failed, which the set's report names)
 inline Ref Resolve(std::string_view id)
 {
     const Set& s = Current();
     const auto at = [&](std::string_view x) -> int { const Entry* e = Find(s, x); return e && e->err.empty() ? int(e - s.entries.data()) : -1; };
     int i = at(id);
     if (const Entry* e = Find(s, id); i < 0 && e) i = at(e->basedOn);
-    if (i < 0) i = at("visuals");
+    if (i < 0) i = at(s.def);
     return Ref{ (s.gen << kIndexBits) | uint32_t(i < 0 ? 0 : i) };
 }
 // the entry a handle names, in the set it was bound in (nullptr: a handle no installed set holds)
@@ -106,6 +121,8 @@ inline const Entry* EntryOf(Ref r)
     const Set* s = Reg().gens[(r.h >> kIndexBits) & (kMaxSets - 1)].load(); const uint32_t i = r.h & (kMaxEntries - 1);
     return s && i < s->entries.size() ? &s->entries[i] : nullptr;
 }
+// S23 (F5): the set's declared default (types.json defaultPolicy), the handle a reader starts from
+inline Ref Default() { return Resolve(Current().def); }
 inline const LadderOrder& OrderOf(Ref r)
 {
     static const LadderOrder none;
@@ -113,10 +130,24 @@ inline const LadderOrder& OrderOf(Ref r)
 }
 inline const LadderOrder& OrderOf(std::string_view id) { return OrderOf(Resolve(id)); }
 inline const std::string& IdOf(Ref r) { static const std::string none; const Entry* e = EntryOf(r); return e ? e->id : none; }
+// S20 (F-b, user card 12-14 "Short + tooltip"): the preset menu every host shows: the listed entries in Listed's order, each with its
+// label (its name; "<name> (not loaded)" when rejected) and, for a rejected one, the plain sentence the menu's tooltip carries: why,
+// and which preset Auto runs instead (a host tips its control, not one list item, so the sentence names the preset)
+struct MenuItem { const Entry* e; std::string label, tip; };
+inline MenuItem ItemOf(const Entry* e)   // S28: one entry as every list shows it (the menus, the bridge's policy.read)
+{
+    const Entry* run = e->err.empty() ? nullptr : EntryOf(Resolve(e->id));
+    return !run ? MenuItem{ e, e->name, {} } : MenuItem{ e, e->name + " (not loaded)", e->name + ": this preset could not be loaded, so Auto uses "
+        + run->name + " until it is fixed. What failed: " + e->err + "." };
+}
+inline std::vector<MenuItem> Menu() { std::vector<MenuItem> out; for (const Entry* e : Listed()) out.push_back(ItemOf(e)); return out; }
+// S21: the menu's one tooltip: every not-loaded entry's sentence, joined (both hosts tip the control, not an item)
+inline std::string MenuTip(const std::vector<MenuItem>& menu) { std::string t; for (const MenuItem& m : menu) if (!m.tip.empty()) t += (t.empty() ? "" : " ") + m.tip; return t; }
 
 } // namespace pm::policy
 
 namespace pm {
-// the start report: "ok", or each rejected policy with its reason (without a policy the ladder has no cost step and no half)
-inline std::string LadderOrderReport() { return policy::Current().report; }
+// the start report: "ok", or each rejected policy with its reason (without a policy the ladder has no cost step and no half); a
+// refused reload (policy_set Install) adds its report until a set installs
+inline std::string LadderOrderReport() { const policy::Set* x = policy::Reg().refused.load(); return policy::Current().report + (x ? "; " + x->report : ""); }
 } // namespace pm

@@ -23,6 +23,7 @@
 #include "pm_pushcore.h"
 #include "pushmpc/pushcore_abi.h"   // PUSHCORE_SR_METHOD_*, PUSHCORE_HOLD_*, PUSHCORE_DEBAND_*
 #include "pushmpc/pushcore_outinfo.h"   // SyncOutputInfo: the hosts' one re-read
+#include "../../../logic/auto/policy_builtin.h"   // S26: the built-in preset files, for the user-copy fixture
 
 using Microsoft::WRL::ComPtr;
 static int fails = 0, checks = 0;
@@ -556,6 +557,37 @@ static void TestP416()
             lost = c; lost.sr = 0; lost.out_width = o[0]; lost.out_height = o[1]; found = true;
         }
         if (!found) std::printf("  NOT EXERCISED: no searched stream loses a step for the anime upscaler on the stub core (the Prefer-smoothness refusal row runs without a lost step)\n");
+    }
+    // S26: pm_pc_anime_step's TEXT on that stream, read exactly: Prefer visuals says nothing; Prefer smoothness and a user's copy of it
+    // (its own file and name in a fresh data folder: the name comes from the data) say "<name> keeps Nx with <upscaler> (the anime
+    // upscaler would lower frame generation to Mx)", N = that preset's own open, the rest equal for both
+    if (found && animeStep_) {
+        wchar_t was[1024] = L""; const DWORD had = GetEnvironmentVariableW(L"PUSHMPC_DATA_DIR", was, 1024);
+        const std::wstring root = g_log.substr(0, g_log.rfind(L'\\')) + L"\\s26-data";
+        for (const wchar_t* d : { L"", L"\\policy", L"\\policy\\user" }) CreateDirectoryW((root + d).c_str(), nullptr);
+        std::string f;
+        for (const auto& b : pm::policy::builtin::kFiles) if (std::string(b.id) == "smoothness") f = b.bytes;
+        for (const auto& [a, z] : { std::pair<std::string, std::string>{ "\"id\": \"smoothness\"", "\"id\": \"s26\"" }, { "\"name\": \"Prefer smoothness\"", "\"name\": \"S26 smooth copy\"" }, { "\"readOnly\": true", "\"readOnly\": false" } })
+            if (const size_t at = f.find(a); at != std::string::npos) f.replace(at, a.size(), z);
+        std::ofstream(root + L"\\policy\\user\\s26.json", std::ios::binary) << f;
+        SetEnvironmentVariableW(L"PUSHMPC_DATA_DIR", root.c_str());
+        pm_pc_cfg u = DrawnSr(lost); u.out_width = lost.out_width; u.out_height = lost.out_height;
+        const auto ask = [&](const wchar_t* pr, int& k) {
+            Preset(pr); char e[512] = ""; pm_pc* p = open_(&u, &k, e, sizeof(e));
+            if (!p) return std::pair<int, std::string>{ -9, std::string(e) };
+            e[0] = 0; const int r = animeStep_(p, e, sizeof(e)); close_(p);
+            std::printf("  S26 pm_pc_anime_step %ls (x%d) -> %d \"%s\"\n", pr, k, r, e);
+            return std::pair<int, std::string>{ r, std::string(e) }; };
+        int kv = 0, ks = 0, kc = 0;
+        const auto v = ask(L"Visuals", kv), s = ask(L"Smoothness", ks), c = ask(L"s26", kc);
+        const std::string mid = " (the anime upscaler would lower frame generation to ";
+        const auto rest = [&](const std::string& t, const std::string& name, int k) { const std::string h = name + " keeps " + std::to_string(k) + "x with ";
+            return t.rfind(h, 0) == 0 ? t.substr(name.size()) : std::string(); };
+        const std::string rs = rest(s.second, "Prefer smoothness", ks), rc = rest(c.second, "S26 smooth copy", kc);
+        CHECK(v.first == 1 && v.second.empty() && s.first == 0 && c.first == 0 && !rs.empty() && rs == rc && rs.find(mid) != std::string::npos
+              && rs.size() > 2 && rs.compare(rs.size() - 2, 2, "x)") == 0, "S26: the answer text in each preset's own name (visuals %d \"%s\"; smoothness \"%s\"; copy \"%s\")",
+              v.first, v.second.c_str(), s.second.c_str(), c.second.c_str());
+        SetEnvironmentVariableW(L"PUSHMPC_DATA_DIR", had ? was : nullptr);
     }
     for (int pass = 0; pass < 2; ++pass) {
         // pass 0: the 1080p stream (above); pass 1: the stream that loses a step (when one was found)
