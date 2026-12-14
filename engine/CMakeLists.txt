@@ -175,7 +175,8 @@ target_link_libraries(hud_lock_pass_test PRIVATE veyra_engine ${FFMPEG_LIBRARIES
 add_dependencies(hud_lock_pass_test veyra_shader_push_hud_lock_update veyra_shader_push_hud_lock_compose veyra_shader_pushmpc_hud_count)
 
 # Test tool: the egress's boundary contract (engine/src/stages/egress.h) on a fake graph view, no device.
-add_executable(egress_contract_test tools/egress_contract_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src/stages/egress.cpp)
+add_executable(egress_contract_test tools/egress_contract_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src/stages/egress.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src/stages/outflow.cpp)   # Intel VPL through Outflow::Vpl (a fake here), no shaders
 target_compile_features(egress_contract_test PRIVATE cxx_std_20)
 target_compile_options(egress_contract_test PRIVATE /utf-8)
 target_include_directories(egress_contract_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_BINARY_DIR} ${FFMPEG_INCLUDE_DIRS})

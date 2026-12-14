@@ -4,15 +4,26 @@
 #include "engine/src/core_device.h"
 #include "engine/src/FenceWait.h"   // P71: CPU fence waits decide by the completed value, not by the shared event
 #include "veyra/Log.h"
+#include <chrono>
 #include <format>
 #include <string>
 #include <unordered_map>
 
 namespace pushmpc::core {
 
-struct GpuWork : Device11, Device12, Fences12 {
+// the D3D11 texture of a graph frame (DIRECT egress): found, or opened once and kept until the egress build; false = not opened
+// (logged); forget = the egress build or teardown drops them all. The seam every stage asks (the contract test answers it without a device)
+struct DirectOpen {
+    virtual bool direct(ID3D12Resource* r, ID3D11Texture2D*& t) = 0;
+    virtual void forget() = 0;
+protected:
+    ~DirectOpen() = default;
+};
+
+struct GpuWork : Device11, Device12, Fences12, DirectOpen {
     std::string error;   // the last failure (pushcore_lastError)
     std::unordered_map<ID3D12Resource*, ComPtr<ID3D11Texture2D>> opened;  // direct: graph pool in D3D11
+    double openMs = 0;   // P419: the time of the actual opens (not the found ones); the egress reads and resets it per poll
 
     int fail(std::string message) {
         error = std::move(message);
@@ -54,18 +65,21 @@ struct GpuWork : Device11, Device12, Fences12 {
         fail(std::format("{} failed hr=0x{:08X}", what, unsigned(hr)));
         return true;
     }
-    bool openDirect(ID3D12Resource* r) {
-        if (opened.count(r)) return true;
-        HANDLE h = nullptr;
+    bool direct(ID3D12Resource* r, ID3D11Texture2D*& t) override {
+        if (const auto it = opened.find(r); it != opened.end()) { t = it->second.Get(); return true; }
+        const auto t0 = std::chrono::steady_clock::now(); HANDLE h = nullptr;
         HRESULT hr = ctx.device()->CreateSharedHandle(r, nullptr, GENERIC_ALL, nullptr, &h);
         if (hrFail(hr, "D3D12 CreateSharedHandle(graph output)")) return false;
-        ComPtr<ID3D11Texture2D> t;
-        hr = d11_1->OpenSharedResource1(h, IID_PPV_ARGS(&t));
+        ComPtr<ID3D11Texture2D> o;
+        hr = d11_1->OpenSharedResource1(h, IID_PPV_ARGS(&o));
         CloseHandle(h);
+        openMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         if (hrFail(hr, "D3D11 OpenSharedResource1(graph output)")) return false;
-        opened.emplace(r, std::move(t));
+        t = o.Get();
+        opened.emplace(r, std::move(o));
         return true;
     }
+    void forget() override { opened.clear(); }
     uint64_t freeVideoMemory() const { uint64_t b = 0, u = 0; return ctx.videoMemoryInfo(b, u) && b > u ? b - u : 0; }
     static void barrier(ID3D12GraphicsCommandList* l, ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
         D3D12_RESOURCE_BARRIER x{}; x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; x.Transition = {r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, a, b};

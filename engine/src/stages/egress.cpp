@@ -1,7 +1,6 @@
 // egress.cpp: the egress's pass (egress.h): the one handout, the copy and curve rings and the list that fills them, the release
 #include "engine/src/stages/egress.h"
 #include <algorithm>
-#include <chrono>
 #include <format>
 #include <utility>
 
@@ -45,15 +44,9 @@ int Egress::handOut(PushCoreFrame* frames, uint32_t& count, PushCoreFrame o, Lea
         copyWaiting.push_back(count);
         if (graphLease) pendingCopyLeases.push_back(std::move(*graphLease));   // may go once the copy is queued (same queue, in order)
     } else if (graphLease) {
-        ID3D12Resource* src = (*graphLease)->texture.Get();
-        auto it = w.opened.find(src);
-        if (it == w.opened.end()) {
-            const auto to = Clock::now(); const bool od = w.openDirect(src);
-            openMs += std::chrono::duration<double, std::milli>(Clock::now() - to).count();
-            if (!od) return PUSHCORE_ERROR;   // e.g. an exclusion texture
-            it = w.opened.find(src);
-        }
-        o.texture = it->second.Get();
+        ID3D11Texture2D* t = nullptr;
+        if (!w.direct(src, t)) return PUSHCORE_ERROR;   // e.g. an exclusion texture
+        o.texture = t;
         l.graphLease = std::move(*graphLease);
     }
     o.width = on_.graph->width(); o.height = on_.graph->height();
@@ -103,7 +96,7 @@ void Egress::presentAll() {
 }
 
 void Egress::reset() {
-    on_.gpu->opened.clear();
+    on_.gpu->forget();
     outSlots.clear();
     outNext = 0;
     curveSlots.clear();
@@ -122,10 +115,11 @@ int Egress::build(bool shareable, bool xefg) {
         // Open the whole pool now so the hot path never creates handles.
         std::vector<ID3D12Resource*> pool;
         graph.pool(pool);
+        size_t n = 0; ID3D11Texture2D* t = nullptr;
         for (auto* r : pool)
-            if (r && r->GetDesc().Width == graph.width() && r->GetDesc().Height == graph.height() && !on_.gpu->openDirect(r))
+            if (r && r->GetDesc().Width == graph.width() && r->GetDesc().Height == graph.height() && ++n && !on_.gpu->direct(r, t))
                 return PUSHCORE_ERROR;
-        veyra::log::info("pushcore", std::format("egress direct: {} graph output textures opened in D3D11", on_.gpu->opened.size()));
+        veyra::log::info("pushcore", std::format("egress direct: {} graph output textures opened in D3D11", n));
         return PUSHCORE_OK;
     }
     const uint32_t count = 2 * on_.shape->graphMultiplier + 2;

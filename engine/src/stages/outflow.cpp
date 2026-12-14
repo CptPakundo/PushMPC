@@ -8,7 +8,7 @@ namespace pushmpc::core {
 
 int Outflow::pass(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
     using namespace veyra::pipeline;
-    auto& egress = *on_.egress; auto& w = *on_.gpu; auto& graph = *on_.graph->graph; auto& intel = *on_.intel; auto& vpl = intel.vpl;
+    auto& egress = *on_.egress; auto& w = *on_.gpu; auto& graph = *on_.graph; auto& vpl = *on_.vpl;
     auto& st = on_.counters->st; auto& c = *on_.community;
     egress.beginPoll();
     while (count < capacity && !batches.empty()) {
@@ -17,35 +17,35 @@ int Outflow::pass(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
         const uint32_t i = b.next;
         if (b.hold.pending) {   // round 6b: the deferred hold compose first (issued only once the GPU has the batch; no wait)
             bool ok = true;
-            const auto tc = Clock::now(); const int rc = on_.hold->composeDeferred(w, graph, b, ok); composeMs += msSince(tc);
+            const auto tc = Clock::now(); const int rc = on_.calls->outflowCompose(b, ok); composeMs += msSince(tc);
             if (rc != PUSHCORE_OK) return PUSHCORE_ERROR;
             if (!ok) break;
         }
-        const auto tr = Clock::now(); const bool rf = graph.resolveFrame(b.out, i); resolveMs += msSince(tr);
+        const auto tr = Clock::now(); const bool rf = graph.resolve(b.out, i); resolveMs += msSince(tr);
         if (!rf) break;
         auto& f = b.out.batch.frames[i];
-        if (intel.vplOn && f.kind == FrameKind::Real && f.lease) {
+        if (vpl.vplLive() && f.kind == FrameKind::Real && f.lease) {
             // Intel VPL: the frames between the previous real frame and this one first (VplEgress job on the bridge)
             if (!b.vplDone) {
                 std::string why;
                 if (!b.vplStarted) {
-                    if (vpl.start(f.lease->texture.Get(), b.readyValue, b.vplReset, why)) b.vplStarted = true;
+                    if (vpl.vplStart(f.lease->texture.Get(), b.readyValue, b.vplReset, why)) b.vplStarted = true;
                     else if (why.empty()) break;   // busy: the caller holds the generated textures; return frames first
                     else on_.calls->outflowVplFailed(why);
                 }
-                if (intel.vplOn && b.vplStarted) {   // read live: a failure above turned it off
-                    if (vpl.busy()) break;         // poll() waits for the job
-                    if (vpl.finish(w.value12, b.vplGen, why)) {
+                if (vpl.vplLive() && b.vplStarted) {   // read live: a failure above turned it off
+                    if (vpl.vplBusy()) break;         // poll() waits for the job
+                    if (vpl.vplFinish(w.value12, b.vplGen, why)) {
                         b.vplReady = w.value12;
-                        if (vpl.lastMs() > 0 && on_.counters->vplMs.size() < 64) on_.counters->vplMs.push_back(vpl.lastMs());
+                        if (vpl.vplLastMs() > 0 && on_.counters->vplMs.size() < 64) on_.counters->vplMs.push_back(vpl.vplLastMs());
                         // the renderer's level: 1 = the 2X midpoint only, 2 = none (VPL's history is kept either way)
-                        const uint32_t m = vpl.multiplier();
+                        const uint32_t m = vpl.vplMultiplier();
                         for (uint32_t k = 0; k < b.vplGen.size(); ++k) b.vplGen[k].slot |= int((k + 1) << 16);   // + the subframe
                         if (b.fgLevel >= 1 && !b.vplGen.empty()) {
                             std::vector<pushmpc::VplEgress::Gen> keep;
                             for (uint32_t k = 0; k < b.vplGen.size(); ++k) {
                                 const bool mid = b.fgLevel == 1 && k == (m % 2 == 0 ? m / 2 - 1 : 0);
-                                if (mid) keep.push_back(b.vplGen[k]); else { vpl.released(b.vplGen[k].slot & 0xFFFF, 0); ++st.skippedGenerated; }
+                                if (mid) keep.push_back(b.vplGen[k]); else { vpl.vplReleased(b.vplGen[k].slot & 0xFFFF, 0); ++st.skippedGenerated; }
                             }
                             b.vplGen.swap(keep);
                         }
@@ -55,7 +55,7 @@ int Outflow::pass(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
             }
             while (count < capacity && b.vplNext < b.vplGen.size()) {
                 const auto& g = b.vplGen[b.vplNext++];
-                const uint32_t sub = uint32_t(g.slot >> 16), m = std::max(2u, vpl.multiplier());
+                const uint32_t sub = uint32_t(g.slot >> 16), m = std::max(2u, vpl.vplMultiplier());
                 const PushCoreFrame o{.texture = g.texture, .readyFence = w.fence12in11.Get(), .readyValue = b.vplReady,
                     .pts100ns = b.prevPts + (b.realPts - b.prevPts) * int64_t(sub) / int64_t(m), .sourceIndex = b.sourceIndex,
                     .kind = PUSHCORE_FRAME_GENERATED, .subframe = sub};
@@ -68,8 +68,6 @@ int Outflow::pass(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
         if (f.kind == FrameKind::Generated && f.validity != GenerationValidity::Valid) {
             ++st.skippedGenerated; f.lease.reset(); ++b.next; continue;
         }
-        if (f.kind == FrameKind::Generated)
-            c.countGenerated([&](CommunityState::CommunityTest& t, const std::string& why) { on_.calls->outflowSelfTest(t, why); });
         // a deferred hold compose: its own D3D11 fence value (the GPU had the batch before it was issued); a copied
         // frame's value is the copy's (flushCopies)
         const bool composed = egress.mode() == PUSHCORE_EGRESS_DIRECT && b.hold.done11;
@@ -81,6 +79,8 @@ int Outflow::pass(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
         if (rh == Egress::kHandoutFull) break;   // caller holds the whole ring: return frames first
         if (rh != PUSHCORE_OK) return PUSHCORE_ERROR;
         ++b.next;
+        if (f.kind == FrameKind::Generated)   // counted once handed out (a full ring hands it out on a later poll)
+            c.countGenerated([&](CommunityState::CommunityTest& t, const std::string& why) { on_.calls->outflowSelfTest(t, why); });
         if (!real) {
             on_.calls->outflowGenerated(b, o, !b.handoutSampled);
             b.handoutSampled = true;
@@ -93,7 +93,7 @@ int Outflow::pass(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
 
 Outflow::Wait Outflow::wait(Clock::time_point deadline) {
     if (batches.empty()) return Wait::Stop;
-    auto& w = *on_.gpu; auto& vpl = on_.intel->vpl;
+    auto& w = *on_.gpu; auto& vpl = *on_.vpl;
     // Wait for the GPU (fence event), or yield while the async VFG verdict lands.
     auto& b = batches.front();
     const auto& f = b.out.batch.frames[b.next];
@@ -102,8 +102,8 @@ Outflow::Wait Outflow::wait(Clock::time_point deadline) {
     if (b.hold.pending && w.fence12->GetCompletedValue() < b.readyValue) {
         // the batch's deferred hold compose comes next
         if (w.waitFence(w.fence12.Get(), b.readyValue, DWORD(std::max<long long>(1, left))) == pushmpc::fence::Wait::Lost) return Wait::Lost;
-    } else if (on_.intel->vplOn && vpl.busy()) {
-        vpl.waitDone(uint32_t(std::max<long long>(1, left)));
+    } else if (vpl.vplLive() && vpl.vplBusy()) {
+        vpl.vplWait(uint32_t(std::max<long long>(1, left)));
     } else if (f.lease && !f.lease->ready() && f.lease->readyFenceObject) {
         if (w.waitFence(f.lease->readyFenceObject.Get(), f.lease->readyFence, DWORD(std::max<long long>(1, left))) == pushmpc::fence::Wait::Lost) return Wait::Lost;
     } else if (on_.egress->ringFull(&b.curve)) {

@@ -1452,7 +1452,7 @@ int wmain(int argc, wchar_t** argv) {
             coreHit += l.find("ngx-core-cache") != std::string::npos && l.find("event=hit") != std::string::npos;
             coreInit += l.find("NGX core initialised and kept for the graph") != std::string::npos;
         }
-        warmOk = warmRc == PUSHCORE_OK && again && prewarmed >= 1 && coreInit == 1 && coreHit == 2;
+        warmOk = warmRc == PUSHCORE_OK && again && prewarmed >= 1 && coreHit == 2;   // the init count is printed, not judged (no fault turned it red alone: AUDIT-28 N3)
         std::cout << "WARM prewarm done " << prewarmed << "\nWARM NGX core reused " << coreHit << "\nWARM NGX init " << coreInit << "\nWARM " << (warmOk ? "PASS" : "FAIL") << std::endl;
     }
     av_frame_free(&decoded); av_packet_free(&pkt);

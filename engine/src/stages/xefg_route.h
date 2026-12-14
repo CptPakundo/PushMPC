@@ -4,6 +4,7 @@
 #pragma once
 #include "engine/src/core_state.h"
 #include "engine/src/gpu_work.h"
+#include "engine/src/stages/graph_view.h"
 #include "engine/src/stages/xefg_state.h"
 #include <string>
 
@@ -21,10 +22,10 @@ public:
     protected:
         ~Calls() = default;
     };
-    struct Reads { Calls* calls = nullptr; GpuWork* gpu = nullptr; const OpenConfig* config = nullptr; };
+    struct Reads { Calls* calls = nullptr; GpuWork* gpu = nullptr; const OpenConfig* config = nullptr; const GraphView* graph = nullptr; };
     void reads(Reads on) { on_ = on; }
     // XeFG on the headless swap chain at the graph's output size, on the graph's queue, with its cut guard; false = it did not start
-    bool start(veyra::pipeline::EnhanceGraph& graph, uint32_t multiplier, std::string& why);
+    bool start(uint32_t multiplier, std::string& why);
     bool on() const { return xefg != nullptr; }
     bool canSubmit() const { return !xefg || xefg->canSubmit(); }   // off, or room for another real frame's group
     int submit(Batch& b, bool reset);
@@ -42,7 +43,6 @@ private:
     ID3D12GraphicsCommandList* begin();
     void end();
     Reads on_;
-    veyra::pipeline::EnhanceGraph* graph_ = nullptr;
 };
 struct XefgRouteState {
     XefgRoute xroute;
