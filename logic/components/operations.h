@@ -53,15 +53,16 @@ inline std::string Bound(std::span<const Item> cat, const Item& it) {
     for (const Item& o : cat) if (std::string_view(o.id) == it.overrides) return o.folder;
     return "";
 }
-// "" = resolved into out, else why not
-inline std::string Resolve(const Item& it, const JValue& pins, std::vector<Pinned>& out) {
+// "" = resolved into out, else why not; fetch: the op fetches (an archive member has no url to fetch until the archive
+// executor; removing one needs none)
+inline std::string Resolve(const Item& it, const JValue& pins, std::vector<Pinned>& out, bool fetch) {
     const std::string_view src(it.source);
     if (src == "release") return "release rows come through the update loop";
     if (src.rfind("pin:", 0) != 0) return std::string(it.id) + " has no pin source";
     const JValue* row = pins.get(it.id);
     const JValue* fl = row ? row->get("files") : nullptr;
     if (!fl || fl->type != JValue::Array) return std::string("no pinned files for ") + it.id;
-    for (const JValue& p : fl->a) { if (p.str("url").empty()) return std::string(it.id) + ": archive members wait for the archive executor"; const JValue* n = p.get("size"); out.push_back({ p.str("rel"), p.str("url"), p.str("sha256"), n ? uint64_t(n->n) : 0 }); }
+    for (const JValue& p : fl->a) { if (fetch && p.str("url").empty()) return std::string(it.id) + ": archive members wait for the archive executor"; const JValue* n = p.get("size"); out.push_back({ p.str("rel"), p.str("url"), p.str("sha256"), n ? uint64_t(n->n) : 0 }); }
     return "";
 }
 inline Result Execute(const fs::path& root, const Request& rq, std::span<const Item> cat, const std::string& pinsText, update::Fs& fsys, Fetch& fetch, const Progress& say) {
@@ -93,7 +94,7 @@ inline Result Execute(const fs::path& root, const Request& rq, std::span<const I
     rows.push_back(row);
     std::vector<std::vector<Pinned>> pins(rows.size());
     for (size_t i = 0; i < rows.size(); i++) {
-        if (const std::string why = Resolve(cat[rows[i]], pinData, pins[i]); !why.empty()) { r.why = why; return r; }
+        if (const std::string why = Resolve(cat[rows[i]], pinData, pins[i], rq.op != Op::Uninstall); !why.empty()) { r.why = why; return r; }
         const std::string bound = Bound(cat, cat[rows[i]]);
         for (const Pinned& p : pins[i]) if (!SafePin(p, bound)) { r.why = "a pinned file outside its folder or without its sha256: " + p.rel; return r; }
         for (const Item& o : cat)   // the gap rule (read.md D6): no file change inside a release row's folder before its manifest writer

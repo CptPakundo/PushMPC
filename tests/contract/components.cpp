@@ -103,17 +103,17 @@ LOGIC_MODULE(components)
                         { "xess", Type::Engine, Provision::Auto, "runtime", "", "", "", "pin:fixture", false, "addons/xess", "", "XeSS" } };
     std::vector<std::string> rels = { "addons/xess/../../outside.dll" };
     const auto pin = [&](const std::string& rel) { const std::string body = "pinned " + rel; std::ofstream(fix / fs::path(rel).filename(), std::ios::binary) << body; return Pinned{ rel, "file:///" + (fix / fs::path(rel).filename()).generic_string(), body, body.size() }; };
-    const auto data = [&](const char* id) { std::string t = std::string("{\"") + id + "\": {\"files\": [";
-        for (const auto& r : rels) { const Pinned p = pin(r); t += (t.back() == '[' ? "" : ", ") + std::string("{\"rel\": \"") + p.rel + "\", \"url\": \"" + p.url + "\", \"sha256\": \"" + p.sha256 + "\", \"size\": " + std::to_string(p.size) + "}"; }
+    const auto data = [&](const char* id, bool url) { std::string t = std::string("{\"") + id + "\": {\"files\": [";   // !url: archive members
+        for (const auto& r : rels) { const Pinned p = pin(r); t += (t.back() == '[' ? "" : ", ") + std::string("{\"rel\": \"") + p.rel + (url ? "\", \"url\": \"" + p.url : std::string("\", \"from\": \"a.dll")) + "\", \"sha256\": \"" + p.sha256 + "\", \"size\": " + std::to_string(p.size) + "}"; }
         return t + "]}}"; };
-    const auto run = [&](Op o, const char* id, By by = By::User) { return Execute(inst, { o, id, by }, fx, data("xess"), disk, net, [](const char*, const std::string&, const std::string&) {}); };
+    const auto run = [&](Op o, const char* id, By by = By::User, bool url = true) { return Execute(inst, { o, id, by }, fx, data("xess", url), disk, net, [](const char*, const std::string&, const std::string&) {}); };
     const auto rec = [&](const char* id) { const State s = Load(inst); const auto f = s.find(id); return f == s.end() ? std::string("none") : std::string(kStatus[int(f->second.status)]) + "/" + kBy[int(f->second.by)]; };
     const Result dd = run(Op::Install, "xess");
     CHECK_EQ(!dd.ok && dd.why.rfind("a pinned file outside", 0) == 0 && !fs::exists(inst / "outside.dll") ? std::string() : "dotdot pin refused: got " + dd.why, std::string());
     rels = { "addons/xess2/a.dll" };
     const Result sib = run(Op::Install, "xess");
     CHECK_EQ(!sib.ok && sib.why.rfind("a pinned file outside", 0) == 0 && !fs::exists(inst / "addons/xess2") ? std::string() : "sibling folder refused: got " + sib.why, std::string());
-    const Result relrow = Execute(inst, { Op::Install, "runtime", By::User }, fx, data("runtime"), disk, net, [](const char*, const std::string&, const std::string&) {});
+    const Result relrow = Execute(inst, { Op::Install, "runtime", By::User }, fx, data("runtime", true), disk, net, [](const char*, const std::string&, const std::string&) {});
     CHECK_EQ(!relrow.ok && relrow.why == "release rows come through the update loop" && relrow.fetched.empty() ? std::string() : "release row refused: got " + relrow.why, std::string());
     rels = { "addons/xess/a.dll", "addons/xess/b.dll" };
     CHECK(run(Op::Install, "xess").fetched.size() == 2);
@@ -151,15 +151,16 @@ LOGIC_MODULE(components)
     CHECK(Save(inst, w));
     const Result autoUn = run(Op::Uninstall, "xess", By::Auto);
     CHECK_EQ(!autoUn.ok && rec("xess") == "wanted/user" && fs::exists(inst / "addons/xess/a.dll") ? std::string() : "auto uninstall of a user's row: got " + rec("xess"), std::string());
+    // archive members (from, no url): removing them needs no url and passes; fetching them is refused by name until the archive executor
+    const Result arcUn = run(Op::Uninstall, "xess", By::User, false), arcIn = run(Op::Install, "xess", By::User, false);
+    CHECK_EQ(arcUn.ok && arcUn.removed.size() == 2 && !fs::exists(inst / "addons/xess/a.dll") ? std::string() : "archive member removal passes: got " + arcUn.why, std::string());
+    CHECK_EQ(!arcIn.ok && arcIn.why == "xess: archive members wait for the archive executor" && arcIn.fetched.empty() ? std::string() : "archive member install refused by name: got " + arcIn.why, std::string());
     // the real catalogue: fsr-sdk's three pins (bound = the runtime row it overrides) resolve, and the gap rule refuses it by name, unchanged
     const fs::path real = root / "real";
     std::string fsr = "{\"fsr-sdk\": {\"files\": [";
     for (const char* n : { "upscaler", "framegeneration", "loader" }) fsr += std::string(fsr.back() == '[' ? "" : ", ") + "{\"rel\": \"runtime/runtime_local/amd/fidelityfx/amd_fidelityfx_" + n + "_dx12.dll\", \"url\": \"file:///none\", \"sha256\": \"x\", \"size\": 1}";
     const Result gap = Execute(real, { Op::Install, "fsr-sdk", By::User }, kCatalogue, fsr + "]}}", disk, net, [](const char*, const std::string&, const std::string&) {});
     CHECK_EQ(!gap.ok && gap.why == "fsr-sdk: the runtime manifest is not updated yet" && gap.fetched.empty() && !fs::exists(real) ? std::string() : "fsr-sdk meets the gap rule: got " + gap.why, std::string());
-    // an archive member (from, no url) is refused by name until the archive executor reads the row's url and sha256
-    const Result arc = Execute(real, { Op::Install, "dlssg-port", By::User }, kCatalogue, "{\"dlssg-port\": {\"url\": \"file:///none\", \"sha256\": \"x\", \"files\": [{\"rel\": \"runtime/runtime/experimental/community/dlssg-sm75/a.dll\", \"from\": \"a.dll\", \"sha256\": \"x\", \"size\": 1}]}}", disk, net, [](const char*, const std::string&, const std::string&) {});
-    CHECK_EQ(!arc.ok && arc.why == "dlssg-port: archive members wait for the archive executor" && arc.fetched.empty() ? std::string() : "archive member without url refused by name: got " + arc.why, std::string());
     // a dependency row is not removed while rows installed or wanted on this PC require it: refused by name, only those rows listed
     const auto depUn = [&](const State& st) { const fs::path d = root / "dep"; fs::create_directories(d); CHECK(Save(d, st));
         return Execute(d, { Op::Uninstall, "helixsr-common", By::User }, kCatalogue, "{}", disk, net, [](const char*, const std::string&, const std::string&) {}).why; };
