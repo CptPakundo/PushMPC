@@ -12,6 +12,7 @@
 #include "../../logic/settings/settings_table.h"
 #include "../../logic/auto/policy_set.h"   // PolicyRow: the loaded policy set
 #include "../../platform/os/writer_lock.h"   // StoreSave
+#include "../../base/utf8.h"   // stored::Wide: a preset's label as the combo shows it
 #include <format>
 
 namespace pm {
@@ -27,6 +28,7 @@ struct DrawnMotion { static int idx(int v) { return v < 0 ? 0 : v + 1; } static 
 struct PolicyRow {   // S12: the Auto preset combo lists the loaded policy set (S13: its listed entries); a stored id it does not list selects nothing (kept on Apply)
     static int idx(const std::string& v) { const auto e = policy::Listed(); for (size_t i = 0; i < e.size(); ++i) if (policy::SameId(e[i]->id, v)) return int(i); return -1; }
     static std::string val(int i) { return policy::Listed()[size_t(i)]->id; }
+    static std::vector<std::wstring> items() { std::vector<std::wstring> w; for (const policy::MenuItem& m : policy::Menu()) w.push_back(stored::Wide(m.label)); return w; }   // S23: Menu = Listed, idx order
 };
 struct UpscalerRow {
     static int idx(Upscaler v) { return int(std::find_if(std::begin(kUpRows), std::end(kUpRows), [&](const UpRow& r) { return r.v == v; }) - kUpRows); }
@@ -48,6 +50,16 @@ template <class Dlg> struct PageRead {
     void nrMenu(int id, int& mode, NrPreset& preset) { const int i = d.sel(id); if (i >= 0 && i != NrPageIndex(mode, preset)) NrFromPageIndex(i, preset, mode, preset); }   // Off and Custom keep the stored preset
     void peak(int id, int& nits) { const int p = _wtoi(d.text(id).c_str()); nits = p >= kDisplayPeakMin && p <= kDisplayPeakMax ? p : 0; }
     void curve(std::string& v) { v = d.curve(); }
+};
+// S23: a combo whose row map names its own items (PolicyRow: the loaded preset set) is filled through the rows, so its items cannot
+// drift from what PageShow selects; the page fills the other combos itself
+template <class Dlg> struct PageFill {
+    Dlg& d;
+    template <class Map, class V> void combo(int id, const V&) { if constexpr (requires { Map::items(); }) d.fill(id, Map::items()); }
+    template <class... A> void check(A&&...) {}
+    template <class... A> void nrMenu(A&&...) {}
+    template <class... A> void peak(A&&...) {}
+    template <class... A> void curve(A&&...) {}
 };
 // showPlaying: the "Drawn motion" row is that show's own choice then, not a setting of this list
 template <class Rows, class S> void PageRows(Rows r, S& s, bool showPlaying)
