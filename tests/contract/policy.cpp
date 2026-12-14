@@ -66,8 +66,17 @@ LOGIC_MODULE(policy) {
     // ---- S13 (policy_set.h): the menus offer the policies meant for users (the data's "listed"); a reader's default install never
     // replaces a set a loader installed
     {
+        // S25 (ruling S24-1): the menus' order is data: each file's "menuOrder" (unset: types' defaultMenuOrder), ties by name, then id
+        const auto ids = [] { std::string s; for (const Entry* e : Listed()) s += (s.empty() ? "" : " ") + e->id; return s; };
         Install(Build({}));
-        std::string ids; for (const Entry* e : Listed()) ids += (ids.empty() ? "" : " ") + e->id;
+        const std::string builtins = ids();
+        const auto mk = [&](const std::string& id, const std::string& name, const std::string& order) { return File{ id, Rep(Rep(Rep(Rep(vis, "\"id\": \"visuals\"", "\"id\": \"" + id + "\""),
+            "\"name\": \"Prefer visuals\"", "\"name\": \"" + name + "\""), "\"readOnly\": true", "\"readOnly\": false"), "  \"menuOrder\": 10,\n", order) }; };
+        Install(Build({ mk("aa", "Zz", ""), mk("mine", "Mine", "  \"menuOrder\": 15,\n"), mk("zz", "Aa", "") }));
+        const std::string menu = ids();
+        std::printf("  policy: S25 built-ins: %s\n  policy: S25 menu order: %s\n", builtins.c_str(), menu.c_str());
+        CHECK(builtins == "visuals smoothness" && menu == "visuals mine smoothness zz aa");
+        Install(Build({}));
         const Set& user = Install(Build({ { "mine", Rep(Rep(vis, "\"id\": \"visuals\"", "\"id\": \"mine\""), "\"readOnly\": true", "\"readOnly\": false") } }));
         InstallDefault();
         const bool kept = &Current() == &user && Find(Current(), "mine") && Find(Current(), "mine")->err.empty();
@@ -104,9 +113,7 @@ LOGIC_MODULE(policy) {
             CHECK(S23_refused);
             Install(Build({}));
         }
-        if (ids != "smoothness visuals") std::printf("  policy: S13 listed: %s\n", ids.c_str());
         if (!kept) std::printf("  policy: S13 default install replaced the user set\n");
-        CHECK(ids == "smoothness visuals");
         CHECK(kept);
     }
 

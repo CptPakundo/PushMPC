@@ -712,7 +712,7 @@ const POLHEAD = head('schema/auto/', 'the JSON files');
 
 function inputs() {
     const dir = path.join(root, 'schema/auto/policy');
-    const pol = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+    const pol = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();   // a fixed file order only; the menus' order is each file's "menuOrder"
     return [['types', 'schema/auto/types.json'], ...pol.map((f) => [f.slice(0, -5), 'schema/auto/policy/' + f])];
 }
 

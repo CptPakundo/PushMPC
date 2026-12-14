@@ -16,6 +16,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -38,6 +39,7 @@ struct LossRow { std::string type, provider; int fromTier = 0, toTier = 0; std::
 struct Types {
     int format = 0;
     std::string minBinary, defaultPolicy;   // defaultPolicy: the set's fallback id when neither a stored id nor its basedOn is loaded
+    int defaultMenuOrder = 0;               // S25: the menu place of a policy file that sets no "menuOrder" (data: user presets after the built-ins)
     std::vector<Type> types;
     std::vector<Hold> holds;
     std::vector<LossRow> loss;
@@ -59,6 +61,7 @@ struct Policy {
     int format = 0;
     std::string id, name, basedOn;
     bool readOnly = false, avoidVisible = true, listed = true;   // listed: offered in the preset menus (optional; false = internal)
+    std::optional<int> menuOrder;     // its place in the preset menus (optional; unset = types' defaultMenuOrder; ties by name)
     std::vector<std::string> knownTypes;
     std::vector<Segment> start, down, up;
     bool upMirror = true;
@@ -186,9 +189,9 @@ inline bool versionLe(const std::string& a, const std::string& b, bool& ok) {
 inline bool parseTypesRaw(const std::string& bytes, const std::string& binaryVersion, const Declared* declared, Types& out, std::string& err) {
     using namespace detail;
     JValue r;
-    if (!readJson(bytes, r, err) || !onlyKeys(r, {"format", "minBinary", "defaultPolicy", "types", "holds", "loss"}, "types", err)
+    if (!readJson(bytes, r, err) || !onlyKeys(r, {"format", "minBinary", "defaultPolicy", "defaultMenuOrder", "types", "holds", "loss"}, "types", err)
         || !getInt(r, "format", out.format, "types", err) || !getStr(r, "minBinary", out.minBinary, "types", err)
-        || !getStr(r, "defaultPolicy", out.defaultPolicy, "types", err)) return false;
+        || !getStr(r, "defaultPolicy", out.defaultPolicy, "types", err) || !getInt(r, "defaultMenuOrder", out.defaultMenuOrder, "types", err)) return false;
     if (out.format != kFormat) return fail(err, "types: format " + std::to_string(out.format) + " not supported");
     bool vok = false;
     const bool le = versionLe(out.minBinary, binaryVersion, vok);
@@ -364,12 +367,13 @@ inline bool parsePolicyRaw(const std::string& bytes, const Types& T, Policy& out
     using namespace detail;
     JValue r;
     if (!readJson(bytes, r, err)
-        || !onlyKeys(r, {"format", "id", "name", "basedOn", "readOnly", "avoidVisible", "listed", "knownTypes", "start", "down", "up", "limits", "holds"}, "", err)
+        || !onlyKeys(r, {"format", "id", "name", "basedOn", "readOnly", "avoidVisible", "listed", "menuOrder", "knownTypes", "start", "down", "up", "limits", "holds"}, "", err)
         || !getInt(r, "format", out.format, "", err)) return false;
     if (out.format != kFormat) return fail(err, "policy: format " + std::to_string(out.format) + " not supported");
     if (!getStr(r, "id", out.id, "", err) || !getStr(r, "name", out.name, "", err) || !getStr(r, "basedOn", out.basedOn, "", err)
         || !getBool(r, "readOnly", out.readOnly, "", err) || !getBool(r, "avoidVisible", out.avoidVisible, "", err)
-        || (r.get("listed") && !getBool(r, "listed", out.listed, "", err)) || !getStrList(r, "knownTypes", out.knownTypes, "", err) || !getSequence(r, "start", out.start, err)
+        || (r.get("listed") && !getBool(r, "listed", out.listed, "", err))
+        || (r.get("menuOrder") && !getInt(r, "menuOrder", out.menuOrder.emplace(), "", err)) || !getStrList(r, "knownTypes", out.knownTypes, "", err) || !getSequence(r, "start", out.start, err)
         || !getSequence(r, "down", out.down, err)) return false;
     if (std::set<std::string>(out.knownTypes.begin(), out.knownTypes.end()).size() != out.knownTypes.size()) return fail(err, "policy: knownTypes lists a type twice");
     const JValue* up = r.get("up");
@@ -481,7 +485,7 @@ inline JValue sequence(const std::vector<Segment>& l) { JValue a = A(); for (aut
 inline std::string format(const Types& t) {
     using namespace detail;
     JValue r = O(), ts = A(), hs = A(), ls = A();
-    add(r, "format", N(t.format)); add(r, "minBinary", S(t.minBinary)); add(r, "defaultPolicy", S(t.defaultPolicy));
+    add(r, "format", N(t.format)); add(r, "minBinary", S(t.minBinary)); add(r, "defaultPolicy", S(t.defaultPolicy)); add(r, "defaultMenuOrder", N(t.defaultMenuOrder));
     for (auto& x : t.types) {
         JValue o = O(), is = A();
         add(o, "id", S(x.id)); add(o, "kind", S(x.kind)); add(o, "onScreen", S(x.onScreen)); add(o, "reach", S(x.reach));
@@ -508,7 +512,7 @@ inline std::string format(const Policy& p) {
     using namespace detail;
     JValue r = O(), lim = A(), hs = A();
     add(r, "format", N(p.format)); add(r, "id", S(p.id)); add(r, "name", S(p.name)); add(r, "basedOn", S(p.basedOn));
-    add(r, "readOnly", B(p.readOnly)); add(r, "avoidVisible", B(p.avoidVisible)); if (!p.listed) add(r, "listed", B(false)); add(r, "knownTypes", strs(p.knownTypes));
+    add(r, "readOnly", B(p.readOnly)); add(r, "avoidVisible", B(p.avoidVisible)); if (!p.listed) add(r, "listed", B(false)); if (p.menuOrder) add(r, "menuOrder", N(*p.menuOrder)); add(r, "knownTypes", strs(p.knownTypes));
     add(r, "start", sequence(p.start)); add(r, "down", sequence(p.down)); add(r, "up", p.upMirror ? S("mirror") : sequence(p.up));
     for (auto& L : p.limits) { JValue o = O(); add(o, "type", S(L.type)); add(o, "ceiling", N(L.ceiling)); add(o, "floor", N(L.floor)); lim.a.push_back(o); }
     for (auto& h : p.holds) hs.a.push_back(hold(h));

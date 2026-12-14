@@ -1,20 +1,23 @@
 // pm::policy, the ONE loaded set of Auto policies (DR-P1 P1): the built-ins (embedded, kFiles order, so their handles never move) and
 // the user's policy files (handed in by platform/store/policy_files.h; this header does no I/O). A set is immutable once installed;
+// S25: the entries' order is only where a handle points; the menus' order is each policy's "menuOrder" (data, Listed).
 // every reader asks it for the order of a stored policy id (OrderOf) instead of a code-side preset list.
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 #include "ladder.h"   // LadderOrder, LadderOrderParse: the parser and the walk's view of one policy
 
 namespace pm::policy {
 
 struct File { std::string name, bytes; };   // a user policy file: its name (stem = the policy's id) and its bytes
-struct Entry { std::string id, name, basedOn; bool user = false, listed = true; LadderOrder order; std::string err; };   // err: why it is not read ("" = readable)
+struct Entry { std::string id, name, basedOn; bool user = false, listed = true; LadderOrder order; std::string err; int menuOrder = 0; };   // err: why it is not read ("" = readable); menuOrder: its menu place (data)
 struct Set { std::vector<Entry> entries; std::string report, def; uint32_t gen = 0; };   // report: "ok", or each rejected file / failed built-in with its reason; def: the set's default id (types.json defaultPolicy)
 // S18 (DR-P1 :61-62): a handle = the installed set's generation (10 bits) and the entry's index in it (6 bits), the 16 bits of the
 // ladder's publish word; a handle names one entry of one set for the whole process (a reload never re-points it)
@@ -35,6 +38,7 @@ inline Set Build(const std::vector<File>& user)
     Set s;
     std::string types;
     for (auto& f : builtin::kFiles) if (std::string_view(f.id) == "types") types = f.bytes;
+    Types t; std::string why; parseTypesRaw(types, builtin::kBinaryVersion, nullptr, t, why); s.def = t.defaultPolicy;
     const auto add = [&](std::string_view what, const std::string& bytes, bool isUser) {
         Entry e{ std::string(what), {}, {}, isUser, true, LadderOrderParse(types, bytes, builtin::kBinaryVersion) };
         Policy head;   // a rejected file's header as far as the parser read it (its basedOn: the fallback); the order stays empty
@@ -44,12 +48,11 @@ inline Set Build(const std::vector<File>& user)
             : !e.order.ok ? e.order.err : !isUser ? "" : !SameId(p.id, what) ? "its id \"" + p.id + "\" is not its file name"
             : p.readOnly ? "a user policy is not read-only" : Find(s, p.id) ? "the id of a policy already loaded" : "";
         if (!e.err.empty()) s.report += (s.report.empty() ? "" : "; ") + std::string(what) + ": " + e.err;
-        e.name = p.name.empty() ? e.id : p.name; e.basedOn = p.basedOn; e.listed = p.listed;
+        e.name = p.name.empty() ? e.id : p.name; e.basedOn = p.basedOn; e.listed = p.listed; e.menuOrder = p.menuOrder.value_or(t.defaultMenuOrder);
         s.entries.push_back(std::move(e));
     };
     for (auto& f : builtin::kFiles) if (std::string_view(f.id) != "types") add(f.id, f.bytes, false);
     for (const File& f : user) add(f.name, f.bytes, true);
-    Types t; std::string why; parseTypesRaw(types, builtin::kBinaryVersion, nullptr, t, why); s.def = t.defaultPolicy;
     if (const Entry* d = Find(s, s.def); !d || !d->err.empty()) s.report += (s.report.empty() ? "" : "; ") + std::string("the default policy \"") + s.def + "\" is not loaded";
     if (s.report.empty()) s.report = "ok"; else s.report = "FAILED " + s.report;
     return s;
@@ -93,8 +96,13 @@ inline const Set& Current()
     InstallDefault();
     return *Reg().now.load();
 }
-// the entries offered in the preset menus (the policy's own "listed"), in the set's order
-inline std::vector<const Entry*> Listed() { std::vector<const Entry*> out; for (const Entry& e : Current().entries) if (e.listed) out.push_back(&e); return out; }
+// the entries offered in the preset menus (the policy's own "listed"), in the data's order (S25: "menuOrder", then name, then id)
+inline std::vector<const Entry*> Listed()
+{
+    std::vector<const Entry*> out; for (const Entry& e : Current().entries) if (e.listed) out.push_back(&e);
+    std::stable_sort(out.begin(), out.end(), [](const Entry* a, const Entry* b) { return std::tie(a->menuOrder, a->name, a->id) < std::tie(b->menuOrder, b->name, b->id); });
+    return out;
+}
 // a stored id -> its entry: a readable one as it is; else its basedOn when that is readable; else the set's declared default (data);
 // else the first entry (only when the default itself failed, which the set's report names)
 inline Ref Resolve(std::string_view id)
@@ -122,7 +130,7 @@ inline const LadderOrder& OrderOf(Ref r)
 }
 inline const LadderOrder& OrderOf(std::string_view id) { return OrderOf(Resolve(id)); }
 inline const std::string& IdOf(Ref r) { static const std::string none; const Entry* e = EntryOf(r); return e ? e->id : none; }
-// S20 (F-b, user card 12-14 "Short + tooltip"): the preset menu every host shows: the listed entries in the set's order, each with its
+// S20 (F-b, user card 12-14 "Short + tooltip"): the preset menu every host shows: the listed entries in Listed's order, each with its
 // label (its name; "<name> (not loaded)" when rejected) and, for a rejected one, the plain sentence the menu's tooltip carries: why,
 // and which preset Auto runs instead (a host tips its control, not one list item, so the sentence names the preset)
 struct MenuItem { const Entry* e; std::string label, tip; };

@@ -2036,6 +2036,6 @@ v=junk | SettingsVersion=SZ:"junk" VsrStyle=SZ:"Standard" | load - | save - | re
 v=#2 | SettingsVersion=DWORD:2 | load - | save - | reload same
 v=#2 | SettingsVersion=DWORD:2 FgQuality=SZ:"Medium" | load fgQuality=Medium | save FgQuality=SZ:"Medium" | reload same
 v=#2 | SettingsVersion=DWORD:2 VsrStyle=SZ:"Standard" | load vsrStyle=Standard | save VsrStyle=SZ:"Standard" | reload same
-# page combo 1117: Prefer smoothness; Prefer visuals;
+# page combo 1117: Prefer visuals; Prefer smoothness;
 # rows per stored version: v-=674 v=#2=3 v=0=3 v=1=673 v=2=673 v=2x=3 v=3=3 v=junk=3
 # values per name (each stored version): Animation=17 AnimationMode=13 AnimeModel=12 AutoPreset=17 CleanUpStrength=11 Deband=17 DebandStrength=12 DisplayPeak=16 Enable=13 FgMethod=23 FgQuality=13 FrameLog=11 GrainRemoval=17 GrainStrength=18 HdrBoost=13 HdrCurve=11 HdrLimit=11 HdrMethod=11 HdrPin=10 HdrToSdr=12 HoldTransients=17 HoldUnexplained=17 HudLock=17 LineArt=17 MlModels=8 MlRuntime=8 NeuralRendering x CleanUp=64 NrAutoPreset=12 NrHdrProtect=10 NrPriority=12 NrStructure=14 NrTone=18 OnBattery=10 Osd=11 OsdCorner=10 OsdDetail=11 SdrGamma=11 SdrToHdr=17 Sharper=14 Smoother=22 SubtitleHold=17 UpscaleTarget=14 Upscaler=18 Vrr=12 VsrStyle=13

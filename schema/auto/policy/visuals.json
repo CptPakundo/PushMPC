@@ -5,6 +5,7 @@
   "basedOn": "visuals",
   "readOnly": true,
   "avoidVisible": true,
+  "menuOrder": 10,
   "knownTypes": ["fg.on", "fg.multiplier", "fg.quality", "fg.method", "lineart.hold", "guard.flow", "upscale.method", "upscale.level", "upscale.anime", "nr.size", "deband", "motion.source"],
   "start": [
     {"block": "fg.on"},
