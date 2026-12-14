@@ -60,7 +60,7 @@ public:
     int DecideK(int smoother, double srcFps, double displayHz, std::string& why) override
     {
         char b[512] = {};
-        const int k = pm_engine_decide_k(pm::wire::ToAbi(pm::settings::kAbi_smoother, smoother), srcFps, displayHz, m_cfg.width, m_cfg.height, m_cfg.bits, m_cfg.threads, m_cfg.quality,
+        const int k = pm_engine_decide_k(m_cfg.enable, pm::wire::ToAbi(pm::settings::kAbi_smoother, smoother), srcFps, displayHz, m_cfg.width, m_cfg.height, m_cfg.bits, m_cfg.threads, m_cfg.quality,
                                            pmvs::hudlock::FromTri(m_cfg.hudLock) != 0, b, sizeof(b));
         why = b;
         return k;
@@ -220,8 +220,8 @@ public:
             cal = it->second;
             m_stats.genMs = cal.genMs;
         }
-        const pm::PortablePlan k = pm::DecidePortable({ k1, srcFps, displayHz, m_cfg.height, pmvs::VrrActive(m_cfg.fullscreen), true,
-                                                        m_cfg.fullscreen == 1 ? 0.0 : -1.0, false, cal.meMs, cal.genMs });
+        const pm::PortablePlan k = pm::DecidePortable(pm::PortableFactsFor(m_cfg.enable, k1, srcFps, displayHz, m_cfg.height, m_cfg.fullscreen, true,
+                                                                           m_cfg.fullscreen == 1 ? 0.0 : -1.0, cal.meMs, cal.genMs, pmvs::VrrActive));
         why = k.why;
         return k.k;
     }

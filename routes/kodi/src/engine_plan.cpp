@@ -196,7 +196,7 @@ void PlanPrepare(InputSys* in)
     in->plan.cfg.hudLock = Config(in)[ks::kKodi_hudLock];
     in->plan.cfg.hdr = IsHdrTransfer(Transfer(in)) && !in->plan.toneMap;
     DecideUpscale(in, st, in->plan.cfg, upWhy);
-    in->plan.cfg.fullscreen = KodiFullscreen();
+    in->plan.cfg.fullscreen = KodiFullscreen(); in->plan.cfg.enable = Config(in)[ks::kKodi_enable] != 0;
     in->plan.engine = pmk::OpenEngine(in->plan.cfg, engWhy);
     if (!in->plan.engine) {
         why = "no engine (" + engWhy + "): x1";

@@ -57,9 +57,10 @@ void pm_engine_stats_get(const pm_engine *e, pm_engine_stats *out);
 int pm_engine_threads(const pm_engine *e);
 
 /* Auto: the multiplier for this source on this display within the CPU budget (logic/auto/portable_k.h DecidePortable).
- * smoother: 0 Auto, 1 off, 2..8 fixed. display_hz <= 0: unknown. Measures the engine once at this size (cached per
- * size). hud_lock_runs: HUD Lock is not off (its cost counts). why: a one-line explanation for the log. */
-int pm_engine_decide_k(int smoother, double src_fps, double display_hz, int width, int height, int bits, int threads,
+ * enable: the Enable row (0: the Off plan, no display probe). smoother: 0 Auto, 1 off, 2..8 fixed. display_hz <= 0: unknown.
+ * Measures the engine once at this size (cached per size). hud_lock_runs: HUD Lock is not off (its cost counts). why: a
+ * one-line explanation for the log. */
+int pm_engine_decide_k(int enable, int smoother, double src_fps, double display_hz, int width, int height, int bits, int threads,
                        int quality, int hud_lock_runs, char *why, size_t whysize);
 
 /* ---- held frames (anime drawn on twos, threes, fours). Off until pm_engine_set_dedup(e, 1). Then a frame that

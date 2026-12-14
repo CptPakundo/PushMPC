@@ -84,7 +84,7 @@ extern "C" void pm_engine_stats_get(const pm_engine *e, pm_engine_stats *out)
 
 extern "C" int pm_engine_threads(const pm_engine *e) { return e->eng.Threads(); }
 
-extern "C" int pm_engine_decide_k(int smoother, double src_fps, double display_hz, int width, int height, int bits,
+extern "C" int pm_engine_decide_k(int enable, int smoother, double src_fps, double display_hz, int width, int height, int bits,
                                   int threads, int quality, int hud_lock_runs, char *why, size_t whysize)
 {
     // the calibration costs one motion estimation and one generated frame; cache it per (size, depth, quality)
@@ -99,8 +99,8 @@ extern "C" int pm_engine_decide_k(int smoother, double src_fps, double display_h
             it = cache.emplace(key, pmvs::portable::Calibrate(width, height, bits, threads, quality)).first;
         cal = it->second;
     }
-    const pm::PortablePlan k = pm::DecidePortable({ smoother, src_fps, display_hz, height, pmvs::VrrActive(-1), false, -1, false,
-                                                    pmvs::portable::PairMs(cal, hud_lock_runs != 0), cal.genMs });
+    const pm::PortablePlan k = pm::DecidePortable(pm::PortableFactsFor(enable != 0, smoother, src_fps, display_hz, height, -1, false, -1,
+                                                                       pmvs::portable::PairMs(cal, hud_lock_runs != 0), cal.genMs, pmvs::VrrActive));
     SetErr(why, whysize, k.why);
     return k.k;
 }

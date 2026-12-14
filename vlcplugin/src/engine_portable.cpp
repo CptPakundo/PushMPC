@@ -507,8 +507,9 @@ extern "C" int pm_engine_decide(pm_engine *e, int smoother, double src_fps, doub
         }
         cal = it->second;
     }
-    const pm::PortablePlan k = pm::DecidePortable({ smoother, src_fps, display_hz, e->height, pmvs::VrrActive(e->fullscreen), e->gpu != 0,
-                                                    e->fullscreen == 1 ? 0.0 : -1.0, false, pmvs::portable::PairMs(cal, HudMode(e->hudLock) != 0), cal.genMs });
+    // VLC has no Enable row (settings.json vlc_portable): a loaded filter is on
+    const pm::PortablePlan k = pm::DecidePortable(pm::PortableFactsFor(true, smoother, src_fps, display_hz, e->height, e->fullscreen, e->gpu != 0,
+                                                                       e->fullscreen == 1 ? 0.0 : -1.0, pmvs::portable::PairMs(cal, HudMode(e->hudLock) != 0), cal.genMs, pmvs::VrrActive));
     std::string pre = ok ? "" : "GPU trial run failed; ";
 #ifdef PM_APPLE_MODULE
     if (!appleWhy.empty()) pre += "VideoToolbox not used (" + appleWhy + "); ";
