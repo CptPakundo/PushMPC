@@ -254,6 +254,18 @@ console.log(`REPORT (not failing): ${rest.length} hits in ${new Set(rest.map((x)
 const ri = process.argv.indexOf('--report');
 if (ri > 0 && process.argv[ri + 1]) fs.writeFileSync(process.argv[ri + 1], rest.map((x) => `${x.file}:${x.line}\t${x.id}\t${x.s}`).join('\n') + '\n');
 
+// 6b an install-root file name (names.json installRoot.files) typed as a quoted literal: only in installRoot.handSites, at exactly
+//    its count there (logic/install_root.h and pm_names.ps1 are generated: the rest read those)
+{
+    const rl = j.installRoot.files.flatMap((f) => [`"${f}"`, `'${f}'`].map((s) => ({ id: 'installRoot', s })));
+    const by = {}, want = j.installRoot.handSites;
+    for (const x of scanDir(root, root, rl, true).hits) (by[x.file] = by[x.file] || []).push(`${x.file}:${x.line} ${x.s}`);
+    for (const f of new Set([...Object.keys(by), ...Object.keys(want)])) {
+        const n = (by[f] || []).length, w = want[f] || 0;
+        ok(n === w, `install-root names typed by hand: ${f} has ${n}, handSites says ${w}${n !== w ? ' (' + (by[f] || []).join(', ') + ')' : ''}`);
+    }
+}
+
 // 7 component list (schema/components.json, round UPD-2): the real list and the example release pass the contract; each
 //   broken fake list / release (temp files, no download, no install folder, no registry) is rejected for its own reason
 {

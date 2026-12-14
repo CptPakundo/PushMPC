@@ -358,7 +358,7 @@ struct Pending { std::string name, version, staging, release; };
 std::vector<Pending> ReadPending() {
     std::vector<Pending> out;
     std::string text, err;
-    if (!ReadFileBytes(Dir(L"pending.json"), text)) return out;
+    if (!ReadFileBytes(Dir(pm::install_root::kPendingJson), text)) return out;
     JValue v;
     if (!JsonParse(text, v, err)) { Log::Write(L"pending.json unreadable: " + Widen(err)); return out; }
     auto add = [&](const JValue& o) { out.push_back({ o.str("name"), o.str("version"), o.str("staging"), o.str("release") }); };
@@ -372,7 +372,7 @@ bool WritePending(const std::vector<Pending>& p) {
              JsonEscape(p[i].staging) + "\", \"release\": \"" + JsonEscape(p[i].release) + "\" }" + (i + 1 < p.size() ? ",\r\n" : "\r\n");
     }
     s += "]\r\n";
-    return WriteFileBytes(Dir(L"pending.json"), s);
+    return WriteFileBytes(Dir(pm::install_root::kPendingJson), s);
 }
 
 // ------------------------------------------------------------------ the bundled installer script (runtime: plan, prepare-runtime)
@@ -852,7 +852,7 @@ int Kept() {
 
 int Apply() {
     std::vector<Pending> pend = ReadPending();
-    const std::wstring pending = Dir(L"pending.json");
+    const std::wstring pending = Dir(pm::install_root::kPendingJson);
     // before Setup (--superseded-by): the module's Superseded drops a waiting unit Setup carries the same or a newer version of
     if (const auto by = ParseUnits(g.supersededBy); !by.empty()) {
         std::vector<update::Unit> w;
@@ -1190,7 +1190,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             Out(Format(L"%-17s %s", n, RegGetStr(HKEY_CURRENT_USER, g.regKey, n).c_str()));
         Out(Format(L"%-17s %lu", L"Enabled", RegGetDword(HKEY_CURRENT_USER, g.regKey, L"Enabled", 1)));
         for (auto& r : kUnits) Out(Format(L"%-17s ", Widen(r.id).c_str()) + Widen(ReadManifest(UnitDir(r)).get("version")));
-        Out(L"pending           " + std::wstring(FileExists(Dir(L"pending.json")) ? L"yes" : L"no"));
+        Out(L"pending           " + std::wstring(FileExists(Dir(pm::install_root::kPendingJson)) ? L"yes" : L"no"));
         return 0;
     }
     if (g.command == L"--kept") return Kept();
@@ -1224,7 +1224,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (!enabled) { Log::Write(L"automatic updates are off (Enabled=0)"); rc = 0; }
         else {
             SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);
-            if (FileExists(Dir(L"pending.json"))) rc = Apply();
+            if (FileExists(Dir(pm::install_root::kPendingJson))) rc = Apply();
             std::wstring last = RegGetStr(HKEY_CURRENT_USER, g.regKey, L"LastCheck");
             bool due = g.force || last.empty();
             if (!due) {
@@ -1236,7 +1236,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 } else due = true;
             }
             if (!due) Log::Write(L"last check " + last + L": not due yet");
-            else if (!FileExists(Dir(L"pending.json"))) {
+            else if (!FileExists(Dir(pm::install_root::kPendingJson))) {
                 Plan p;
                 if (!Check(p) || !Download(p)) rc = 1;
                 else if (!p.upToDate) rc = Apply();

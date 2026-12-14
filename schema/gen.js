@@ -26,6 +26,7 @@ const OUT = {
     psh: 'scripts/pm_players.sh',
     comp: 'pushmpc/include/pushmpc/pm_components.h',   // the component list (schema/components.json, round UPD-2)
     cat: 'logic/components/catalogue.h',   // the same file's whole catalogue + gpu.json's named facts (CM1)
+    root: 'logic/install_root.h',   // names.json installRoot.files as C++ constants (pm_names.h reaches every component; this, only logic/'s readers)
     pins: 'scripts/pins.json',   // every row with a part: its pinned files, install-root relative (notes-dr-cm3 D8; read by logic/components Resolve)
     js: 'app/ui/pm_names.js',   // the companion app's pages (classic script: PmNames in the page, module.exports in node)
     jsSet: 'app/ui/pm_settings.js',   // the same for the settings table: the player routes, the page's texts per row and its tabs (PmSettings)
@@ -48,6 +49,8 @@ function load(file) {
     }
     // the uninstall joins each with the install root: bare file names only
     for (const f of [j.installRoot.store, ...j.installRoot.files]) if (!/^[\w.-]+$/.test(f || '') || /^\.+$/.test(f)) throw new Error(`installRoot: ${f} is not a file name`);
+    if (new Set(j.installRoot.files.map(rootId)).size !== j.installRoot.files.length) throw new Error('installRoot: two files share a constant name');
+    for (const x of ['.json', '.lock']) if (!j.installRoot.files.includes(j.installRoot.store + x)) throw new Error(`installRoot: ${j.installRoot.store}${x} (the store) is not on files`);
     // the ship list: each a file in the repo (paths from scripts/), one leaf name each (the packages lay them out flat)
     const leaves = new Set(j.ship.files.map((f) => path.posix.basename(f)));
     if (leaves.size !== j.ship.files.length) throw new Error('ship: two files share a name');
@@ -56,6 +59,9 @@ function load(file) {
     for (const o of OVERRIDES) if (!j.env.names.includes(j.env.prefix + o)) throw new Error(`override env ${j.env.prefix}${o} missing from env.names`);
     return j;
 }
+
+// an install-root file's constant name: k + its parts between "-" and "." capitalized (pending.json -> kPendingJson)
+const rootId = (f) => 'k' + f.split(/[-.]/).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join('');
 
 // per-target escaping: C/C++ literal, single-quoted PowerShell, single-quoted sh
 const cEsc = (s) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
@@ -84,6 +90,13 @@ function genH(j) {
     for (const n of j.env.names) L.push(`    "${cEsc(n.slice(j.env.prefix.length))}",`);
     L.push('};', '', '} }  // namespace pm::names', '');
     return L.join('\n');
+}
+
+function genRootH(j) {
+    return [`// ${HEAD}`, '// The files PushMPC writes in its install root (names.json installRoot.files): k<Name> wide, k<Name>A narrow.',
+        '#pragma once', '', 'namespace pm { namespace install_root {', '',
+        ...j.installRoot.files.flatMap((f) => [`inline constexpr const wchar_t* ${rootId(f)} = L"${cEsc(f)}";`, `inline constexpr const char* ${rootId(f)}A = "${cEsc(f)}";`]),
+        '', '} }  // namespace pm::install_root', ''].join('\n');
 }
 
 // C header: string-literal macros (PM_<id> narrow, PM_<id>_W wide), so C files and C++ files built without the STL
@@ -486,7 +499,7 @@ function genCatalogueH(c, store) {
     const prov = (r) => (isRelease(r) ? (r.install === 'required' ? 'required' : 'offer') : r.provision);
     return [`// ${CHEAD}`, '// The component catalogue (CM1): every row of schema/components.json in apply order, and the named facts its applies',
         '// selectors read (every schema/gpu.json family / chip column; a chip row wins over its family\'s). Read by logic/components/components.h.',
-        '#pragma once', '#include <cstdint>', '', 'namespace pm { namespace components {', '',
+        '#pragma once', '#include <cstdint>', '#include "../install_root.h"', '', 'namespace pm { namespace components {', '',
         `enum class Type { ${c.catalogue.type.map(up).join(', ')} };`, `enum class Provision { ${c.catalogue.provision.map(up).join(', ')} };`,
         '// needs, package, unlocks: "|"-separated; fact: "col" or "col=value"; an unlock "@col" = the unlock named by that fact\'s value',
         '// community: a community port or unlock (Setup\'s -ExperimentalExtras No removes every such row by the user)',
@@ -496,7 +509,7 @@ function genCatalogueH(c, store) {
         ...c.components.map((r) => { const a = r.applies || {}; return `    { ${q(r.id)}, Type::${up(r.type)}, Provision::${up(prov(r))}, ${q(r.requires.join('|'))}, ${q(a.fact || '')}, ${q((a.package || []).join('|'))}, ${q((a.unlocks || []).join('|'))}, ${q(src(r))}, ${!!r.community}, ${q(r.folder || '')}, ${q(r.overrides || '')}, ${q(r.name)} },`; }),
         '};', `inline constexpr const char* kPinsFolder = ${q(c.components.find((r) => r.id === c.pins).folder)}, * kPinsFile = ${q(path.posix.basename(OUT.pins))};   // the pin data's folder (components.json pins) and file (shipped: names.json ship)`,
         `// the install-state store's files (names.json installRoot.store; Setup's uninstall removes installRoot.files, which lists them)`,
-        `inline constexpr const char* kStateFile = ${q(store + '.json')}, * kLockFile = ${q(store + '.lock')};`, '// family >= 0: that family\'s row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)',
+        `inline constexpr const char* kStateFile = install_root::${rootId(store + '.json')}A, * kLockFile = install_root::${rootId(store + '.lock')}A;`, '// family >= 0: that family\'s row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)',
         'struct Fact { int family; const char* chip; const char* key; const char* value; };', 'inline constexpr Fact kFacts[] = {', ...facts, '};', '',
         '} }  // namespace pm::components', ''].join('\n');
 }
@@ -507,7 +520,7 @@ function generate(j, p = loadPlayers(), c = loadComponents()) {
     if (!j.ship.files.includes(pins)) throw new Error(`ship: ${pins} (the updater reads it) is not on ship.files`);
     if (j.ship.folder !== c.components.find((r) => r.id === c.pins).folder) throw new Error(`ship: folder ${j.ship.folder} is not the pins row's folder`);
     return { [OUT.h]: genH(j), [OUT.ps1]: genPs1(j), [OUT.sh]: genSh(j), [OUT.ch]: genC(j), [OUT.cmake]: genCmake(j),
-        [OUT.ph]: genPlayersH(p), [OUT.pps1]: genPlayersPs1(p), [OUT.psh]: genPlayersSh(p), [OUT.comp]: genComponentsH(c), [OUT.cat]: genCatalogueH(c, j.installRoot.store), [OUT.pins]: genPins(c), [OUT.js]: genJs(j) };
+        [OUT.ph]: genPlayersH(p), [OUT.pps1]: genPlayersPs1(p), [OUT.psh]: genPlayersSh(p), [OUT.comp]: genComponentsH(c), [OUT.cat]: genCatalogueH(c, j.installRoot.store), [OUT.root]: genRootH(j), [OUT.pins]: genPins(c), [OUT.js]: genJs(j) };
 }
 
 // ---- settings table (schema/settings.json): a descriptor array plus four templates over the settings struct type
