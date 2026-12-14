@@ -2,6 +2,16 @@
   "note": "Sources the mpv-native CI builds from (git tags, checked against these commits after the clone). FFmpeg 9.1 is the first release with fruc_vulkan; mpv 0.42.0 needs libplacebo >= 7.387.0. ffmpegDistro is the source of Ubuntu 24.04's FFmpeg (6.1.1), for the runtime hook's per-version build.",
   "ffmpeg": { "repo": "https://git.ffmpeg.org/ffmpeg.git", "tag": "n9.1", "commit": "74e4393595cf2b5857f0da925c4e0dd74ea306e5" },
   "ffmpegDistro": { "repo": "https://git.ffmpeg.org/ffmpeg.git", "tag": "n6.1.1", "commit": "e38092ef9395d7049f871ef4d5411eb410e283e0" },
+  "iinaBridge": {
+    "what": "FFmpeg header sets of the macOS IINA bridge, one per libavutil major (Formula/pushmpc.rb IINA_FFMPEG, same order; the first is the default bridge): GitHub's refs/tags archive and its SHA-256 (measured 2026-12-14); scripts/update-formula.py --check compares the formula with this list",
+    "tags": [
+      { "tag": "n9.1", "commit": "74e4393595cf2b5857f0da925c4e0dd74ea306e5", "sha256": "0ac7c9b9806b58eda00a528dcba316a2f33d291d949438900efa811d04b051bd" },
+      { "tag": "n4.4.9", "commit": "35a9fd4a68569d2ec99ae99b844110666cb5ad91", "sha256": "97210120cd8281c29675e3840865a47332ce98413db73d075d2bbf324c80f8f5" },
+      { "tag": "n6.1.7", "commit": "64f08760e20e4b48b5278f1cc1f8829f3c198f5c", "sha256": "c04e4d8bce99c05fa039355ec2789eeb7a4dbf2f9ba37669081df6b16412889b" },
+      { "tag": "n7.1.6", "commit": "bfc1195a2bc9b3d88cd4d1fddfb23193a6ef08ee", "sha256": "49aad8687dbbe198ddedff319716fc6e2bbff34e8ed20b633c6ff174abaabc90" },
+      { "tag": "n8.1.4", "commit": "b591b1fc0f69af869a2462963b96ef8aeeb456b6", "sha256": "accaca88bdcfa2ee534ab8fbd49c8d6ec204067f203e4113e02dc9c8cb8446b0" }
+    ]
+  },
   "snapshotCommits": [
     { "what": "libavfilter 8.29.100: FFmpeg master between 2022-03-16 and 2022-04-01, the version Plex HTPC 1.71 / Plex for Windows 1.115 ship (their FFmpeg build, configure --external-decoder=h264); the last commit of that range", "repo": "https://github.com/FFmpeg/FFmpeg.git", "commit": "451300d0e81392cd45bdce8dc5b56fb6913720ca", "libavfilter": "8.29.100" }
   ],

@@ -21,14 +21,15 @@ class Pushmpc < Formula
   head "https://github.com/CptPakundo/PushMPC.git", branch: "main"
 
   # the IINA bridge (macOS), one build per FFmpeg major, so apps that bundle an older FFmpeg (Stremio 5.1: FFmpeg 7)
-  # get theirs: FFmpeg's source at the commits routes/mpv/pins.json pins, headers only, made at build time.
-  # tag => [commit, sha256 of GitHub's archive of it]; the first is the default bridge (pushmpc-iina.so).
+  # get theirs: FFmpeg's source at the tags routes/mpv/pins.json "iinaBridge" pins, headers only, made at build time.
+  # tag => sha256 of GitHub's refs/tags archive (the same list and order as the pin; scripts/update-formula.py --check
+  # compares them); the first is the default bridge (pushmpc-iina.so).
   IINA_FFMPEG = {
-    "n9.1"   => ["74e4393595cf2b5857f0da925c4e0dd74ea306e5", "4ae3618b0d38a14bb8f86a6b90de63c4b6b55d4de8e812a4900d07d2188b54de"],
-    "n4.4.9" => ["35a9fd4a68569d2ec99ae99b844110666cb5ad91", "30f554a131b2e612fb020bc92210e1151a78419e5f59fd34c92df62c3db50979"],
-    "n6.1.7" => ["64f08760e20e4b48b5278f1cc1f8829f3c198f5c", "208a9fa8baadd5d073c7cacd355236e62d33a6613418aa7aacdcd01fe00c8c8f"],
-    "n7.1.6" => ["bfc1195a2bc9b3d88cd4d1fddfb23193a6ef08ee", "f8202df32ea5d4aa072231ca84c68cb89a6e8f001c516b5e30578cf539b32f94"],
-    "n8.1.4" => ["b591b1fc0f69af869a2462963b96ef8aeeb456b6", "f34ccabe4e1b072145c5aedfc91cfa7df76b87c1ff43b0e1970eb373d0bde003"],
+    "n9.1"   => "0ac7c9b9806b58eda00a528dcba316a2f33d291d949438900efa811d04b051bd",
+    "n4.4.9" => "97210120cd8281c29675e3840865a47332ce98413db73d075d2bbf324c80f8f5",
+    "n6.1.7" => "c04e4d8bce99c05fa039355ec2789eeb7a4dbf2f9ba37669081df6b16412889b",
+    "n7.1.6" => "49aad8687dbbe198ddedff319716fc6e2bbff34e8ed20b633c6ff174abaabc90",
+    "n8.1.4" => "accaca88bdcfa2ee534ab8fbd49c8d6ec204067f203e4113e02dc9c8cb8446b0",
   }.freeze
 
   depends_on "cmake" => :build
@@ -66,9 +67,9 @@ class Pushmpc < Formula
     # <<< kodi-mac
   end
 
-  IINA_FFMPEG.each do |tag, (commit, sha)|
+  IINA_FFMPEG.each do |tag, sha|
     resource "ffmpeg-#{tag}" do
-      url "https://github.com/FFmpeg/FFmpeg/archive/#{commit}.tar.gz"
+      url "https://github.com/FFmpeg/FFmpeg/archive/refs/tags/#{tag}.tar.gz"
       sha256 sha
     end
   end
@@ -164,13 +165,13 @@ class Pushmpc < Formula
         end
         hdr/"include"
       end
+      older = ffinc.drop(1).join(";")
       ["-DPUSHMPC_IINA_BRIDGE=ON", "-DFFMPEG_INCLUDE=#{ffinc.first}",
-       "-DMPV_INCLUDE=#{formula_opt_include("mpv")}",
-       "-DPUSHMPC_IINA_FFMPEG_INCLUDES=#{ffinc.drop(1).join(";")}"]
+       "-DMPV_INCLUDE=#{formula_opt_include("mpv")}", "-DPUSHMPC_IINA_FFMPEG_INCLUDES=#{older}"]
     else
       []
     end
-    # the ml backend: ONNX Runtime's C API headers (loaded at run time, nothing linked); Homebrew stages a .nupkg as is
+    # the ml backend: ONNX Runtime's C API headers (loaded at run time, nothing linked); a .nupkg is staged as is
     ort = buildpath/"ort-include"
     resource("onnxruntime-headers").stage do
       pkg = Dir["*.nupkg"].first
