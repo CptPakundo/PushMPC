@@ -162,7 +162,9 @@ param(
     # capture mode, the fallback for players without a native route: Auto = on only when such a player is found
     [ValidateSet('Auto', 'On', 'Off')]
     [string]$Capture = 'Auto',
-    [string]$CaptureStartMenu = '',
+    # the folder of PushMPC's Start menu entries (pm_install.ps1 Get-StartMenuDir; default the user's Programs\PushMPC; tests and
+    # the sandbox Setup pass their own)
+    [string]$StartMenu = '',
     # tests: the folder that holds Plex\Plex HTPC and Plex\Plex (default %ProgramFiles%)
     [string]$PlexRoot = '',
     # the pmml runtime folder (PushFlow on other ONNX Runtime EPs); default: PMML_RUNTIME, HKCU MlRuntime, <InstallDir>\pmml
@@ -197,6 +199,8 @@ param(
     [switch]$NoTask,
     # stage: the updater build (default <repo>\app\updater\build\bin\PushMpcUpdater.exe)
     [string]$UpdaterExe = '',
+    # stage: built programs of the ship list (names.json ship.built) by path, matched by file name (default: their build trees)
+    [string[]]$Built = @(),
     # package: release version (tag v<version>; default the filter version), pre-release, signing key, no Setup build
     [string]$ReleaseVersion = '',
     [switch]$Prerelease,
@@ -228,10 +232,9 @@ if (-not (Test-Path -LiteralPath $GpuFile)) { Fail "pm_gpu.ps1 is missing next t
 $FetchFile = Join-Path (Split-Path -Parent $NamesFile) 'pm_fetch.ps1'
 if (-not (Test-Path -LiteralPath $FetchFile)) { Fail "pm_fetch.ps1 is missing next to ${NamesFile}: run the Setup again" }
 . $FetchFile
-# what travels with this script in every package (flat, beside it; paths from the repo's scripts folder), and Setup's parts,
-# loaded here into this scope: the shared part (scripts/pm_install*.ps1) and one part per player route (routes/<host>/install)
-$InstallerFiles = @('pushmpc-install.ps1', 'pm_names.ps1', 'pm_players.ps1', 'pm_gpu.ps1', 'pm_fetch.ps1', 'runtime-pins.json', 'pm_install.ps1', '..\routes\dshow\install\pm_install_dshow.ps1')
-foreach ($setupPart in @($InstallerFiles -like '*pm_install*.ps1')) {
+# Setup's parts from what travels with this script in every package (pm_names.ps1 $PmShipFiles: flat beside it, paths from the
+# repo's scripts folder), loaded here into this scope: the shared part (scripts/pm_install*.ps1) and one part per player route
+foreach ($setupPart in @($PmShipFiles -like '*pm_install*.ps1')) {
     $setupPartFile = @((Join-Path $PSScriptRoot (Split-Path -Leaf $setupPart)), (Join-Path $PSScriptRoot $setupPart)) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (-not $setupPartFile) { Fail "$(Split-Path -Leaf $setupPart) is missing next to ${PSCommandPath}: run the Setup again" }
     . $setupPartFile
@@ -241,6 +244,7 @@ foreach ($setupPart in @($InstallerFiles -like '*pm_install*.ps1')) {
 $PmDataRoot = [Environment]::ExpandEnvironmentVariables($PmNames.kDataRootWin)
 $PmMachineRoot = [Environment]::ExpandEnvironmentVariables($PmNames.kMachineRootWin)
 if (-not $InstallDir) { $InstallDir = $PmDataRoot }
+$StartMenu = Get-StartMenuDir $StartMenu
 # Setup's own settings key (MlRuntime, MlModels, Unlocks): the one registry root (pm_names.ps1: env PUSHMPC_REG_ROOT, else the
 # table's), so a test run on its own root never sees (or changes) this PC's own values; the updater inherits the env.
 $PmKey = "HKCU:\$PmRegRoot"
@@ -639,7 +643,7 @@ function Invoke-PlexSwap([string]$verb) {
 # without elevation); else they are set up again, and only then Windows asks for administrator permission (a normal UAC
 # prompt). When that is declined, recheck-declined.txt keeps it from asking again for a week (Setup's Repair clears it).
 # Earlier builds used logon tasks with the highest rights for this; Remove-LegacyTasks takes them out.
-$RecheckDeclined = Join-Path $InstallDir 'recheck-declined.txt'
+$RecheckDeclined = Join-Path $InstallDir $PmInstallRoot.kRecheckDeclinedTxt
 function Test-RecheckDeclined { (Test-Path -LiteralPath $RecheckDeclined) -and ((Get-Item -LiteralPath $RecheckDeclined).LastWriteTime -gt (Get-Date).AddDays(-7)) }
 function Set-RecheckDeclined { if (-not $DryRun) { try { Set-Content -LiteralPath $RecheckDeclined -Value (Get-Date).ToString('s') -Encoding ASCII } catch { } } }
 # the logon tasks of earlier builds (highest rights, a script in this user-writable folder): removed at install and
@@ -812,9 +816,8 @@ function Uninstall-KodiRoute($state) {
 
 # ------------------------------------------------------------------------------------------------ PushMPC's own mpv (optional)
 # The mpv build from the release (mpvbuild.json in the filter component: URL and SHA-256), installed by
-# routes\mpv\install\pushmpc-native.ps1 into <InstallDir>\mpv-native, with a Start menu entry "PushMPC mpv". The user's own
+# routes\mpv\install\pushmpc-native.ps1 into <InstallDir>\mpv-native, with a Start menu entry ($PmStartMenu row mpv). The user's own
 # mpv keeps the VapourSynth route.
-$MpvLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'PushMPC\PushMPC mpv.lnk'
 # an mpv-family player on this PC (MpvBuild Auto): mpv, or a player with its own libmpv
 function Test-MpvFamily {
     if (@(Get-Command mpv.exe, mpvnet.exe -ErrorAction SilentlyContinue).Count) { return $true }
@@ -894,15 +897,9 @@ function Install-MpvBuild($state) {
     Remove-Item -LiteralPath $x, $zip -Recurse -Force -ErrorAction SilentlyContinue
     foreach ($l in $out) { if ($l.Trim()) { Info "mpv: $l" } }
     if ($rc -ne 0) { Warn "PushMPC's mpv: its installer returned $rc"; return }
-    $exe = Join-Path $InstallDir 'mpv-native\mpv.exe'
-    if (Test-Path -LiteralPath $exe) {
-        New-Item -ItemType Directory -Force (Split-Path $MpvLink) | Out-Null
-        $sh = (New-Object -ComObject WScript.Shell).CreateShortcut($MpvLink); $sh.TargetPath = $exe; $sh.WorkingDirectory = Split-Path $exe
-        $sh.Description = "PushMPC's own mpv player"; $sh.Save()
-    }
     Set-StateValue $state 'mpvBuild' (Get-Date).ToString('s')
     Set-StateValue $state 'mpvBuildSha' "$($mb.sha256)"
-    Info "PushMPC's mpv is installed (Start menu: PushMPC mpv)"
+    Info "PushMPC's mpv is installed (Start menu: $($PmStartMenu.mpv.Name))"
     if ($mbName -eq 'mpvbuild-arm64.json') { Install-MpvVfxArm64 $state }
 }
 # Players with their own libmpv (mpv.net, MPC-QT, Jellyfin Desktop, Stremio): PushMPC's libmpv in their folder after a
@@ -935,8 +932,6 @@ function Uninstall-MpvBuild($state) {
         Remove-Item -LiteralPath $ni -Force -ErrorAction SilentlyContinue
     }
     Remove-Item -LiteralPath (Join-Path $InstallDir 'mpv-native') -Recurse -Force -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath $MpvLink) { Remove-Item -LiteralPath $MpvLink -Force }
-    $smd = Split-Path $MpvLink; if ((Test-Path -LiteralPath $smd) -and -not @(Get-ChildItem -LiteralPath $smd -Force).Count) { Remove-Item -LiteralPath $smd -Force }
     if ($state.PSObject.Properties['mpvBuild']) { $state.PSObject.Properties.Remove('mpvBuild') }
     # the ARM64 build's NVIDIA runtime, when this installer put it there
     if ($vd = Get-StateValue $state 'mpvBuildVfx') {
@@ -1002,9 +997,8 @@ function Get-CaptureScript { foreach ($p in @((Join-Path $InstallDir 'filter\pus
 function Invoke-Capture([string]$act, [string[]]$players) {
     $s = Get-CaptureScript
     if (-not $s) { Warn 'pushmpc-capture.ps1 not found: capture mode not changed'; return }
-    $a = @{ InstallDir = $InstallDir; Machine = $Machine; DryRun = $DryRun }
+    $a = @{ InstallDir = $InstallDir; Machine = $Machine; DryRun = $DryRun; StartMenu = $StartMenu }
     if ($players) { $a.Players = $players }
-    if ($CaptureStartMenu) { $a.StartMenu = $CaptureStartMenu }
     $out = & $s $act @a
     foreach ($l in @($out)) { if ($l) { [Console]::Out.WriteLine($l) } }
 }
@@ -1107,6 +1101,8 @@ switch ($Action) {
         $cap = @(Find-CaptureOnlyPlayers $mpvRows)
         if (-not $vlcOk) { $cap += 'VLC (no VLC module in this build)' }
         try { Install-CaptureRoute $state $cap } catch { Warn "Capture mode: not set up ($($_.Exception.Message))" }
+        # the Start menu entries whose target is installed (the app's root copy, PushMPC's mpv)
+        if (-not $DryRun) { foreach ($r in @($PmStartMenu.Keys | Where-Object { $PmStartMenu[$_].Target })) { Set-StartMenuEntry $StartMenu $r (Join-Path $InstallDir $PmStartMenu[$r].Target) } }
         # the elevated logon tasks of earlier builds go (re-checks now run when a PushMPC player starts); a Repair may ask again
         $null = Remove-LegacyTasks
         if (-not $DryRun -and (Test-Path -LiteralPath $RecheckDeclined)) { Remove-Item -LiteralPath $RecheckDeclined -Force -ErrorAction SilentlyContinue }
@@ -1214,7 +1210,7 @@ switch ($Action) {
         if ($plexNew -and $rc -eq 0) { Info 'Plex: the new proxy files go into Plex the next time a PushMPC player starts' }
     }
 
-    'apply-pending' { if (-not (Test-Path (Join-Path $InstallDir 'pending.json'))) { Info 'Nothing pending.' } else { $null = Invoke-PendingApply } }
+    'apply-pending' { if (-not (Test-Path (Join-Path $InstallDir $PmInstallRoot.kPendingJson))) { Info 'Nothing pending.' } else { $null = Invoke-PendingApply } }
 
     'rollback' {
         $prev = Join-Path $InstallDir "previous\$Component"
@@ -1297,7 +1293,10 @@ switch ($Action) {
                 } catch { }
             }
         }
-        foreach ($u in @($rootUpd, (Join-Path $InstallDir 'PushMpcUpdater.old.exe'))) { if ((Test-Path $u) -and -not $DryRun) { Remove-Item $u -Force -ErrorAction SilentlyContinue } }
+        # the programs run from the install root (pm_names.ps1 $PmShipRoot) and what an update renamed of them (<stem>.old<ext>)
+        foreach ($u in @($PmShipRoot | ForEach-Object { $_; $_ -replace '(\.[^.]*)$', '.old$1' })) { $p = Join-Path $InstallDir $u; if ((Test-Path $p) -and -not $DryRun) { Remove-Item $p -Force -ErrorAction SilentlyContinue } }
+        # every Start menu entry of the table (pm_names.ps1 $PmStartMenu), then their folder when nothing else is in it
+        if (-not $DryRun) { [void](Remove-StartMenuEntry $StartMenu @($PmStartMenu.Keys)) }
         if (-not $NoRegister -and -not $DryRun -and (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PushMPC')) {
             Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PushMPC' -Recurse -Force; Info 'Windows Apps entry removed'
         }
@@ -1438,7 +1437,7 @@ switch ($Action) {
         if (Test-Path $reg) { Info "registered: $((Get-ItemProperty $reg).'(default)')" } else { Info 'registered: no' }
         $e = Get-MpcEntries | Where-Object { $_.Props.CLSID -eq $FilterClsid }
         if ($e) { Info "MPC-HC entry: $($e.Name) (enabled $($e.Props.Enabled), load type $($e.Props.LoadType): 0 = Prefer)" } else { Info 'MPC-HC entry: none' }
-        if (Test-Path (Join-Path $InstallDir 'pending.json')) { Warn 'An update is waiting for MPC-HC to close (apply-pending).' }
+        if (Test-Path (Join-Path $InstallDir $PmInstallRoot.kPendingJson)) { Warn 'An update is waiting for MPC-HC to close (apply-pending).' }
         if ($st.disabledVapourSynth) { Info "SVP's VapourSynth entry $($st.disabledVapourSynth) was disabled by this installer (enabled again on uninstall)." }
         $be = Find-MpcBeExe
         if (-not $be) { Info 'MPC-BE: not installed' }

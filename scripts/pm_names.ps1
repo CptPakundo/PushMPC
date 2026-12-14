@@ -80,20 +80,59 @@ $PmNames = [ordered]@{
     kProductName = 'PushMPC'
     kEnvPrefix = 'PUSHMPC_'
 }
-# the files PushMPC writes in its install root (names.json installRoot.files): Setup's uninstall removes exactly these
-$PmInstallFiles = @(
-    'state.json'
-    'state.json.new'
-    'pending.json'
-    'pending.json.new'
-    'pending.json.tmp'
-    'auto-plan.json'
-    'recheck-declined.txt'
-    'components-state.json'
-    'components-state.json.new'
-    'components-state.json.bak'
-    'components-state.lock'
+# the files PushMPC writes in its install root (names.json installRoot.files; k<Name> as in logic/install_root.h): Setup's uninstall removes exactly these
+$PmInstallRoot = [ordered]@{
+    kStateJson = 'state.json'
+    kStateJsonNew = 'state.json.new'
+    kPendingJson = 'pending.json'
+    kPendingJsonNew = 'pending.json.new'
+    kPendingJsonTmp = 'pending.json.tmp'
+    kAutoPlanJson = 'auto-plan.json'
+    kRecheckDeclinedTxt = 'recheck-declined.txt'
+    kComponentsStateJson = 'components-state.json'
+    kComponentsStateJsonNew = 'components-state.json.new'
+    kComponentsStateJsonBak = 'components-state.json.bak'
+    kComponentsStateLock = 'components-state.lock'
+}
+$PmInstallFiles = @($PmInstallRoot.Values)
+# what travels with the installer (names.json ship: paths from scripts/, laid out flat in $PmShipFolder)
+$PmShipFolder = 'filter'
+$PmShipFiles = @(
+    'pushmpc-install.ps1'
+    'pm_names.ps1'
+    'pm_players.ps1'
+    'pm_gpu.ps1'
+    'pm_fetch.ps1'
+    'runtime-pins.json'
+    'pins.json'
+    'pm_install.ps1'
+    '../routes/dshow/install/pm_install_dshow.ps1'
+    'nvidia-vfx-fetch.ps1'
+    'nvidia-vfx-pin.json'
+    'xess-fetch.ps1'
+    'xess-pin.json'
+    'dlssg-port-pin.json'
+    'pushmpc-capture.ps1'
+    'pmml-fetch.ps1'
+    'ml-runtime-pin.json'
+    'pushmpc-plex.ps1'
+    'vapoursynth-pin.json'
+    'pushmpc-libmpv.ps1'
 )
+# the built programs that travel there too: file name -> the build entry's source folder (names.json ship.built)
+$PmShipBuilt = [ordered]@{
+    'PushMP.exe' = 'app\host'
+}
+# the programs of the filter unit that run from the install root (names.json ship.root): the stage writes them as root=
+$PmShipRoot = @('PushMpcUpdater.exe', 'PushMP.exe')
+# the Start menu entries (names.json startMenu): row -> Name (the .lnk), Target (under the install folder; none = made by its own script), About
+$PmStartMenuFolder = 'PushMPC'
+$PmStartMenu = [ordered]@{
+    app = @{ Name = 'PushMPC'; Target = 'PushMP.exe'; About = '' }
+    mpv = @{ Name = 'PushMPC mpv'; Target = 'mpv-native\mpv.exe'; About = 'PushMPC''s own mpv player' }
+    capture = @{ Name = 'PushMPC Capture'; Target = ''; About = 'PushMPC capture mode (fallback for players without a PushMPC integration; about 50-60 ms delay, no DRM video)' }
+    captureOld = @{ Name = 'PushMPC Capture (fallback)'; Target = ''; About = '' }
+}
 $PmEnvNames = @(
     'PUSHMPC_AB_SWAP'
     'PUSHMPC_ANIME_SR_STREAM'

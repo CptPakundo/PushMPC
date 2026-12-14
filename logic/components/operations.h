@@ -33,7 +33,7 @@ using Progress = std::function<void(const char* step, const std::string& id, con
 enum class Op { Install, Repair, Uninstall, Reinstall, Fresh };
 inline constexpr const char* kOps[] = { "install", "repair", "uninstall", "reinstall", "fresh" };
 struct Request { Op op = Op::Install; std::string id; By by = By::User; bool withDependants = false; };
-struct Result { bool ok = false; std::string why; std::vector<std::string> fetched, removed, dependants; };
+struct Result { bool ok = false, inUse = false; std::string why; std::vector<std::string> fetched, removed, dependants; };
 
 // rel strictly below folder, by path parts ("a/b2/x" is not below "a/b")
 inline bool Below(const fs::path& rel, const fs::path& folder) {
@@ -100,6 +100,8 @@ inline Result Execute(const fs::path& root, const Request& rq, std::span<const I
         for (const Item& o : cat)   // the gap rule (read.md D6): no file change inside a release row's folder before its manifest writer
             if (std::string_view(o.source) == "release" && (bound == o.folder || Below(bound, o.folder))) { r.why = std::string(cat[rows[i]].id) + ": the " + o.id + " manifest is not updated yet"; return r; }
     }
+    for (int k : rows)   // in use: a process holding a module in an acted row's folder (another row's folder does not count)
+        if (const std::string who = fsys.Holders(root / Bound(cat, cat[k])); !who.empty()) { r.inUse = true; r.why = "in use by " + who; return r; }
     r.ok = true;
     for (size_t i = 0; i < rows.size(); i++) {
         const Item& it = cat[rows[i]];

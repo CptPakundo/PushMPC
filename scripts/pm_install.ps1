@@ -1,5 +1,5 @@
 # PushMPC Setup's shared part: what every player route uses (manifests, the runtime, stage and package, state, the Auto plan,
-# the one apply path). Loaded by pushmpc-install.ps1 (its $InstallerFiles); runs in its scope, reads its parameters.
+# the one apply path). Loaded by pushmpc-install.ps1 (pm_names.ps1 $PmShipFiles); runs in its scope, reads its parameters.
 
 # Every place a player can be, in the table's order (the rule is in schema/gen.js, DETECT_KEYS); the first is the one used
 function Find-PlayerFiles($row) {
@@ -94,6 +94,22 @@ function Resolve-GpuVendor {
 # The one way a JSON file is read: UTF-8, with or without a mark (Get-Content in Windows PowerShell takes the PC's old code page without one,
 # so a folder name with an accent or Japanese letters came back wrong)
 function Read-Json([string]$path) { ConvertFrom-Json ([IO.File]::ReadAllText($path)) }
+# The Start menu entries (pm_names.ps1 $PmStartMenu rows): the one way they are made and removed, in one folder (-StartMenu,
+# default the user's Programs\$PmStartMenuFolder). Also loaded by pushmpc-capture.ps1: everything comes in as arguments.
+function Get-StartMenuDir([string]$dir) { if ($dir) { $dir } else { Join-Path ([Environment]::GetFolderPath('Programs')) $PmStartMenuFolder } }
+function Set-StartMenuEntry([string]$dir, [string]$row, [string]$target, [string]$arguments = '', [string]$icon = '') {
+    if (-not (Test-Path -LiteralPath $target)) { return }
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $sh = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $dir "$($PmStartMenu[$row].Name).lnk"))
+    $sh.TargetPath = $target; $sh.WorkingDirectory = Split-Path $target; $sh.Arguments = $arguments; $sh.Description = $PmStartMenu[$row].About
+    if ($icon -and (Test-Path -LiteralPath $icon)) { $sh.IconLocation = "$icon,0" }
+    $sh.Save()
+}
+# removes the rows' entries (returns the names removed), then the folder when nothing else is in it
+function Remove-StartMenuEntry([string]$dir, [string[]]$rows) {
+    foreach ($r in $rows) { $l = Join-Path $dir "$($PmStartMenu[$r].Name).lnk"; if (Test-Path -LiteralPath $l) { Remove-Item -LiteralPath $l -Force; $PmStartMenu[$r].Name } }
+    if ((Test-Path -LiteralPath $dir) -and -not @(Get-ChildItem -LiteralPath $dir -Force).Count) { Remove-Item -LiteralPath $dir -Force }
+}
 # progress of this script's own work, 0..100 (PushMPC-Setup.exe maps it into its bar)
 function Progress([int]$pct, [string]$t) { if ($Machine) { M "progress|$pct|$t" } }
 # ------------------------------------------------------------------------------------------------ manifests
@@ -906,7 +922,7 @@ function Get-InstalledRuntimeVendor {
 # Before a runtime swap (update, the updater's prepare-runtime): a choices record without a vendor gets the installed runtime's
 # vendor written into state.json, so a later Repair on the new runtime knows the choices were made for the other card.
 function Set-ChoicesVendor {
-    if ($DryRun -or -not (Test-Path (Join-Path $InstallDir 'state.json'))) { return }
+    if ($DryRun -or -not (Test-Path (Join-Path $InstallDir $PmInstallRoot.kStateJson))) { return }
     try {   # never stops an update: without the stamp a later Repair only keeps the earlier choices
         $state = Read-State
         $c = Get-StateValue $state 'choices'
@@ -1078,9 +1094,8 @@ function Invoke-Stage {
     $f = Join-Path $StageDir 'filter'; $c = Join-Path $StageDir 'core'; $r = Join-Path $StageDir 'runtime'
     New-Item -ItemType Directory -Force $f, $c, (Join-Path $c 'shaders'), $r | Out-Null
     Copy-Item (Join-Path $FilterBin 'PushMpcFilter.ax'), (Join-Path $FilterBin 'PushMpcExit.dll') $f
-    Copy-Item @($InstallerFiles | ForEach-Object { Join-Path $here $_ }) $f   # the installer travels with the filter (uninstall, update)
-    # its helpers for NVIDIA's wheel and AMD's FSR SDK 2.4.0 (fetched at install, pinned) travel with it
-    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'xess-fetch.ps1', 'xess-pin.json', 'dlssg-port-pin.json', 'pushmpc-capture.ps1', 'pmml-fetch.ps1', 'ml-runtime-pin.json', 'pushmpc-plex.ps1', 'vapoursynth-pin.json', 'pushmpc-libmpv.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
+    # the installer, its helpers and the pin data travel with the filter (uninstall, update, repair): the one ship list
+    Copy-Item @($PmShipFiles | ForEach-Object { Join-Path $here $_ }) (Join-Path $StageDir $PmShipFolder) -ErrorAction Stop
     # the anime upscalers: the pinned fetch and the graphs (no weights: Setup fetches those)
     foreach ($x in 'anime-models-fetch.ps1', 'anime-models-pin.json', 'content-model-pin.json') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
     $pg = $PmmlGraphs
@@ -1101,8 +1116,17 @@ function Invoke-Stage {
     Copy-Item $UpdaterExe $f
     $key = Join-Path $repo 'app\updater\release-key.xml'   # public key: the script's update action checks release.json.sig with it
     if (Test-Path $key) { Copy-Item $key $f }
-    Invoke-CodeSign @((Join-Path $f 'PushMpcFilter.ax'), (Join-Path $f 'PushMpcExit.dll'), (Join-Path $f 'PushMpcUpdater.exe'))
-    Write-Manifest $f @{ component = 'filter'; version = $filterVersion; repo = $PushMpcRepo; clsid = $FilterClsid }
+    # the built programs on the ship list (names.json ship.built: the companion app): a -Built file of that name, else the build
+    # entry's default tree; one not built is warned here (scripts/release-components.txt makes a release fail without it)
+    $progs = @(foreach ($n in $PmShipBuilt.Keys) {
+        $def = Join-Path $repo "$($PmShipBuilt[$n])\build\bin\$n"
+        $p = @(@($Built | Where-Object { (Split-Path $_ -Leaf) -eq $n }) + $def | Where-Object { Test-Path -LiteralPath $_ })
+        if ($p) { Copy-Item -LiteralPath $p[0] (Join-Path $StageDir $PmShipFolder); Join-Path $StageDir "$PmShipFolder\$n" } else { Warn "$n is not built (no -Built file, nothing at $def): this stage does not carry it" }
+    })
+    Invoke-CodeSign (@((Join-Path $f 'PushMpcFilter.ax'), (Join-Path $f 'PushMpcExit.dll'), (Join-Path $f 'PushMpcUpdater.exe')) + $progs)
+    # root = the programs the updater keeps at <InstallDir>\ (pm_names.ps1 $PmShipRoot); written again below when the mpv builds join
+    $filterKeys = @{ component = 'filter'; version = $filterVersion; repo = $PushMpcRepo; clsid = $FilterClsid; root = $PmShipRoot -join '|' }
+    Write-Manifest $f $filterKeys
     Copy-Item $CoreDll $c
     $preflight = Join-Path (Split-Path $CoreDll) 'pushcore_hip_preflight.exe'   # the AMD HIP self-test child (RX 9000 NR)
     if (Test-Path $preflight) { Copy-Item $preflight $c }
@@ -1153,7 +1177,7 @@ function Invoke-Stage {
             ConvertTo-Json | Set-Content -LiteralPath (Join-Path $f 'mpvbuild.json') -Encoding ASCII
         $ni = Join-Path $repo 'routes\mpv\install\pushmpc-native.ps1'; if (Test-Path -LiteralPath $ni) { Copy-Item -LiteralPath $ni $f }
         Copy-Item -LiteralPath $MpvBuildZip (Join-Path $StageDir (Split-Path $MpvBuildZip -Leaf))
-        Write-Manifest $f @{ component = 'filter'; version = $filterVersion; repo = $PushMpcRepo; clsid = $FilterClsid }
+        Write-Manifest $f $filterKeys
         Info "PushMPC's mpv build: $(Split-Path $MpvBuildZip -Leaf) (an optional download; mpvbuild.json in the filter component)"
     }
     if ($MpvBuildArm64Zip -and (Test-Path -LiteralPath $MpvBuildArm64Zip) -and $MpvBuildArm64Url) {
@@ -1162,7 +1186,7 @@ function Invoke-Stage {
             ConvertTo-Json | Set-Content -LiteralPath (Join-Path $f 'mpvbuild-arm64.json') -Encoding ASCII
         $ni = Join-Path $repo 'routes\mpv\install\pushmpc-native.ps1'; if (Test-Path -LiteralPath $ni) { Copy-Item -LiteralPath $ni $f }
         Copy-Item -LiteralPath $MpvBuildArm64Zip (Join-Path $StageDir (Split-Path $MpvBuildArm64Zip -Leaf))
-        Write-Manifest $f @{ component = 'filter'; version = $filterVersion; repo = $PushMpcRepo; clsid = $FilterClsid }
+        Write-Manifest $f $filterKeys
         Info "PushMPC's mpv build for Windows on Arm: $(Split-Path $MpvBuildArm64Zip -Leaf) (mpvbuild-arm64.json in the filter component)"
     }
     Step 'Staged'
@@ -1273,11 +1297,9 @@ function Invoke-Package {
     if ($DryRun) { Dry "would write $out (installer, filter\, core\), PushMPC-$fv.zip, the component zips and release.json"; return }
     if (Test-Path $out) { Remove-Item $out -Recurse -Force }
     New-Item -ItemType Directory -Force $out | Out-Null
-    Copy-Item @($InstallerFiles | ForEach-Object { Join-Path $here $_ }) $out   # the installer and the files it reads
+    Copy-Item @($PmShipFiles | ForEach-Object { Join-Path $here $_ }) $out -ErrorAction Stop   # the installer and what travels with it (the one ship list)
     # PushMPC's own mpv build (an optional release asset, not in Setup's payload)
-    foreach ($z in @(Get-ChildItem -LiteralPath $StageDir -Filter 'PushMPC-mpv-windows-*.zip' -ErrorAction SilentlyContinue)) { Copy-Item -LiteralPath $z.FullName $ReleaseDir -Force }
-    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'xess-fetch.ps1', 'xess-pin.json', 'dlssg-port-pin.json') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $out } }
-    $cmd = @('@echo off', 'rem PushMPC: installs for this Windows user (no administrator rights). Veyra''s runtime package is downloaded from Veyra''s GitHub release.',
+    foreach ($z in @(Get-ChildItem -LiteralPath $StageDir -Filter 'PushMPC-mpv-windows-*.zip' -ErrorAction SilentlyContinue)) { Copy-Item -LiteralPath $z.FullName $ReleaseDir -Force }    $cmd = @('@echo off', 'rem PushMPC: installs for this Windows user (no administrator rights). Veyra''s runtime package is downloaded from Veyra''s GitHub release.',
              'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0pushmpc-install.ps1" install %*', 'pause')
     [IO.File]::WriteAllText((Join-Path $out 'Install-PushMPC.cmd'), ($cmd -join "`r`n") + "`r`n")
     foreach ($n in $relNames) { & robocopy (Join-Path $StageDir $n) (Join-Path $out $n) /E /NFL /NDL /NJH /NJS /NP | Out-Null; if ($LASTEXITCODE -ge 8) { Fail "copy $n failed" } }
@@ -1397,7 +1419,7 @@ function Get-Holders([string]$dir) {
 # stops Setup: what stands whole in front of the cut is kept, the rest is read off what is installed (an entry or folder of ours is known by
 # its CLSID, its manifest or its script). Only which of SVP's filters Setup switched off, the choices and the empty keys it made are lost then.
 function Read-State {
-    $p = Join-Path $InstallDir 'state.json'
+    $p = Join-Path $InstallDir $PmInstallRoot.kStateJson
     $there = Test-Path -LiteralPath $p; $text = if ($there) { [IO.File]::ReadAllText($p) } else { '' }
     try { $s = ConvertFrom-Json $text; if ($s -is [pscustomobject]) { return $s } } catch { }
     $s = [pscustomobject]@{}; $l = $text -split '\r?\n'
@@ -1424,7 +1446,7 @@ function Read-State {
     }
     return $s
 }
-function Write-State($s) { if (-not $DryRun) { Write-Whole (Join-Path $InstallDir 'state.json') "$($s | ConvertTo-Json)`r`n" ([Text.Encoding]::UTF8) } }   # with a BOM: an older Setup reads it with Get-Content
+function Write-State($s) { if (-not $DryRun) { Write-Whole (Join-Path $InstallDir $PmInstallRoot.kStateJson) "$($s | ConvertTo-Json)`r`n" ([Text.Encoding]::UTF8) } }   # with a BOM: an older Setup reads it with Get-Content
 function Set-StateValue($state, [string]$name, $value) { $state | Add-Member -NotePropertyName $name -NotePropertyValue $value -Force }
 function Get-StateValue($state, [string]$name) { if ($state.PSObject.Properties[$name]) { return $state.$name }; return '' }
 # ------------------------------------------------------------------------------------------------ Auto plan (Setup's engine choice)
@@ -1758,7 +1780,7 @@ function Write-PmmlChoice($p, $state) {
 }
 function Save-AutoPlan($p) {
     if ($DryRun) { return }
-    $p | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $InstallDir 'auto-plan.json') -Encoding UTF8
+    $p | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $InstallDir $PmInstallRoot.kAutoPlanJson) -Encoding UTF8
 }
 # ------------------------------------------------------------------------------------------------ the one apply path
 # install, update, apply-pending, rollback and the mpv route's vsplugin: PushMpcUpdater.exe --apply installs pending.json's entries (every file's SHA-256, the swap
@@ -1770,7 +1792,7 @@ function Save-AutoPlan($p) {
 # -Setup (Setup's own units, id=version|...): a waiting unit Setup carries a same or newer version of is dropped, and a failed
 # one is rolled back and dropped (a warning, Setup goes on).
 function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now, [string]$Setup, [switch]$Install) {
-    if ($Alone -and (Test-Path (Join-Path $InstallDir 'pending.json'))) { return 3 }
+    if ($Alone -and (Test-Path (Join-Path $InstallDir $PmInstallRoot.kPendingJson))) { return 3 }
     if ($DryRun) { Dry "would put $(($entries | ForEach-Object name) -join ', ') in pending.json and run PushMpcUpdater.exe --apply"; return -1 }
     $tool = @((Join-Path $InstallDir 'PushMpcUpdater.exe'), (Join-Path $InstallDir 'filter\PushMpcUpdater.exe')) | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $tool) { Fail 'PushMpcUpdater.exe is not installed: run Setup again to repair PushMPC.' }
@@ -1783,7 +1805,7 @@ function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now, [
             Copy-Item $e.staging $to -Recurse; $e.staging = $to
         }
     }
-    Write-Whole (Join-Path $InstallDir 'pending.json') (ConvertTo-Json -InputObject @($entries))
+    Write-Whole (Join-Path $InstallDir $PmInstallRoot.kPendingJson) (ConvertTo-Json -InputObject @($entries))
     $a = @('--apply', '--install-dir', "`"$InstallDir`"") + @(if ($NoRegister) { '--no-register' }) +
          @(if ($Install) { '--setup' }) + @(if ($Setup) { '--superseded-by', "`"$Setup`"" })
     $st = Get-ItemProperty $UpdKey -ErrorAction SilentlyContinue
@@ -1792,7 +1814,7 @@ function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now, [
     if ($rc -ne 0 -and $rc -ne 2 -and $Setup) { Warn "$UpdMessage The waiting update was dropped; Setup installs its own." }
     elseif ($rc -ne 0 -and $rc -ne 2) { Fail "$UpdMessage (updater exit $rc)" }
     if ($rc -eq 2 -and $Now) {
-        Remove-Item (@(Join-Path $InstallDir 'pending.json') + @($entries | ForEach-Object staging)) -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item (@(Join-Path $InstallDir $PmInstallRoot.kPendingJson) + @($entries | ForEach-Object staging)) -Recurse -Force -ErrorAction SilentlyContinue
         foreach ($n in 'Status', 'Message', 'AvailableVersion') { if ($null -ne $st.$n) { Set-ItemProperty $UpdKey $n $st.$n } else { Remove-ItemProperty $UpdKey $n -ErrorAction SilentlyContinue } }
         Fail "PushMPC is $(if ($UpdMessage -match '\((in use by .+)\)\.$') { $Matches[1] } else { 'in use' }): close it first, then try again."
     }
@@ -1801,7 +1823,7 @@ function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now, [
 # what pending.json holds (apply-pending; -First: Setup and mpv-apply run it before their own apply, which must not write
 # over a waiting update, so a held one stops them)
 function Invoke-PendingApply([switch]$First, [string]$Setup) {
-    $p = Join-Path $InstallDir 'pending.json'
+    $p = Join-Path $InstallDir $PmInstallRoot.kPendingJson
     if (-not (Test-Path $p)) { return 0 }
     # (Windows PowerShell 5.1's ConvertFrom-Json returns a JSON array as one object: unrolled)
     $rc = Invoke-UpdaterApply @(Read-Json $p | ForEach-Object { $_ }) -Setup $Setup

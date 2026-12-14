@@ -89,10 +89,31 @@
     ]
   },
   "installRoot": {
-    "note": "the files PushMPC writes directly in its install root, by exact name: Setup's uninstall removes exactly these (pm_names.ps1 $PmInstallFiles); store = the component store's base name (catalogue.h kStateFile, kLockFile; its writer adds .new and .bak)",
+    "note": "the files PushMPC writes directly in its install root, by exact name: Setup's uninstall removes exactly these (pm_names.ps1 $PmInstallFiles); C++ reads them from logic/install_root.h (k<Name> wide, k<Name>A narrow: pending.json -> kPendingJson); store = the component store's base name (catalogue.h kStateFile, kLockFile; its writer adds .new and .bak); handSites = the files that still type one of these names as a quoted literal, with their exact count (names_test fails on any other file and on a changed count: the list only shrinks)",
     "store": "components-state",
     "files": ["state.json", "state.json.new", "pending.json", "pending.json.new", "pending.json.tmp", "auto-plan.json", "recheck-declined.txt",
-      "components-state.json", "components-state.json.new", "components-state.json.bak", "components-state.lock"]
+      "components-state.json", "components-state.json.new", "components-state.json.bak", "components-state.lock"],
+    "handSites": { "scripts/pushmpc-libmpv.ps1": 1, "scripts/pushmpc-plex.ps1": 1,
+      "scripts/test-autoplan.ps1": 2, "scripts/test-mpcbe-install.ps1": 2, "tests/e2e/updater-sandbox.py": 14 }
+  },
+  "ship": {
+    "note": "what travels with the installer into every package's folder (Setup's staging and the release folder; pm_names.ps1 $PmShipFiles, $PmShipFolder): paths from scripts/, laid out flat; built = the built programs that travel there too (pm_names.ps1 $PmShipBuilt): names-table id -> the build entry's source folder (stage default <repo>/<folder>/build/bin, -Built overrides; one absent = warned, scripts/release-components.txt makes a release fail); root = the filter unit's programs that run from the install root, so an open one never holds the unit folder (pm_names.ps1 $PmShipRoot; the stage writes them as root= into the filter manifest, the updater's one loop keeps <install>\\<name> equal to the installed unit's copy, uninstall removes them); gen.js fails on a missing file and when the pin data the updater reads (pins.json, in the pins row's folder) is not here",
+    "folder": "filter",
+    "files": ["pushmpc-install.ps1", "pm_names.ps1", "pm_players.ps1", "pm_gpu.ps1", "pm_fetch.ps1", "runtime-pins.json", "pins.json", "pm_install.ps1",
+      "../routes/dshow/install/pm_install_dshow.ps1", "nvidia-vfx-fetch.ps1", "nvidia-vfx-pin.json", "xess-fetch.ps1", "xess-pin.json", "dlssg-port-pin.json",
+      "pushmpc-capture.ps1", "pmml-fetch.ps1", "ml-runtime-pin.json", "pushmpc-plex.ps1", "vapoursynth-pin.json", "pushmpc-libmpv.ps1"],
+    "built": { "kAppExeWin": "app/host" },
+    "root": ["kUpdaterExe", "kAppExeWin"]
+  },
+  "startMenu": {
+    "note": "the Start menu entries (Windows), one row each, in one folder (pm_names.ps1 $PmStartMenu, $PmStartMenuFolder; {kId} = that name's value): Setup makes every row whose target (under the install folder) is there, capture mode its own row (a command), uninstall removes every row; captureOld = the fixed name builds before 0.6.0-ci.20 wrote (remove only)",
+    "folder": "{kProductName}",
+    "entries": {
+      "app": { "name": "{kProductName}", "target": "{kAppExeWin}" },
+      "mpv": { "name": "{kProductName} mpv", "target": "mpv-native\\mpv.exe", "about": "{kProductName}'s own mpv player" },
+      "capture": { "name": "{kCaptureName}", "about": "{kProductName} capture mode (fallback for players without a {kProductName} integration; about 50-60 ms delay, no DRM video)" },
+      "captureOld": { "name": "PushMPC Capture (fallback)" }
+    }
   },
   "env": {
     "prefix": "PUSHMPC_",

@@ -3,6 +3,7 @@
 // selectors read (every schema/gpu.json family / chip column; a chip row wins over its family's). Read by logic/components/components.h.
 #pragma once
 #include <cstdint>
+#include "../install_root.h"
 
 namespace pm { namespace components {
 
@@ -27,9 +28,9 @@ inline constexpr Item kCatalogue[] = {
     { "helixsr-fsr4full", Type::Engine, Provision::Auto, "runtime|helixsr-common", "hlxFsr4=2", "", "HlxFsr4", "pin:runtime-pins.json#HelixSR.parts.Fsr4Full", true, "runtime/runtime_local/community/helixsr", "", "HelixSR FSR 4 Full" },
     { "fsr-sdk", Type::Engine, Provision::Auto, "runtime", "", "AMD", "Fsr4Int8", "pin:runtime-pins.json#FidelityFX.files", false, "", "runtime", "AMD FSR SDK" },
 };
-inline constexpr const char* kPinsFolder = "filter";   // the pin files' folder (components.json pins)
+inline constexpr const char* kPinsFolder = "filter", * kPinsFile = "pins.json";   // the pin data's folder (components.json pins) and file (shipped: names.json ship)
 // the install-state store's files (names.json installRoot.store; Setup's uninstall removes installRoot.files, which lists them)
-inline constexpr const char* kStateFile = "components-state.json", * kLockFile = "components-state.lock";
+inline constexpr const char* kStateFile = install_root::kComponentsStateJsonA, * kLockFile = install_root::kComponentsStateLockA;
 // family >= 0: that family's row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)
 struct Fact { int family; const char* chip; const char* key; const char* value; };
 inline constexpr Fact kFacts[] = {

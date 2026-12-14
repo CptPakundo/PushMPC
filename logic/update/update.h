@@ -165,6 +165,7 @@ struct Fs {
     virtual void Remove(const fs::path& p) = 0;
     virtual bool RemoveFile(const fs::path&) { return false; }   // one file, never a folder; missing = removed; false = not removed
     virtual std::string Hash(const fs::path& file) = 0;   // SHA-256 hex in the updater
+    virtual std::string Holders(const fs::path&) { return ""; }   // who holds a module in or below the folder; "" = nobody
     virtual ~Fs() = default;
 };
 struct Checks {   // selected by Row::check in the updater

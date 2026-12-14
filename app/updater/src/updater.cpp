@@ -358,7 +358,7 @@ struct Pending { std::string name, version, staging, release; };
 std::vector<Pending> ReadPending() {
     std::vector<Pending> out;
     std::string text, err;
-    if (!ReadFileBytes(Dir(L"pending.json"), text)) return out;
+    if (!ReadFileBytes(Dir(pm::install_root::kPendingJson), text)) return out;
     JValue v;
     if (!JsonParse(text, v, err)) { Log::Write(L"pending.json unreadable: " + Widen(err)); return out; }
     auto add = [&](const JValue& o) { out.push_back({ o.str("name"), o.str("version"), o.str("staging"), o.str("release") }); };
@@ -372,7 +372,7 @@ bool WritePending(const std::vector<Pending>& p) {
              JsonEscape(p[i].staging) + "\", \"release\": \"" + JsonEscape(p[i].release) + "\" }" + (i + 1 < p.size() ? ",\r\n" : "\r\n");
     }
     s += "]\r\n";
-    return WriteFileBytes(Dir(L"pending.json"), s);
+    return WriteFileBytes(Dir(pm::install_root::kPendingJson), s);
 }
 
 // ------------------------------------------------------------------ the bundled installer script (runtime: plan, prepare-runtime)
@@ -606,9 +606,9 @@ int SelfTestCore(const std::wstring& dll, const std::wstring& runtimeRoot = L"")
 // is unknown). 0 no fault; 29 one; 30 no manifest or no list file. Loaded, not exercised: a fault that shows only in a playback
 // session is not seen here.
 using Names = std::set<std::wstring>;
-Names ManifestList(const Manifest& m, const char* key) {   // a |-separated manifest key, lower case
+Names ManifestList(const Manifest& m, const char* key, bool lower = true) {   // a |-separated manifest key, lower case unless asked
     Names r;
-    const std::wstring v = Lower(Widen(m.get(key)));
+    const std::wstring v = lower ? Lower(Widen(m.get(key))) : Widen(m.get(key));
     for (size_t p = 0; p <= v.size();) {
         const size_t e = (std::min)(v.find(L'|', p), v.size());
         if (e > p) r.insert(v.substr(p, e - p));
@@ -765,6 +765,11 @@ struct WinFs : update::Fs {
     void Remove(const fs::path& p) override { RemoveTree(W(p)); }
     bool RemoveFile(const fs::path& p) override { const DWORD e = DeleteFileW(W(p).c_str()) ? 0 : GetLastError(); return !e || e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND; }
     std::string Hash(const fs::path& p) override { std::string h; return Sha256File(W(p), h) ? h : std::string(); }
+    std::string Holders(const fs::path& d) override {
+        std::wstring who;
+        for (auto& h : FindHolders({ W(d) })) who += (who.empty() ? L"" : L", ") + h.name + Format(L" (pid %lu)", h.pid);
+        return Narrow(who);
+    }
 };
 // the check each row's check type names; Before runs on the installed unit (its own result is the baseline)
 struct WinChecks : update::Checks {
@@ -845,9 +850,27 @@ int Kept() {
     return 0;
 }
 
+std::wstring OldName(const std::wstring& n) {   // <stem>.old<ext>: where an update moves a running root program
+    const size_t dot = n.rfind(L'.');
+    return dot == std::wstring::npos ? n + L".old" : n.substr(0, dot) + L".old" + n.substr(dot);
+}
+// The programs a unit runs from the install root (its installed manifest's root=: the updater, the companion app), so an open one
+// never holds the unit's folder: each root copy is kept equal to the unit's (a missing one is made). A running exe can be renamed,
+// not overwritten: the old one moves to OldName (deleted at the next start), the copy goes in, a failed copy moves it back.
+void SyncRootCopies() {
+    for (auto& r : kUnits) for (auto& n : ManifestList(ReadManifest(UnitDir(r)), "root", false)) {
+        const std::wstring src = JoinPath(UnitDir(r), n), dst = JoinPath(InstallDir(), n), old = JoinPath(InstallDir(), OldName(n));
+        if (!FileExists(src) || FilesEqual(src, dst)) continue;
+        DeleteFileW(old.c_str());
+        if (FileExists(dst)) MoveFileExW(dst.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING);
+        if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) Log::Write(n + L" at the install root replaced by the " + Widen(r.id) + L" unit's copy");
+        else { Log::Write(n + L" at the install root could not be replaced (" + Format(L"%lu", GetLastError()) + L")"); MoveFileExW(old.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING); }
+    }
+}
+
 int Apply() {
     std::vector<Pending> pend = ReadPending();
-    const std::wstring pending = Dir(L"pending.json");
+    const std::wstring pending = Dir(pm::install_root::kPendingJson);
     // before Setup (--superseded-by): the module's Superseded drops a waiting unit Setup carries the same or a newer version of
     if (const auto by = ParseUnits(g.supersededBy); !by.empty()) {
         std::vector<update::Unit> w;
@@ -931,17 +954,9 @@ int Apply() {
         const std::wstring dir = UnitDir(r);
         kept += (kept.empty() ? L"" : L" and ") + Widen(r.id) + (res.outcome == update::Outcome::RolledBack ? L" " + Widen(s.version) : L"");
         Log::Write(L"installed " + Widen(r.id) + L" " + Widen(s.version));
-        // the updater updates itself from the unit that ships it (a running exe can be renamed, not overwritten)
-        const std::wstring newUpd = JoinPath(dir, kUpdaterExe), rootUpd = JoinPath(InstallDir(), kUpdaterExe);
-        if (FileExists(newUpd) && !FilesEqual(newUpd, rootUpd)) {
-            std::wstring old = JoinPath(InstallDir(), L"PushMpcUpdater.old.exe");
-            DeleteFileW(old.c_str());
-            if (FileExists(rootUpd)) MoveFileExW(rootUpd.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING);
-            if (CopyFileW(newUpd.c_str(), rootUpd.c_str(), FALSE)) Log::Write(L"updater replaced by the new release's copy");
-            else MoveFileExW(old.c_str(), rootUpd.c_str(), MOVEFILE_REPLACE_EXISTING);
-        }
         dropPackage(dir);
     }
+    SyncRootCopies();   // every apply that got here, a repair with nothing staged too
     for (int i : res.cleared) RegDeleteKeyValueW(HKEY_CURRENT_USER, FailedKey().c_str(), Widen(kUnits[i].id).c_str());   // what passed here is no longer held
     DeleteFileW(pending.c_str());
     if (res.outcome == update::Outcome::RolledBack) {
@@ -1081,8 +1096,8 @@ struct WinFetch : pm::components::Fetch {
 };
 // --components run --op <op> --id <id> --json --install-dir <dir> [--with-dependants]: the operation engine's executor
 // (logic/components/operations.h) on --install-dir, by the user: one JSON line per file step, then the result line. The rows' pins:
-// the generated pin data <install-dir>/<kPinsFolder>/pins.json (signed with that release row). Under the store's lock; a process
-// holding a module of --install-dir refuses it (the update loop's holder check). 64: bad arguments, 1: refused or failed, 2: in use.
+// the generated pin data <install-dir>/<kPinsFolder>/<kPinsFile> (shipped there: names.json ship). Under the store's lock; a process holding a module in an acted
+// row's folder refuses it (Execute, WinFs::Holders). 64: bad arguments, 1: refused or failed, 2: in use.
 int ComponentsRun() {
     namespace pc = pm::components;
     pc::Request rq; rq.id = Narrow(g.id); rq.withDependants = g.withDependants;
@@ -1092,18 +1107,15 @@ int ComponentsRun() {
         Out(L"--components run --op install|repair|uninstall|reinstall|fresh --id <id> --json --install-dir <dir> [--with-dependants]"); return 64;
     }
     std::string text;
-    const std::wstring pinsFile = g.installDir + L"\\" + Widen(pc::kPinsFolder) + L"\\pins.json";
+    const std::wstring pinsFile = g.installDir + L"\\" + Widen(pc::kPinsFolder) + L"\\" + Widen(pc::kPinsFile);
     if (!ReadFileBytes(pinsFile, text)) { Out(L"no pin data: " + pinsFile); return 1; }
     rq.op = pc::Op(op);
     const StoreLock lock(g.installDir);
     if (!lock) { Out(Widen(pc::kLockFile) + L" in " + g.installDir + L" could not be locked"); return 1; }
-    std::wstring who;
-    for (auto& h : FindHolders({ g.installDir })) who += (who.empty() ? L"" : L", ") + h.name + Format(L" (pid %lu)", h.pid);
-    if (!who.empty()) { pc::Result in; in.why = "in use by " + Narrow(who); Out(Widen(pc::ResultJson(rq, in))); return 2; }
     WinFs fsys; WinFetch fetch;
     const pc::Result r = pc::Execute(g.installDir, rq, pc::kCatalogue, text, fsys, fetch, [](const char* step, const std::string& id, const std::string& rel) { Out(Widen(pc::ProgressJson(step, id, rel))); });
     Out(Widen(pc::ResultJson(rq, r)));
-    return r.ok ? 0 : 1;
+    return r.ok ? 0 : r.inUse ? 2 : 1;
 }
 
 // ------------------------------------------------------------------ CLI
@@ -1180,15 +1192,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     SetUserAgent(L"PushMpcUpdater/" PUSHMPC_UPDATER_VERSION_W);
     Log::Open(JoinPath(Dir(L"logs"), L"updater.log"));
-    // leftovers of a self-update
-    DeleteFileW(JoinPath(InstallDir(), L"PushMpcUpdater.old.exe").c_str());
+    // leftovers of a root copy's update (the renamed old program, once it has closed)
+    for (auto& r : kUnits) for (auto& n : ManifestList(ReadManifest(UnitDir(r)), "root", false)) DeleteFileW(JoinPath(InstallDir(), OldName(n)).c_str());
 
     if (g.command == L"--status") {
         for (auto n : { L"Status", L"Message", L"AvailableVersion", L"LatestVersion", L"InstalledVersion", L"LastCheck", L"LastApply", L"Channel", L"FeedUrl" })
             Out(Format(L"%-17s %s", n, RegGetStr(HKEY_CURRENT_USER, g.regKey, n).c_str()));
         Out(Format(L"%-17s %lu", L"Enabled", RegGetDword(HKEY_CURRENT_USER, g.regKey, L"Enabled", 1)));
         for (auto& r : kUnits) Out(Format(L"%-17s ", Widen(r.id).c_str()) + Widen(ReadManifest(UnitDir(r)).get("version")));
-        Out(L"pending           " + std::wstring(FileExists(Dir(L"pending.json")) ? L"yes" : L"no"));
+        Out(L"pending           " + std::wstring(FileExists(Dir(pm::install_root::kPendingJson)) ? L"yes" : L"no"));
         return 0;
     }
     if (g.command == L"--kept") return Kept();
@@ -1222,7 +1234,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (!enabled) { Log::Write(L"automatic updates are off (Enabled=0)"); rc = 0; }
         else {
             SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);
-            if (FileExists(Dir(L"pending.json"))) rc = Apply();
+            if (FileExists(Dir(pm::install_root::kPendingJson))) rc = Apply();
             std::wstring last = RegGetStr(HKEY_CURRENT_USER, g.regKey, L"LastCheck");
             bool due = g.force || last.empty();
             if (!due) {
@@ -1234,7 +1246,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 } else due = true;
             }
             if (!due) Log::Write(L"last check " + last + L": not due yet");
-            else if (!FileExists(Dir(L"pending.json"))) {
+            else if (!FileExists(Dir(pm::install_root::kPendingJson))) {
                 Plan p;
                 if (!Check(p) || !Download(p)) rc = 1;
                 else if (!p.upToDate) rc = Apply();

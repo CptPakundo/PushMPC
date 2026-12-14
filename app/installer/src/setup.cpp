@@ -257,10 +257,10 @@ int RunScript(const std::wstring& script, const std::wstring& args, int lo, int 
     std::wstring cmd = QuoteArg(PowerShellExe()) + L" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + QuoteArg(script) + L" " + args +
                        L" -Machine -InstallDir " + QuoteArg(g_installDir);
     // S-ISO: a sandbox install changes nothing outside its own folder: no player entries (MPC-HC, MPC-BE, PotPlayer), no
-    // mpv / VLC / Kodi routes, no Plex installer, no capture-mode Start menu entry, no registration, task or settings
+    // mpv / VLC / Kodi routes, no Plex installer, Start menu entries in its own folder, no registration, task or settings
     if (opt.sandbox) {
         cmd += L" -NoMpcHc -NoMpcBe -NoPotPlayer -NoMpv -NoVlc -NoKodi -Capture Off -NoRegister -NoTask -KeepSettings";
-        cmd += L" -CaptureStartMenu " + QuoteArg(JoinPath(g_installDir, L"start-menu"));   // never the real Start menu
+        cmd += L" -StartMenu " + QuoteArg(JoinPath(g_installDir, L"start-menu"));   // never the real Start menu
         if (args.find(L"-PlexSwap") == std::wstring::npos) cmd += L" -PlexSwap No";
         if (args.find(L"-Pmml ") == std::wstring::npos) cmd += L" -Pmml No";   // its runtime would set the real MlRuntime value
     }

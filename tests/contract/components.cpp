@@ -80,6 +80,12 @@ LOGIC_MODULE(components)
     CHECK_EQ(plan("own") == "base" ? std::string() : "user removal beats the pull: got " + plan("own"), std::string());
     std::string whyNeed; for (const Action& a : PlanProvision({}, { { "own", { Status::Removed, By::User, "" } } }, pf).skipped) if (a.row == 3) whyNeed = a.why;
     CHECK_EQ(whyNeed == "needs Own, which the user removed" ? std::string() : "plain-words why for a blocked row: got " + whyNeed, std::string());
+    // AUDIT-27 F6: a skipped row installed by Auto is uninstalled by Auto (need, and dep it no longer pulls); one the user installed stays
+    const auto drop = [&](By depBy) { std::string t;
+        for (const Action& a : PlanProvision({}, { { "own", { Status::Removed, By::User, "" } }, { "need", { Status::Installed, By::Auto, "" } }, { "dep", { Status::Installed, depBy, "" } } }, pf).skipped)
+            if (a.act) t += (t.empty() ? "" : " ") + std::string(pf[a.row].id);
+        return t; };
+    CHECK_EQ(drop(By::Auto) == "dep need" && drop(By::User) == "need" ? std::string() : "skipped + installed by Auto -> uninstall: got " + drop(By::Auto) + " / " + drop(By::User), std::string());
 
     // the operations (operations.h) on the temp root, files from a file:// fixture; Hash = the file's text (the fixture's "sha256")
     struct DiskFs : pm::update::Fs {
@@ -88,6 +94,8 @@ LOGIC_MODULE(components)
         void Remove(const fs::path& p) override { std::error_code e; fs::remove_all(p, e); }
         bool RemoveFile(const fs::path& p) override { std::error_code e; return !fs::is_directory(p) && (fs::remove(p, e), !e); }
         std::string Hash(const fs::path& p) override { return fs::exists(p) ? ReadFile(p) : std::string(); }
+        fs::path held;   // a stand-in player's module: it holds every folder the module lies in or below
+        std::string Holders(const fs::path& d) override { return !held.empty() && (held.generic_string() + "/").rfind(d.generic_string() + "/", 0) == 0 ? "player (pid 7)" : ""; }
     } disk;
     struct FileUrl : Fetch {
         bool Get(const Pinned& p, const fs::path& to) override {
@@ -155,6 +163,14 @@ LOGIC_MODULE(components)
     const Result arcUn = run(Op::Uninstall, "xess", By::User, false), arcIn = run(Op::Install, "xess", By::User, false);
     CHECK_EQ(arcUn.ok && arcUn.removed.size() == 2 && !fs::exists(inst / "addons/xess/a.dll") ? std::string() : "archive member removal passes: got " + arcUn.why, std::string());
     CHECK_EQ(!arcIn.ok && arcIn.why == "xess: archive members wait for the archive executor" && arcIn.fetched.empty() ? std::string() : "archive member install refused by name: got " + arcIn.why, std::string());
+    // in use per acted row's folder: a module held in another row's folder does not block this row; one in its own folder refuses it
+    disk.held = inst / "runtime" / "core.dll";
+    const Result other = run(Op::Install, "xess");
+    CHECK_EQ(other.ok && !other.inUse ? std::string() : "a held file in another row's folder does not block: got " + other.why, std::string());
+    disk.held = inst / "addons" / "xess" / "a.dll";
+    const Result own = run(Op::Reinstall, "xess");
+    CHECK_EQ(!own.ok && own.inUse && own.why == "in use by player (pid 7)" && own.removed.empty() && own.fetched.empty() ? std::string() : "a held file in this row's folder refuses it in use: got " + own.why, std::string());
+    disk.held.clear();
     // the real catalogue: fsr-sdk's three pins (bound = the runtime row it overrides) resolve, and the gap rule refuses it by name, unchanged
     const fs::path real = root / "real";
     std::string fsr = "{\"fsr-sdk\": {\"files\": [";
