@@ -60,10 +60,10 @@ name: vsplugin
 
 on:
   push:
-    paths: ['logic/**', 'vsplugin/**', 'routes/vapoursynth/**', 'engines/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'capture/shaders/**', 'routes/capture/shaders/**', 'capture/spv/**', 'routes/capture/spv/**', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h',
+    paths: ['.github/actions/test-clips/**', 'logic/**', 'vsplugin/**', 'routes/vapoursynth/**', 'engines/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'capture/shaders/**', 'routes/capture/shaders/**', 'capture/spv/**', 'routes/capture/spv/**', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h',
             'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp', 'tests/hud-lock-*', 'scripts/nvidia-vfx-*', '.github/workflows/vsplugin.yml', '.github/actions/apt/**']
   pull_request:
-    paths: ['logic/**', 'vsplugin/**', 'routes/vapoursynth/**', 'engines/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h',
+    paths: ['.github/actions/test-clips/**', 'logic/**', 'vsplugin/**', 'routes/vapoursynth/**', 'engines/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h',
             'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp', 'tests/hud-lock-*', '.github/actions/apt/**']
   workflow_dispatch:
     inputs:
@@ -677,7 +677,13 @@ jobs:
           path: ~/.cache/pm-clips
           key: bench-clips-v2-${{ hashFiles('vsplugin/engines/gpu/gpu-pins.json') }}
 
-      - name: Public clips (Xiph derf 720p50, Big Buck Bunny 60 fps) and a static ffmpeg with libvmaf
+      - id: clips
+        if: ${{ !cancelled() }}
+        continue-on-error: true   # the benchmark skips a missing clip
+        timeout-minutes: 20
+        uses: ./.github/actions/test-clips
+
+      - name: Big Buck Bunny 60 fps and a static ffmpeg with libvmaf
         if: ${{ !cancelled() }}
         timeout-minutes: 12
         run: |
@@ -691,11 +697,6 @@ jobs:
             rm -f "$c/ffmpeg.tar.xz"
           fi
           [ -x "$c/ffmpeg/ffmpeg" ] && "$c/ffmpeg/ffmpeg" -hide_banner -filters 2>/dev/null | grep -q libvmaf && echo "VMAF_FFMPEG=$c/ffmpeg/ffmpeg" >> "$GITHUB_ENV" || true
-          # the first 64 frames of each 720p50 Y4M (an HTTP range: one frame is 1382406 bytes)
-          for n in park_joy ducks_take_off in_to_tree old_town_cross; do
-            f="$c/$n.y4m"
-            [ -s "$f" ] || curl -fsSL --retry 3 -r 0-$((64 * 1382406 + 512)) -o "$f" "https://media.xiph.org/video/derf/y4m/${n}_420_720p50.y4m" || echo "::warning::$n not fetched"
-          done
           # Big Buck Bunny (Blender Foundation, CC-BY 3.0), the 60 fps render: 1.2 s at 720p from 1:40 (CG animation)
           f="$c/bbb60.y4m"
           [ -s "$f" ] || ffmpeg -hide_banner -loglevel error -ss 100 -i "http://distribution.bbb3d.renderfarming.net/video/mp4/bbb_sunflower_1080p_60fps_normal.mp4" -frames:v 72 -vf scale=1280:720 -pix_fmt yuv420p -an -f yuv4mpegpipe "$f" || { rm -f "$f"; echo "::warning::bbb not fetched"; }
@@ -707,7 +708,8 @@ jobs:
         env: { PUSHMPC_VK_ALLOW_CPU: '1' }
         run: |
           set -uo pipefail
-          c=~/.cache/pm-clips; o=$RUNNER_TEMP/bench; mkdir -p $o/y4m
+          # one folder of links: the test clip set and Big Buck Bunny (its own cache)
+          c=$RUNNER_TEMP/clips; o=$RUNNER_TEMP/bench; mkdir -p $c $o/y4m; ln -sf "${{ steps.clips.outputs.dir }}"/*.y4m ~/.cache/pm-clips/bbb60.y4m $c/
           N=${{ github.event.inputs.bench_frames || '30' }}
           echo "| clip | test | method | PSNR-Y | SSIM-Y | ms | note |" > $o/table.md
           echo "|---|---|---|---|---|---|---|" >> $o/table.md
