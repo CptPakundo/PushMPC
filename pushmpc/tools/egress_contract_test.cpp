@@ -1,8 +1,7 @@
-// egress_contract_test: the egress's boundary contract (engine/src/stages/egress.h) against a fake graph view and a recording
-// Calls, a device only where a row needs one (WARP, no GPU): one row per promise the egress makes the core, a fresh Egress per
-// row. Prints "<row> PASS|FAIL"; exit 1 on a FAIL, exit 2 ("standin FAIL") when the software device is not there.
-#include "engine/src/core_state.h"          // CommunityState (the selftest row)
-#include "engine/src/stages/egress.h"
+// egress_contract_test: the boundary contracts of the egress (engine/src/stages/egress.h) and the outflow (outflow.h) against a
+// fake graph view and recording Calls, a device only where a row needs one (WARP, no GPU): one row per promise a unit makes the
+// core, fresh units per row. Prints "<row> PASS|FAIL"; exit 1 on a FAIL, exit 2 ("standin FAIL") when the software device is not there.
+#include "engine/src/stages/outflow.h"
 #include "pushmpc/tools/warp_adapter.h"   // the one WARP pick (as pushcore_gpu_harness --adapter warp)
 #include "veyra/Log.h"
 #include <cstdio>
@@ -59,6 +58,23 @@ struct Rig {
     PushCoreFrame frames[4]{};
     uint64_t last = 0;
 };
+struct FlowRecord final : Outflow::Calls {
+    std::vector<std::pair<const CommunityState::CommunityTest*, std::string>> tests;
+    int outflowCompose(Batch&, bool& ready) override { ready = true; return PUSHCORE_OK; }
+    void outflowVplFailed(const std::string&) override {}
+    void outflowSelfTest(CommunityState::CommunityTest& t, const std::string& why) override { tests.emplace_back(&t, why); }
+    void outflowGenerated(const Batch&, const PushCoreFrame&, bool) override {}
+};
+// the outflow on a rig's egress and graph view; one() = a batch of one valid frame of kind k, its fence already passed
+struct Flow {
+    FlowRecord calls; IntelState intel; StreamCounters counters; CommunityState community; Outflow o;
+    explicit Flow(Rig& r) { o.reads({&calls, r.gpu, &r.view, &r.e, &intel, &counters, &community}); }
+    static Batch one(veyra::pipeline::FrameKind k) {
+        Batch b; b.out.batch.count = 1; auto& f = b.out.batch.frames[0];
+        f.kind = k; f.validity = veyra::pipeline::GenerationValidity::Valid; f.lease = std::make_shared<veyra::pipeline::FrameLease>();
+        return b;
+    }
+};
 
 // rows: name, what it checks (true = the promise holds)
 struct Row { const char* name; std::function<bool()> run; };
@@ -92,8 +108,8 @@ const Row kRows[] = {
          r.e.dropPending();
          return held.expired() && r.e.leaseCount() == 1 && r.e.presented(r.last, nullptr) == PUSHCORE_OK && r.e.leaseCount() == 0;
      }},
-    // the outflow's self-test count (CommunityState::countGenerated): each graph flag alone on a fresh state, 480 valid generated
-    // frames record exactly its own test once, with its own words; the other tests count nothing
+    // the outflow's pass counts each valid generated frame it hands out toward the community self-tests: each graph flag alone,
+    // 480 such frames through Outflow::pass record exactly its own test once (Calls), with its own words; the others count nothing
     {"selftest", [] {
          using C = CommunityState; using T = C::CommunityTest;
          const struct { bool C::* graph; T C::* test; const char* why; } kEach[] = {
@@ -101,12 +117,44 @@ const Row kRows[] = {
              {&C::dmlVfgGraph, &C::dmlVfgTest, "DirectML VFG ran: 240 valid generated frames"},
              {&C::portGraph, &C::portTest, "DLSS-G ran on the community port: 240 valid generated frames"}};
          for (const auto& e : kEach) {
-             C c; c.*e.graph = true; std::vector<std::pair<const T*, std::string>> got;
-             for (uint64_t i = 0; i < 2 * C::kPortSelfTestFrames; ++i) c.countGenerated([&](T& t, const std::string& why) { got.emplace_back(&t, why); });
+             Rig r; r.gpu->opened[nullptr];   // DIRECT: the graph frame stands opened in D3D11 (no device here)
+             Flow f(r); auto& c = f.community; c.*e.graph = true;
+             for (uint64_t i = 0; i < 2 * C::kPortSelfTestFrames; ++i) {
+                 f.o.push(Flow::one(veyra::pipeline::FrameKind::Generated)); uint32_t n = 0;
+                 if (f.o.pass(r.frames, 4, n) != PUSHCORE_OK || n != 1) return false;
+             }
+             const auto& got = f.calls.tests;
              const uint64_t others = c.helixFgTest.count + c.dmlVfgTest.count + c.portTest.count - (c.*e.test).count;
              if (got.size() != 1 || got[0].first != &(c.*e.test) || got[0].second != e.why || others != 0) return false;
          }
          return true;
+     }},
+    // the outflow's wait polls on (Again) while the COPY ring has room and stops (Stop) once the host holds the ring the next
+    // frame goes into
+    {"outflow_ring_full", [] {
+         Rig r(&warp());
+         if (r.e.build(false, false) != PUSHCORE_OK) { std::printf("standin FAIL (COPY ring not made on WARP: %s)\n", r.gpu->error.c_str()); std::exit(2); }
+         Flow f(r); f.o.push(Flow::one(veyra::pipeline::FrameKind::Real));
+         if (f.o.wait(Clock::now()) != Outflow::Wait::Again) return false;
+         for (int i = 0; i < 64; ++i) {
+             auto g = std::make_shared<veyra::pipeline::FrameLease>();
+             if (r.out(Lease{}, nullptr, nullptr, &g) == Egress::kHandoutFull) break;
+         }
+         return f.o.wait(Clock::now()) == Outflow::Wait::Stop;
+     }},
+    // a frame whose fence belongs to a removed device: the outflow's wait reports the device lost. LAST row: removing the WARP
+    // device removes the one D3D12 device on that adapter (warp()'s too)
+    {"outflow_lost", [] {
+         ComPtr<ID3D12Device> d; ComPtr<ID3D12Device5> d5; ComPtr<ID3D12Fence> fence;
+         const auto a = WarpAdapter();
+         if (!a || FAILED(D3D12CreateDevice(a.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&d))) || FAILED(d.As(&d5)) ||
+             FAILED(d->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) { std::printf("standin FAIL (no WARP D3D12 device)\n"); std::exit(2); }
+         d5->RemoveDevice();
+         Rig r; Flow f(r);
+         Batch b = Flow::one(veyra::pipeline::FrameKind::Real);
+         b.out.batch.frames[0].lease->readyFenceObject = fence; b.out.batch.frames[0].lease->readyFence = 1;
+         f.o.push(std::move(b));
+         return f.o.wait(Clock::now()) == Outflow::Wait::Lost;
      }},
 };
 }  // namespace
