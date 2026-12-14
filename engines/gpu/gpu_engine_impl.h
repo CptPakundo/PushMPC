@@ -128,7 +128,6 @@ struct Engine::Impl {
     } hud, streamHud;   // streamHud: the stream's while a trial runs (SetTrial; the trial learns into a state of its own)
     void HudFree();
     bool HudSetup(std::string& err);
-    bool HudGeneral(std::string& err);   // the images to the general layout (after HudSetup; waits)
     void HudHarvest();
     bool HudStep(const Hud::Entry& e, std::string& err);
     bool HudDrainTo(uint64_t b, std::string& err);   // learns every queued pair up to the one whose B is b

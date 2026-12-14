@@ -169,7 +169,14 @@ bool Engine::SetTrial(bool on)
         if (!I.hud.on) return true;
         I.streamHud = std::move(I.hud);
         I.hud = Impl::Hud{};
-        return I.HudSetup(err) && (!I.hud.on || I.HudGeneral(err));
+        if (!I.HudSetup(err)) return false;
+        if (!I.hud.on) return true;
+        bool ok = true;   // the trial's images to the general layout (waits)
+        Impl::Job& j = I.Begin(err, ok);
+        if (!ok) return false;
+        I.ToGeneral(j.cb, I.hud.state.img); I.ToGeneral(j.cb, I.hud.weight.img);
+        const uint64_t v = I.Submit(j, err);
+        return v && I.WaitValue(v, err);
     }
     if (!I.streamHud.on) return true;
     const bool idle = I.WaitValue(I.value, err);   // nothing in flight reads the trial's images
@@ -177,15 +184,6 @@ bool Engine::SetTrial(bool on)
     I.hud = std::move(I.streamHud);
     I.streamHud = Impl::Hud{};
     return idle;
-}
-bool Engine::Impl::HudGeneral(std::string& err)
-{
-    bool ok = true;
-    Job& j = Begin(err, ok);
-    if (!ok) return false;
-    ToGeneral(j.cb, hud.state.img); ToGeneral(j.cb, hud.weight.img);
-    const uint64_t v = Submit(j, err);
-    return v && WaitValue(v, err);
 }
 std::string Engine::HudLine() const
 {
