@@ -103,12 +103,15 @@ inline std::string Patch(const std::string& text, const Changes& changes)
     return out;
 }
 
-// the settings a text says (settings.ini is typed by hand: a typed store)
-inline Settings Read(const std::string& text)
+// one load of the settings (settings.ini is typed by hand: a typed store): source() gives the keys once and every row is looked up
+// in them, so one load is one version of the file even while the app saves; route: as stored::Read
+template <class Source> Settings Load(Source&& source, RouteId route = kRouteCount)
 {
-    const auto m = ParseIni(text);
-    return stored::Read([&](const char* n) { const auto it = m.find(LowerAscii(n)); return stored::Value{ stored::Wide(it == m.end() ? std::string() : it->second) }; }, settings::kTable, stored::kIni);
+    const auto keys = source();   // once: every row below from this one version
+    return stored::Read([&](const char* n) { const auto it = keys.find(LowerAscii(n)); return stored::Value{ stored::Wide(it == keys.end() ? std::string() : it->second) }; }, settings::kTable, stored::kIni, route);
 }
+// the settings a text says
+inline Settings Read(const std::string& text) { return Load([&] { return ParseIni(text); }); }
 // the keys whose stored text differs between two settings (stored::Write of each)
 inline Changes Diff(const Settings& was, const Settings& now)
 {

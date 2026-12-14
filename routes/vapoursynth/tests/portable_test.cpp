@@ -286,8 +286,13 @@ static void TestPlatform()
     const std::string live = (std::filesystem::temp_directory_path() / "pm-ini-reread.ini").string();
     pm::ini::Replace(live, "Smoother=4\n"); const std::string first = pm::ini::Get(live, "Smoother");
     pm::ini::Replace(live, "Smoother=16\n"); const std::string second = pm::ini::Get(live, "Smoother");
+    // one load = one version: the app saves another version while the load looks keys up (the source writes it after its first read)
+    const char* kWas = "Enable=0\nSmoother=4\nDedup=0\n";
+    int reads = 0;
+    const pm::Settings loaded = pm::ini::Load([&] { pm::ini::Replace(live, reads++ ? "Enable=1\nSmoother=16\nDedup=1\n" : kWas); return pm::ini::Current(live); });
     std::filesystem::remove(live);
     CHECK(first == "4" && second == "16", "ini re-read: %s then %s", first.c_str(), second.c_str());
+    CHECK(loaded == pm::ini::Read(kWas), "one load, one version: Enable %d Smoother %d Dedup %d", int(loaded.enable), int(loaded.smoother), int(loaded.dedup));
     CHECK(ResolveSettingsIni("", "/home/u") == "/home/u/.config/pushmpc/settings.ini", "ini home");
     CHECK(ResolveSettingsIni("/x/cfg", "/home/u") == "/x/cfg/pushmpc/settings.ini", "ini xdg");
     CHECK(ResolveSettingsIni("relative", "/home/u") == "/home/u/.config/pushmpc/settings.ini", "relative XDG ignored (spec)");

@@ -34,6 +34,7 @@ inline std::string ResolvePosixLogDir(const std::string& overrideDir, const std:
     return home.empty() ? std::string() : home + "/.local/state/pushmpc/logs";
 }
 inline std::string EnvA(const char* name) { const char* v = std::getenv(name); return v ? std::string(v) : std::string(); }
+inline std::string SettingsIni() { return ResolveSettingsIni(EnvA("XDG_CONFIG_HOME"), EnvA("HOME")); }   // off Windows: this user's settings.ini
 
 // one setting by its registry / ini name ("" when absent)
 inline std::string ReadSetting(const char* name)
@@ -45,7 +46,7 @@ inline std::string ReadSetting(const char* name)
     RegCloseKey(k);
     return v;
 #else
-    return pm::ini::Get(ResolveSettingsIni(EnvA("XDG_CONFIG_HOME"), EnvA("HOME")), name);   // read again when the file changed
+    return pm::ini::Get(SettingsIni(), name);   // read again when the file changed
 #endif
 }
 
@@ -90,7 +91,7 @@ template <class Get> pm::Settings StoredSettings(Get&& get, pm::stored::Store st
 #ifdef _WIN32
 inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { return pm::LoadSettings(pm::stored::kRegistryTyped, route); }
 #else
-inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { return StoredSettings(ReadSetting, pm::stored::kIni, route); }
+inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { return pm::ini::Load([] { return pm::ini::Current(SettingsIni()); }, route); }   // one read per load
 #endif
 // this store, then a player's options or a plugin's arguments over it (stored.h WithOptions): opt(name) = the text given or ""
 template <class Opt> pm::Settings SettingsWith(Opt&& opt, pm::RouteId route = pm::kRouteCount, std::string* given = nullptr) { return pm::stored::WithOptions([](pm::RouteId r) { return StoredSettings(r); }, opt, route, given); }
