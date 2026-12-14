@@ -29,6 +29,8 @@ $Tag = $Pin.tag
 function Get-Pinned($set) { foreach ($p in $set.PSObject.Properties) { $s, $n = "$($p.Value[1])" -split ' '; @{ Name = $p.Name; Url = $p.Value[0]; Sha = $s; Size = [long]$n; Version = "$($Pin.versions.($p.Name))" } } }
 $Files = @(Get-Pinned $Pin.files); $Notices = @(Get-Pinned $Pin.notices)
 function Die([string]$m) { Write-Host "xess: $m" -ForegroundColor Red; exit 1 }
+if (-not "$($Pin.signer)".Trim()) { Die 'signer is empty in xess-pin.json' }   # an empty signer would pass the Subject match below
+foreach ($f in $Files) { if (-not $f.Version) { Die "versions has no entry for $($f.Name)" } }
 if (-not $Cache) { $Cache = Join-Path $env:LOCALAPPDATA "PushMPC\download\xess-$Tag" }
 Write-Host "Intel XeSS SDK $Tag runtime DLLs -> $Dest"
 if ($DryRun) { $Files | ForEach-Object { Write-Host "[dry run] $($_.Url) $($_.Size) $($_.Sha)" }; exit 0 }

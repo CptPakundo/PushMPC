@@ -263,7 +263,7 @@ if (ri > 0 && process.argv[ri + 1]) fs.writeFileSync(process.argv[ri + 1], rest.
     const exErr = gen.checkRelease(ex, c);
     ok(exErr === '', `release-manifest.example.json passes the entry contract${exErr ? ': ' + exErr : ''}`);
     const ctmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-comp-'));
-    const row = (id, more) => Object.assign({ id, type: 'core', source: 'release', kind: 'built', folder: id, rollback: 'previous/' + id, requires: [], variant: 'none', install: 'required', check: 'none', signature: 'release', experimental: false }, more);
+    const row = (id, more) => Object.assign({ id, name: id, type: 'core', source: 'release', kind: 'built', folder: id, rollback: 'previous/' + id, requires: [], variant: 'none', install: 'required', check: 'none', signature: 'release', experimental: false }, more);
     const list = (comps) => { const f = path.join(ctmp, 'c.json'); fs.writeFileSync(f, JSON.stringify(Object.assign({}, c, { components: comps, pins: comps[0].id }))); return f; };
     const rejects = (comps, want) => { try { gen.loadComponents(list(comps)); return false; } catch (e) { return e.message.includes(want); } };
     ok(gen.loadComponents(list([row('a'), row('b', { requires: ['a'] })])).components.length === 2, 'a fake two-unit list loads');
@@ -275,7 +275,8 @@ if (ri > 0 && process.argv[ri + 1]) fs.writeFileSync(process.argv[ri + 1], rest.
     ok(rejects([row('a'), row('b', { rollback: 'previous/a' })], "rollback slot 'previous/a'"), 'a shared rollback slot is rejected');
     ok(rejects([row('a'), row('b', { folder: 'previous/a' })], "is a rollback slot"), 'a folder that is a rollback slot is rejected');
     ok(rejects([row('a', { experimental: 'no' })], 'experimental must be'), 'a non-boolean experimental flag is rejected');
-    const part = (id, applies) => ({ id, type: 'engine', provision: 'auto', requires: [], applies, source: { pin: 'runtime-pins.json', key: 'FidelityFX' } });
+    ok(rejects([row('a', { name: ' ' })], 'name (plain words) missing'), 'a row without plain words is rejected');
+    const part = (id, applies) => ({ id, name: id, type: 'engine', provision: 'auto', requires: [], applies, source: { pin: 'runtime-pins.json', key: 'FidelityFX' } });
     ok(rejects([part('x', { fact: 'noSuchFact' })], "applies fact 'noSuchFact' is not a gpu.json column"), 'a catalogue row naming an unknown gpu.json fact is rejected');
     ok(rejects([Object.assign(part('x', {}), { source: { pin: 'runtime-pins.json', key: 'NoSuchKey' } })], 'is not a scripts/ pin file + key'),
         'a catalogue row with an unknown pin key is rejected');

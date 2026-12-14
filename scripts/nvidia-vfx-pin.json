@@ -104,6 +104,12 @@
     }
   },
   "upstream": [
-    {"name": "NVIDIA Video Effects (VSR, TrueHDR, frame gen)", "pinned": "/version", "feed": "https://pypi.nvidia.com/nvidia-vfx/", "pattern": "nvidia_vfx-(?P<v>\\d+(?:\\.\\d+)+)-"}
+    {"name": "NVIDIA Video Effects (VSR, TrueHDR, frame gen)", "pinned": "/version", "feed": "https://pypi.nvidia.com/nvidia-vfx/", "pattern": "nvidia_vfx-(?P<v>\\d+(?:\\.\\d+)+)-", "trust": "vendor", "signer": "NVIDIA Corporation", "rows": ["zluda-vsr"], "templates": {
+      "/wheels/linux_x86_64/wheel": "nvidia_vfx-{v}-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "/wheels/linux_x86_64/url": "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-{v}-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "/wheels/win_amd64/wheel": "nvidia_vfx-{v}-cp312-abi3-win_amd64.whl",
+      "/wheels/win_amd64/url": "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-{v}-cp312-abi3-win_amd64.whl",
+      "/wheels/win_arm64/wheel": "nvidia_vfx-{v}-cp312-abi3-win_arm64.whl",
+      "/wheels/win_arm64/url": "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-{v}-cp312-abi3-win_arm64.whl"}}
   ]
 }

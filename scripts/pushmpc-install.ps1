@@ -1319,7 +1319,8 @@ switch ($Action) {
             $p = Join-Path $InstallDir $d
             if (Test-Path $p) { if ($DryRun) { Dry "would remove $p" } else { Remove-Item $p -Recurse -Force } }
         }
-        foreach ($f in @('state.json', 'state.json.new', 'pending.json', 'pending.json.new', 'auto-plan.json', 'recheck-declined.txt')) { $p = Join-Path $InstallDir $f; if ((Test-Path $p) -and -not $DryRun) { Remove-Item $p -Force } }
+        # + the files PushMPC writes in the install root, exactly those (pm_names.ps1 $PmInstallFiles; a foreign file there stays)
+        foreach ($f in $PmInstallFiles) { $p = Join-Path $InstallDir $f; if ((Test-Path $p) -and -not $DryRun) { Remove-Item $p -Force } }
         # the companion app's data (the browser part's folder; no setting is in it) and the folder above it once empty
         $appData = [Environment]::ExpandEnvironmentVariables($PmNames.kAppDataWin)
         if ($DryRun) { if (Test-Path -LiteralPath $appData) { Dry "would remove $appData" } }

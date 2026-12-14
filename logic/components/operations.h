@@ -13,7 +13,8 @@
 //               back from a Setup No); an Auto act never does (refused). Rows it requires that the user removed come back with it.
 //     Repair    hash every file, re-fetch ONLY the bad or missing ones; a row the user removed (a Repair holds a No) or with no installed /
 //               failed record (Repair never installs) is refused.
-//     Uninstall lists the installed rows that require it; a required row is refused (Repair only); listed dependants refuse it unless
+//     Uninstall lists the installed rows that require it; a required row is refused (Repair only); a dependency row is refused by
+//               name while rows installed or wanted on this PC require it ("Still needed by: A, B"); listed dependants refuse it unless
 //               withDependants (then they go first); an Auto act on a by:user row is refused; files removed, record removed/<by>.
 //     Reinstall remove the files, then Install. Fresh = Reinstall: no row names a data folder of its own yet.
 //   A file still wrong after its fetch -> the row's record failed/<by> with the why. Nothing changes before every file is resolved.
@@ -52,15 +53,16 @@ inline std::string Bound(std::span<const Item> cat, const Item& it) {
     for (const Item& o : cat) if (std::string_view(o.id) == it.overrides) return o.folder;
     return "";
 }
-// "" = resolved into out, else why not
-inline std::string Resolve(const Item& it, const JValue& pins, std::vector<Pinned>& out) {
+// "" = resolved into out, else why not; fetch: the op fetches (an archive member has no url to fetch until the archive
+// executor; removing one needs none)
+inline std::string Resolve(const Item& it, const JValue& pins, std::vector<Pinned>& out, bool fetch) {
     const std::string_view src(it.source);
     if (src == "release") return "release rows come through the update loop";
     if (src.rfind("pin:", 0) != 0) return std::string(it.id) + " has no pin source";
     const JValue* row = pins.get(it.id);
     const JValue* fl = row ? row->get("files") : nullptr;
     if (!fl || fl->type != JValue::Array) return std::string("no pinned files for ") + it.id;
-    for (const JValue& p : fl->a) { const JValue* n = p.get("size"); out.push_back({ p.str("rel"), p.str("url"), p.str("sha256"), n ? uint64_t(n->n) : 0 }); }
+    for (const JValue& p : fl->a) { if (fetch && p.str("url").empty()) return std::string(it.id) + ": archive members wait for the archive executor"; const JValue* n = p.get("size"); out.push_back({ p.str("rel"), p.str("url"), p.str("sha256"), n ? uint64_t(n->n) : 0 }); }
     return "";
 }
 inline Result Execute(const fs::path& root, const Request& rq, std::span<const Item> cat, const std::string& pinsText, update::Fs& fsys, Fetch& fetch, const Progress& say) {
@@ -77,6 +79,11 @@ inline Result Execute(const fs::path& root, const Request& rq, std::span<const I
         for (int k = int(cat.size()) - 1; k > row; k--)
             if (update::Requires(cat, k)[row] && is(k, Status::Installed, false)) { r.dependants.push_back(cat[k].id); rows.push_back(k); }
         if (cat[row].provision == Provision::Required) { r.why = "required: repair only"; return r; }
+        if (cat[row].provision == Provision::Dependency) {   // never removed while a row installed or wanted on this PC requires it
+            std::vector<std::string> need;
+            for (int k = row + 1; k < int(cat.size()); k++) if (update::Requires(cat, k)[row] && (is(k, Status::Installed, false) || is(k, Status::Wanted, false))) need.push_back(cat[k].name);
+            if (!need.empty()) { r.why = "Still needed by: "; for (size_t i = 0; i < need.size(); i++) r.why += (i ? ", " : "") + need[i]; return r; }
+        }
         if (!r.dependants.empty() && !rq.withDependants) { r.why = "required by installed components"; return r; }
         if (rq.by == By::Auto && !is(row, Status::Removed, true) && s.count(cat[row].id) && s.at(cat[row].id).by == By::User) { r.why = "wanted by the user"; return r; }
     } else {
@@ -87,7 +94,7 @@ inline Result Execute(const fs::path& root, const Request& rq, std::span<const I
     rows.push_back(row);
     std::vector<std::vector<Pinned>> pins(rows.size());
     for (size_t i = 0; i < rows.size(); i++) {
-        if (const std::string why = Resolve(cat[rows[i]], pinData, pins[i]); !why.empty()) { r.why = why; return r; }
+        if (const std::string why = Resolve(cat[rows[i]], pinData, pins[i], rq.op != Op::Uninstall); !why.empty()) { r.why = why; return r; }
         const std::string bound = Bound(cat, cat[rows[i]]);
         for (const Pinned& p : pins[i]) if (!SafePin(p, bound)) { r.why = "a pinned file outside its folder or without its sha256: " + p.rel; return r; }
         for (const Item& o : cat)   // the gap rule (read.md D6): no file change inside a release row's folder before its manifest writer
@@ -118,7 +125,7 @@ inline Result Execute(const fs::path& root, const Request& rq, std::span<const I
                           : Record{ Status::Failed, by, "could not fetch " + bad };
         if (!bad.empty()) { r.ok = false; r.why = it.id + std::string(": could not fetch ") + bad; }
     }
-    if (!Save(root, s)) { r.ok = false; r.why = "components-state.json could not be written"; }
+    if (!Save(root, s)) { r.ok = false; r.why = std::string(kStateFile) + " could not be written"; }
     return r;
 }
 inline std::string ProgressJson(const char* step, const std::string& id, const std::string& rel) {

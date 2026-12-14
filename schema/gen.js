@@ -26,6 +26,7 @@ const OUT = {
     psh: 'scripts/pm_players.sh',
     comp: 'engine/include/pushmpc/pm_components.h',   // the component list (schema/components.json, round UPD-2)
     cat: 'logic/components/catalogue.h',   // the same file's whole catalogue + gpu.json's named facts (CM1)
+    pins: 'scripts/pins.json',   // every row with a part: its pinned files, install-root relative (notes-dr-cm3 D8; read by logic/components Resolve)
     js: 'app/ui/pm_names.js',   // the companion app's pages (classic script: PmNames in the page, module.exports in node)
     jsSet: 'app/ui/pm_settings.js',   // the same for the settings table: the player routes, the page's texts per row and its tabs (PmSettings)
 };
@@ -45,6 +46,8 @@ function load(file) {
             ids.add(e.id);
         }
     }
+    // the uninstall joins each with the install root: bare file names only
+    for (const f of [j.installRoot.store, ...j.installRoot.files]) if (!/^[\w.-]+$/.test(f || '') || /^\.+$/.test(f)) throw new Error(`installRoot: ${f} is not a file name`);
     for (const n of j.env.names) if (!n.startsWith(j.env.prefix)) throw new Error(`env name ${n} lacks ${j.env.prefix}`);
     for (const o of OVERRIDES) if (!j.env.names.includes(j.env.prefix + o)) throw new Error(`override env ${j.env.prefix}${o} missing from env.names`);
     return j;
@@ -155,7 +158,9 @@ function genPs1(j) {
     const L = [`# ${HEAD}`, '# Dot-source: . "$PSScriptRoot\\pm_names.ps1"; then $PmNames.kRegRoot etc.', '$PmNames = [ordered]@{'];
     for (const list of Object.values(j.groups)) for (const e of list) L.push(`    ${e.id} = ${psEsc(e.value)}`);
     L.push(`    kEnvPrefix = ${psEsc(j.env.prefix)}`);
-    L.push('}');
+    L.push('}', '# the files PushMPC writes in its install root (names.json installRoot.files): Setup\'s uninstall removes exactly these', '$PmInstallFiles = @(');
+    for (const f of j.installRoot.files) L.push(`    ${psEsc(f)}`);
+    L.push(')');
     L.push('$PmEnvNames = @(');
     for (const n of j.env.names) L.push(`    ${psEsc(n)}`);
     L.push(')', `# the registry root this run uses (HKCU-relative): env ${j.env.prefix}REG_ROOT, else kRegRoot`,
@@ -320,8 +325,8 @@ function gpuFacts() {
     const g = JSON.parse(fs.readFileSync(path.join(root, 'schema/gpu.json'), 'utf8')), skip = new Set(['id', 'name', 'vendor', 'first', 'last']);
     return new Set([...g.families, ...g.chips].flatMap((r) => Object.keys(r).filter((k) => !skip.has(k))));
 }
-// a pin file's part: the dotted key path inside the JSON (undefined = absent)
-const pinPart = (pin, key) => key.split('.').reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), JSON.parse(fs.readFileSync(path.join(root, 'scripts', pin), 'utf8')));
+// a pin file's part: the dotted key path inside the JSON ('' = the file itself; undefined = absent)
+const pinPart = (pin, key) => key.split('.').filter(Boolean).reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), JSON.parse(fs.readFileSync(path.join(root, 'scripts', pin), 'utf8')));
 function loadComponents(file) {
     const c = JSON.parse(fs.readFileSync(file || path.join(root, 'schema/components.json'), 'utf8')), E = c.enums, K = c.catalogue, facts = gpuFacts();
     const fail = (r, what) => { throw new Error(`components.json ${(r && r.id) || '?'}: ${what}`); };
@@ -330,6 +335,7 @@ function loadComponents(file) {
     for (const r of c.components) {
         if (typeof r.id !== 'string' || !/^[a-z0-9-]+$/.test(r.id)) fail(r, 'id must be a-z 0-9 -');
         if (seen.has(r.id)) fail(r, 'duplicate id');
+        if (typeof r.name !== 'string' || !r.name.trim()) fail(r, 'name (plain words) missing');
         if (!K.type.includes(r.type)) fail(r, `type '${r.type}' not in catalogue.type`);
         if (!Array.isArray(r.requires)) fail(r, 'requires must be a list');
         // row order = apply order: what a row requires is listed (and so applied) before it; this also rules out cycles
@@ -343,8 +349,11 @@ function loadComponents(file) {
             slots.add(r.rollback);
         } else {
             const s = r.source || {}, a = r.applies || {};
-            if (!(s.pin && s.key && fs.existsSync(path.join(root, 'scripts', s.pin)) && pinPart(s.pin, s.key) !== undefined))
+            if (!(s.pin && typeof s.key === 'string' && fs.existsSync(path.join(root, 'scripts', s.pin)) && pinPart(s.pin, s.key) !== undefined))
                 fail(r, `source ${JSON.stringify(r.source)} is not a scripts/ pin file + key`);
+            const m = 'part' in s ? pinPart(s.pin, `${s.key}.${s.part}`) : null;   // a member map: {name: [zip member or url, 'SHA-256 size']}, not empty
+            if ('part' in s && !(m && typeof m === 'object' && Object.keys(m).length && Object.values(m).every((v) => Array.isArray(v) && typeof v[0] === 'string' && /^[0-9A-F]{64} \d+$/.test(v[1]))))
+                fail(r, `part '${s.part}' names no member map of '${s.key}'`);
             if (!K.provision.includes(r.provision)) fail(r, `provision '${r.provision}' not in catalogue.provision`);
             for (const k of Object.keys(a)) if (!['fact', 'package', 'unlocks'].includes(k)) fail(r, `applies.${k} is not a selector`);
             const named = [a.fact && a.fact.split('=')[0], ...(a.unlocks || []).filter((u) => u.startsWith('@')).map((u) => u.slice(1))].filter(Boolean);
@@ -367,8 +376,48 @@ function loadComponents(file) {
         if (!isRelease(r) && rel.filter((o) => below(p, parts(o))).length !== 1) fail(r, `folder '${r.folder}' is not below one release row's folder`);
     }
     if (!isRelease(c.components.find((r) => r.id === c.pins) || {})) fail(null, `pins '${c.pins}' is not a release row`);
+    for (const r of c.components.filter((x) => x.table))   // a release row's pin table: one top-level key per package vendor
+        for (const v of K.package) if (pinPart(r.table.pin, r.table.key.replace('{vendor}', v)) === undefined) fail(r, `table ${r.table.pin} has no '${v}'`);
+    // sources (read.md D9-D11): each non-release row is named by one upstream entry of its pin file; the entry's trust and templates
+    const named = new Map(), ptr = (o, p) => p.split('/').slice(1).reduce((n, k) => (n && typeof n === 'object' ? n[k.replace(/~1/g, '/').replace(/~0/g, '~')] : undefined), o);
+    for (const pin of new Set(c.components.filter((x) => !isRelease(x)).map((x) => x.source.pin))) {
+        const doc = JSON.parse(fs.readFileSync(path.join(root, 'scripts', pin), 'utf8'));
+        for (const u of doc.upstream || []) {
+            const at = (s) => (s.includes('#') ? ptr(JSON.parse(fs.readFileSync(path.join(root, 'scripts', s.split('#')[0]), 'utf8')), s.split('#')[1]) : ptr(doc, s));
+            const raw = String(at(u.pinned || '')), v = u.pinnedPattern ? (raw.match(new RegExp(u.pinnedPattern.replace(/\(\?P</g, '(?<'))) || { groups: {} }).groups.v : raw;   // Python's (?P<v>) as in upstream-check.py
+            const tag = (u.tag || '').replace('{v}', v), who = { id: `${pin} '${u.name}'` };
+            for (const [p, t] of Object.entries(u.templates || {}))
+                if (!/\{(v|tag)\}/.test(t) || t.replace(/\{v\}/g, v).replace(/\{tag\}/g, tag) !== at(p)) fail(who, `template ${p} does not reproduce the pinned value`);
+            for (const id of u.rows || []) {
+                const r = c.components.find((x) => x.id === id && !isRelease(x) && x.source.pin === pin) || fail(who, `rows '${id}' is not a row of this pin`);
+                named.set(id, (named.get(id) || 0) + 1);
+                if (!['vendor', 'community'].includes(u.trust) || (u.trust === 'community') !== (r.community === true)) fail(r, `trust '${u.trust}' does not match community`);
+                if (u.trust === 'vendor' && (typeof u.signer !== 'string' || !u.signer.trim())) fail(r, 'trust vendor needs a signer');
+            }
+        }
+    }
+    for (const r of c.components.filter((x) => !isRelease(x)))
+        if (named.get(r.id) !== 1) fail(r, 'is not named by exactly one upstream entry of its pin');
+    // the pinned files of every row with a part (read.md D8, D-c; OUT.pins): an archive object (url + pin) gives the row's url/sha256/size and
+    // its members' from; else each member's url. Rels: folder/<name>; an override row's = the owner's table key of that file name ({vendor} =
+    // the row's one package), so an override swaps only owner files (O3). No file is claimed by two rows.
+    const claimed = new Map(), hs = (t) => ({ sha256: t.split(' ')[0], size: Number(t.split(' ')[1]) });
+    c.pinRows = {};
+    for (const r of c.components.filter((x) => !isRelease(x) && 'part' in x.source)) {
+        const { pin, key, part } = r.source, arc = pinPart(pin, key), o = c.components.find((x) => x.id === r.overrides);
+        const tbl = o && o.table && (r.applies.package || []).length === 1 ? pinPart(o.table.pin, o.table.key.replace('{vendor}', r.applies.package[0])) : null;
+        const rel = (name) => { if (!o) return `${r.folder}/${name}`; const k = Object.keys(tbl || {}).filter((x) => x.split('/').pop() === name); return k.length === 1 ? `${o.folder}/${k[0]}` : fail(r, `${name} is not one file of ${o.id}'s table`); };
+        const row = arc.url && arc.pin ? { url: arc.url, ...hs(arc.pin), files: [] } : { files: [] };
+        for (const [name, [at, p]] of Object.entries(pinPart(pin, `${key}.${part}`))) {
+            const f = { rel: rel(name), ...(row.url ? { from: at } : { url: at }), ...hs(p) };
+            if (claimed.has(f.rel)) fail(r, `rows '${claimed.get(f.rel)}' and '${r.id}' claim one file ${f.rel}`);
+            claimed.set(f.rel, r.id); row.files.push(f);
+        }
+        c.pinRows[r.id] = row;
+    }
     return c;
 }
+const genPins = (c) => `${JSON.stringify({ about: 'GENERATED by schema/gen.js from schema/components.json and its pin files - do not edit; edit those and regenerate.', ...c.pinRows }, null, 2)}\n`;
 
 // A release.json (parsed) against the entry contract: "" = valid, else the first problem. Every entry names a listed
 // component; a vendor-variant unit has one entry per vendor; hashes are 64 hex; files = [{path, sha256, size}].
@@ -421,13 +470,13 @@ function genComponentsH(c) {
     return L.join('\n');
 }
 // the whole catalogue (every row) + every gpu.json family / chip column as a named fact, for logic/components
-function genCatalogueH(c) {
+function genCatalogueH(c, store) {
     const q = (s) => `"${cEsc(String(s))}"`, up = (v) => v.replace(/(^|-)(.)/g, (m, d, x) => x.toUpperCase());
     const g = JSON.parse(fs.readFileSync(path.join(root, 'schema/gpu.json'), 'utf8')), skip = new Set(['id', 'name', 'vendor', 'first', 'last']);
     const val = (v) => (v === true ? '1' : v === false || v === 0 || v === '' ? null : String(v));
     const facts = [...g.families.flatMap((f, i) => Object.entries(f).filter(([k, v]) => !skip.has(k) && val(v)).map(([k, v]) => `    { ${i}, "", ${q(k)}, ${q(val(v))} },`)),
         ...g.chips.flatMap((ch) => Object.entries(ch).filter(([k, v]) => !skip.has(k) && val(v)).map(([k, v]) => `    { -1, ${q(ch.name)}, ${q(k)}, ${q(val(v))} },`))];
-    const src = (r) => (isRelease(r) ? 'release' : `pin:${r.source.pin}#${r.source.key}`);
+    const src = (r) => (isRelease(r) ? 'release' : `pin:${r.source.pin}#${[r.source.key, r.source.part].filter(Boolean).join('.')}`);   // the path AT the member map
     const prov = (r) => (isRelease(r) ? (r.install === 'required' ? 'required' : 'offer') : r.provision);
     return [`// ${CHEAD}`, '// The component catalogue (CM1): every row of schema/components.json in apply order, and the named facts its applies',
         '// selectors read (every schema/gpu.json family / chip column; a chip row wins over its family\'s). Read by logic/components/components.h.',
@@ -435,18 +484,20 @@ function genCatalogueH(c) {
         `enum class Type { ${c.catalogue.type.map(up).join(', ')} };`, `enum class Provision { ${c.catalogue.provision.map(up).join(', ')} };`,
         '// needs, package, unlocks: "|"-separated; fact: "col" or "col=value"; an unlock "@col" = the unlock named by that fact\'s value',
         '// community: a community port or unlock (Setup\'s -ExperimentalExtras No removes every such row by the user)',
-        '// folder: install-root relative, "/"-separated; overrides: the release row whose paths it swaps (no folder of its own)',
-        'struct Item { const char* id; Type type; Provision provision; const char* needs; const char* fact; const char* package; const char* unlocks; const char* source; bool community; const char* folder; const char* overrides; };',
+        '// folder: install-root relative, "/"-separated; overrides: the release row whose paths it swaps (no folder of its own); name: the plain words a user reads',
+        'struct Item { const char* id; Type type; Provision provision; const char* needs; const char* fact; const char* package; const char* unlocks; const char* source; bool community; const char* folder; const char* overrides; const char* name; };',
         'inline constexpr Item kCatalogue[] = {',
-        ...c.components.map((r) => { const a = r.applies || {}; return `    { ${q(r.id)}, Type::${up(r.type)}, Provision::${up(prov(r))}, ${q(r.requires.join('|'))}, ${q(a.fact || '')}, ${q((a.package || []).join('|'))}, ${q((a.unlocks || []).join('|'))}, ${q(src(r))}, ${!!r.community}, ${q(r.folder || '')}, ${q(r.overrides || '')} },`; }),
-        '};', `inline constexpr const char* kPinsFolder = ${q(c.components.find((r) => r.id === c.pins).folder)};   // the pin files' folder (components.json pins)`, '// family >= 0: that family\'s row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)',
+        ...c.components.map((r) => { const a = r.applies || {}; return `    { ${q(r.id)}, Type::${up(r.type)}, Provision::${up(prov(r))}, ${q(r.requires.join('|'))}, ${q(a.fact || '')}, ${q((a.package || []).join('|'))}, ${q((a.unlocks || []).join('|'))}, ${q(src(r))}, ${!!r.community}, ${q(r.folder || '')}, ${q(r.overrides || '')}, ${q(r.name)} },`; }),
+        '};', `inline constexpr const char* kPinsFolder = ${q(c.components.find((r) => r.id === c.pins).folder)};   // the pin files' folder (components.json pins)`,
+        `// the install-state store's files (names.json installRoot.store; Setup's uninstall removes installRoot.files, which lists them)`,
+        `inline constexpr const char* kStateFile = ${q(store + '.json')}, * kLockFile = ${q(store + '.lock')};`, '// family >= 0: that family\'s row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)',
         'struct Fact { int family; const char* chip; const char* key; const char* value; };', 'inline constexpr Fact kFacts[] = {', ...facts, '};', '',
         '} }  // namespace pm::components', ''].join('\n');
 }
 
 function generate(j, p = loadPlayers(), c = loadComponents()) {
     return { [OUT.h]: genH(j), [OUT.ps1]: genPs1(j), [OUT.sh]: genSh(j), [OUT.ch]: genC(j), [OUT.cmake]: genCmake(j),
-        [OUT.ph]: genPlayersH(p), [OUT.pps1]: genPlayersPs1(p), [OUT.psh]: genPlayersSh(p), [OUT.comp]: genComponentsH(c), [OUT.cat]: genCatalogueH(c), [OUT.js]: genJs(j) };
+        [OUT.ph]: genPlayersH(p), [OUT.pps1]: genPlayersPs1(p), [OUT.psh]: genPlayersSh(p), [OUT.comp]: genComponentsH(c), [OUT.cat]: genCatalogueH(c, j.installRoot.store), [OUT.pins]: genPins(c), [OUT.js]: genJs(j) };
 }
 
 // ---- settings table (schema/settings.json): a descriptor array plus four templates over the settings struct type

@@ -681,8 +681,13 @@ function Get-UserChoices {
     $c -join ','
 }
 function Test-ComponentPicked([string]$id) { [bool]@((Get-ComponentPlan).want | Where-Object id -eq $id).Count }
-# the wanted rows' parts, by their pin key's last name (helixsr-* -> Fg, Fsr4Lite, Fsr4Full), in catalogue order
-function Get-WantedParts([string]$like) { @((Get-ComponentPlan).want | Where-Object id -like $like | ForEach-Object { ($_.source -split '\.')[-1] }) }
+# the parts of the rows wanted on their own (not pulled by a row that requires them), by the last name of their member map (source
+# "pin:<pin>#<key>.<part>"; helixsr-* -> Fg, Fsr4Lite, Fsr4Full), in catalogue order
+function Get-WantedParts([string]$like) { @((Get-ComponentPlan).want | Where-Object { $_.id -like $like -and -not $_.requiredBy } | ForEach-Object { ($_.source -split '\.')[-1] }) }
+# the member maps of every wanted row (pulled ones too: helixsr-common), each the source's path walked in the runtime pins, in catalogue order
+function Get-WantedMaps([string]$like) {
+    @((Get-ComponentPlan).want | Where-Object id -like $like | ForEach-Object { $m = $pinsJson; foreach ($k in ($_.source -split '#')[1] -split '\.') { $m = $m.$k }; $m })
+}
 function Add-XessSdk([string]$dest) {
     if (-not (Test-ComponentPicked 'xess')) { return }
     $fetch = Join-Path $PSScriptRoot 'xess-fetch.ps1'
@@ -734,9 +739,7 @@ function Add-DlssgPort([string]$dest) {
     if (-not (Test-Path -LiteralPath $rt)) { Warn "The $port is not installed: it needs the DLSS-G runtime $($pin.runtime.version) in $rt, which this runtime package lacks"; return }
     Step "DLSS frame generation for RTX 20 / GTX 16 / RTX 30 ($port), from its GitHub release, pinned"
     $cache = Join-Path $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) "dlssg-port-$($pin.version)"
-    $row = @{ Url = $pin.zip.url; Pin = "$($pin.zip.sha256) $($pin.zip.size)"; Members = @{} }   # the port's own files (the pin's backend, kernels, texts)
-    foreach ($f in @($pin.backend, $pin.kernels) + @($pin.texts)) { $row.Members[$f.path] = "$($f.sha256) $($f.size)" }
-    $err = Save-PinnedMembers $row $target $cache
+    $err = Save-PinnedMembers (Get-PinnedRow $pin.zip @($pin.zip.files)) $target $cache   # the port's own files (zip.files)
     if ($err) { Warn "Community DLSS-G port not installed ($err): the other frame generation methods stay" }
     else {
         Info 'The community DLSS-G port turns on after a self-test on your card (during the first videos with DLSS-G)'
@@ -798,7 +801,7 @@ function Add-HelixSr([string]$dest) {
     if ($DryRun) { Dry "would add HelixSR $($h.version) ($($parts -join ', '); pinned) in $target"; return }
     if (@($parts -match '^Fsr4').Count -and -not (Test-Path -LiteralPath $loader)) { Warn "HelixSR not installed (HLX FSR 4 needs AMD's FidelityFX loader, $loader): the other methods stay"; return }
     Step "HelixSR $($h.version) ($($parts -join ', ')), community work, from its GitHub release, pinned"
-    $err = Save-PinnedMembers (Get-PinnedRow $h @(@('Common') + $parts | ForEach-Object { $h.parts.$_ })) $target (Join-Path $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) "helixsr-$($h.version)")
+    $err = Save-PinnedMembers (Get-PinnedRow $h @(Get-WantedMaps 'helixsr-*')) $target (Join-Path $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) "helixsr-$($h.version)")
     foreach ($d in @('fsr4-full', 'fsr4' | Where-Object { -not $err -and (Test-Path -LiteralPath (Join-Path $target $_)) })) {   # the loader follows the runtime's copy
         $to = Join-Path $target "$d\amd_fidelityfx_loader_dx12.dll"
         if (-not (Test-PinnedFile $to (Get-Sha256 $loader))) { try { Copy-Item -LiteralPath $loader $to -Force -ErrorAction Stop } catch { $err = "AMD's loader could not be placed in $d" } }
@@ -877,9 +880,9 @@ function Get-RuntimeAddons {
     @([pscustomobject]@{ Name = 'XeSS'; Want = $ids -contains 'xess'; Needs = @(); Has = @('runtime_local\intel\experimental\libxess.dll'); Add = 'Add-XessSdk' }
       [pscustomobject]@{ Name = 'ZLUDA VSR'; Want = $ids -contains 'zluda-vsr'; Needs = @(); Has = @('runtime\zluda-vsr\nvngx_vsr.dll'); Add = 'Add-ZludaVsrFile' }
       [pscustomobject]@{ Name = "DLSS-G port ($u)"; Want = [bool]$p; Needs = @(if ($p) { 'runtime\experimental\' + ($p.runtime.path -replace '/', '\') })
-                         Has = @(if ($p) { @($p.backend, $p.kernels) + @($p.texts) | ForEach-Object { "$pd\$($_.path -replace '/', '\')" } }); Add = 'Add-DlssgPort' }
+                         Has = @(if ($p) { $p.zip.files.PSObject.Properties.Name | ForEach-Object { "$pd\$($_ -replace '/', '\')" } }); Add = 'Add-DlssgPort' }
       [pscustomobject]@{ Name = "HelixSR $($hx -join ' ')"; Want = [bool]$hx.Count; Needs = @(if ($hx -match '^Fsr4') { 'runtime_local\amd\fidelityfx\amd_fidelityfx_loader_dx12.dll' })
-                         Has = @(@('Common') + $hx | ForEach-Object { $pinsJson.HelixSR.parts.$_.PSObject.Properties.Name } | ForEach-Object { "runtime_local\community\helixsr\$($_ -replace '/', '\')" }); Add = 'Add-HelixSr' })
+                         Has = @(Get-WantedMaps 'helixsr-*' | ForEach-Object { $_.PSObject.Properties.Name } | ForEach-Object { "runtime_local\community\helixsr\$($_ -replace '/', '\')" }); Add = 'Add-HelixSr' })
 }
 function Get-MissingAddons([string]$dir) {
     $absent = { param($rel) @($rel | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dir $_)) }).Count }
