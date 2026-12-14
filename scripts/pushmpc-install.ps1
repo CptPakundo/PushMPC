@@ -638,7 +638,7 @@ function Invoke-PlexSwap([string]$verb) {
 # without elevation); else they are set up again, and only then Windows asks for administrator permission (a normal UAC
 # prompt). When that is declined, recheck-declined.txt keeps it from asking again for a week (Setup's Repair clears it).
 # Earlier builds used logon tasks with the highest rights for this; Remove-LegacyTasks takes them out.
-$RecheckDeclined = Join-Path $InstallDir 'recheck-declined.txt'
+$RecheckDeclined = Join-Path $InstallDir $PmInstallRoot.kRecheckDeclinedTxt
 function Test-RecheckDeclined { (Test-Path -LiteralPath $RecheckDeclined) -and ((Get-Item -LiteralPath $RecheckDeclined).LastWriteTime -gt (Get-Date).AddDays(-7)) }
 function Set-RecheckDeclined { if (-not $DryRun) { try { Set-Content -LiteralPath $RecheckDeclined -Value (Get-Date).ToString('s') -Encoding ASCII } catch { } } }
 # the logon tasks of earlier builds (highest rights, a script in this user-writable folder): removed at install and
@@ -1213,7 +1213,7 @@ switch ($Action) {
         if ($plexNew -and $rc -eq 0) { Info 'Plex: the new proxy files go into Plex the next time a PushMPC player starts' }
     }
 
-    'apply-pending' { if (-not (Test-Path (Join-Path $InstallDir 'pending.json'))) { Info 'Nothing pending.' } else { $null = Invoke-PendingApply } }
+    'apply-pending' { if (-not (Test-Path (Join-Path $InstallDir $PmInstallRoot.kPendingJson))) { Info 'Nothing pending.' } else { $null = Invoke-PendingApply } }
 
     'rollback' {
         $prev = Join-Path $InstallDir "previous\$Component"
@@ -1437,7 +1437,7 @@ switch ($Action) {
         if (Test-Path $reg) { Info "registered: $((Get-ItemProperty $reg).'(default)')" } else { Info 'registered: no' }
         $e = Get-MpcEntries | Where-Object { $_.Props.CLSID -eq $FilterClsid }
         if ($e) { Info "MPC-HC entry: $($e.Name) (enabled $($e.Props.Enabled), load type $($e.Props.LoadType): 0 = Prefer)" } else { Info 'MPC-HC entry: none' }
-        if (Test-Path (Join-Path $InstallDir 'pending.json')) { Warn 'An update is waiting for MPC-HC to close (apply-pending).' }
+        if (Test-Path (Join-Path $InstallDir $PmInstallRoot.kPendingJson)) { Warn 'An update is waiting for MPC-HC to close (apply-pending).' }
         if ($st.disabledVapourSynth) { Info "SVP's VapourSynth entry $($st.disabledVapourSynth) was disabled by this installer (enabled again on uninstall)." }
         $be = Find-MpcBeExe
         if (-not $be) { Info 'MPC-BE: not installed' }

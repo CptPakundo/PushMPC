@@ -906,7 +906,7 @@ function Get-InstalledRuntimeVendor {
 # Before a runtime swap (update, the updater's prepare-runtime): a choices record without a vendor gets the installed runtime's
 # vendor written into state.json, so a later Repair on the new runtime knows the choices were made for the other card.
 function Set-ChoicesVendor {
-    if ($DryRun -or -not (Test-Path (Join-Path $InstallDir 'state.json'))) { return }
+    if ($DryRun -or -not (Test-Path (Join-Path $InstallDir $PmInstallRoot.kStateJson))) { return }
     try {   # never stops an update: without the stamp a later Repair only keeps the earlier choices
         $state = Read-State
         $c = Get-StateValue $state 'choices'
@@ -1394,7 +1394,7 @@ function Get-Holders([string]$dir) {
 # stops Setup: what stands whole in front of the cut is kept, the rest is read off what is installed (an entry or folder of ours is known by
 # its CLSID, its manifest or its script). Only which of SVP's filters Setup switched off, the choices and the empty keys it made are lost then.
 function Read-State {
-    $p = Join-Path $InstallDir 'state.json'
+    $p = Join-Path $InstallDir $PmInstallRoot.kStateJson
     $there = Test-Path -LiteralPath $p; $text = if ($there) { [IO.File]::ReadAllText($p) } else { '' }
     try { $s = ConvertFrom-Json $text; if ($s -is [pscustomobject]) { return $s } } catch { }
     $s = [pscustomobject]@{}; $l = $text -split '\r?\n'
@@ -1421,7 +1421,7 @@ function Read-State {
     }
     return $s
 }
-function Write-State($s) { if (-not $DryRun) { Write-Whole (Join-Path $InstallDir 'state.json') "$($s | ConvertTo-Json)`r`n" ([Text.Encoding]::UTF8) } }   # with a BOM: an older Setup reads it with Get-Content
+function Write-State($s) { if (-not $DryRun) { Write-Whole (Join-Path $InstallDir $PmInstallRoot.kStateJson) "$($s | ConvertTo-Json)`r`n" ([Text.Encoding]::UTF8) } }   # with a BOM: an older Setup reads it with Get-Content
 function Set-StateValue($state, [string]$name, $value) { $state | Add-Member -NotePropertyName $name -NotePropertyValue $value -Force }
 function Get-StateValue($state, [string]$name) { if ($state.PSObject.Properties[$name]) { return $state.$name }; return '' }
 # ------------------------------------------------------------------------------------------------ Auto plan (Setup's engine choice)
@@ -1755,7 +1755,7 @@ function Write-PmmlChoice($p, $state) {
 }
 function Save-AutoPlan($p) {
     if ($DryRun) { return }
-    $p | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $InstallDir 'auto-plan.json') -Encoding UTF8
+    $p | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $InstallDir $PmInstallRoot.kAutoPlanJson) -Encoding UTF8
 }
 # ------------------------------------------------------------------------------------------------ the one apply path
 # install, update, apply-pending, rollback and the mpv route's vsplugin: PushMpcUpdater.exe --apply installs pending.json's entries (every file's SHA-256, the swap
@@ -1767,7 +1767,7 @@ function Save-AutoPlan($p) {
 # -Setup (Setup's own units, id=version|...): a waiting unit Setup carries a same or newer version of is dropped, and a failed
 # one is rolled back and dropped (a warning, Setup goes on).
 function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now, [string]$Setup, [switch]$Install) {
-    if ($Alone -and (Test-Path (Join-Path $InstallDir 'pending.json'))) { return 3 }
+    if ($Alone -and (Test-Path (Join-Path $InstallDir $PmInstallRoot.kPendingJson))) { return 3 }
     if ($DryRun) { Dry "would put $(($entries | ForEach-Object name) -join ', ') in pending.json and run PushMpcUpdater.exe --apply"; return -1 }
     $tool = @((Join-Path $InstallDir 'PushMpcUpdater.exe'), (Join-Path $InstallDir 'filter\PushMpcUpdater.exe')) | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $tool) { Fail 'PushMpcUpdater.exe is not installed: run Setup again to repair PushMPC.' }
@@ -1780,7 +1780,7 @@ function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now, [
             Copy-Item $e.staging $to -Recurse; $e.staging = $to
         }
     }
-    Write-Whole (Join-Path $InstallDir 'pending.json') (ConvertTo-Json -InputObject @($entries))
+    Write-Whole (Join-Path $InstallDir $PmInstallRoot.kPendingJson) (ConvertTo-Json -InputObject @($entries))
     $a = @('--apply', '--install-dir', "`"$InstallDir`"") + @(if ($NoRegister) { '--no-register' }) +
          @(if ($Install) { '--setup' }) + @(if ($Setup) { '--superseded-by', "`"$Setup`"" })
     $st = Get-ItemProperty $UpdKey -ErrorAction SilentlyContinue
@@ -1789,7 +1789,7 @@ function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now, [
     if ($rc -ne 0 -and $rc -ne 2 -and $Setup) { Warn "$UpdMessage The waiting update was dropped; Setup installs its own." }
     elseif ($rc -ne 0 -and $rc -ne 2) { Fail "$UpdMessage (updater exit $rc)" }
     if ($rc -eq 2 -and $Now) {
-        Remove-Item (@(Join-Path $InstallDir 'pending.json') + @($entries | ForEach-Object staging)) -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item (@(Join-Path $InstallDir $PmInstallRoot.kPendingJson) + @($entries | ForEach-Object staging)) -Recurse -Force -ErrorAction SilentlyContinue
         foreach ($n in 'Status', 'Message', 'AvailableVersion') { if ($null -ne $st.$n) { Set-ItemProperty $UpdKey $n $st.$n } else { Remove-ItemProperty $UpdKey $n -ErrorAction SilentlyContinue } }
         Fail "PushMPC is $(if ($UpdMessage -match '\((in use by .+)\)\.$') { $Matches[1] } else { 'in use' }): close it first, then try again."
     }
@@ -1798,7 +1798,7 @@ function Invoke-UpdaterApply([object[]]$entries, [switch]$Alone, [switch]$Now, [
 # what pending.json holds (apply-pending; -First: Setup and mpv-apply run it before their own apply, which must not write
 # over a waiting update, so a held one stops them)
 function Invoke-PendingApply([switch]$First, [string]$Setup) {
-    $p = Join-Path $InstallDir 'pending.json'
+    $p = Join-Path $InstallDir $PmInstallRoot.kPendingJson
     if (-not (Test-Path $p)) { return 0 }
     # (Windows PowerShell 5.1's ConvertFrom-Json returns a JSON array as one object: unrolled)
     $rc = Invoke-UpdaterApply @(Read-Json $p | ForEach-Object { $_ }) -Setup $Setup

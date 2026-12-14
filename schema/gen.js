@@ -175,9 +175,9 @@ function genPs1(j) {
     const L = [`# ${HEAD}`, '# Dot-source: . "$PSScriptRoot\\pm_names.ps1"; then $PmNames.kRegRoot etc.', '$PmNames = [ordered]@{'];
     for (const list of Object.values(j.groups)) for (const e of list) L.push(`    ${e.id} = ${psEsc(e.value)}`);
     L.push(`    kEnvPrefix = ${psEsc(j.env.prefix)}`);
-    L.push('}', '# the files PushMPC writes in its install root (names.json installRoot.files): Setup\'s uninstall removes exactly these', '$PmInstallFiles = @(');
-    for (const f of j.installRoot.files) L.push(`    ${psEsc(f)}`);
-    L.push(')', '# what travels with the installer (names.json ship: paths from scripts/, laid out flat in $PmShipFolder)', `$PmShipFolder = ${psEsc(j.ship.folder)}`, '$PmShipFiles = @(');
+    L.push('}', '# the files PushMPC writes in its install root (names.json installRoot.files; k<Name> as in logic/install_root.h): Setup\'s uninstall removes exactly these', '$PmInstallRoot = [ordered]@{');
+    for (const f of j.installRoot.files) L.push(`    ${rootId(f)} = ${psEsc(f)}`);
+    L.push('}', '$PmInstallFiles = @($PmInstallRoot.Values)', '# what travels with the installer (names.json ship: paths from scripts/, laid out flat in $PmShipFolder)', `$PmShipFolder = ${psEsc(j.ship.folder)}`, '$PmShipFiles = @(');
     for (const f of j.ship.files) L.push(`    ${psEsc(f)}`);
     L.push(')');
     L.push('$PmEnvNames = @(');

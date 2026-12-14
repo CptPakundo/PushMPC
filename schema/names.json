@@ -93,7 +93,7 @@
     "store": "components-state",
     "files": ["state.json", "state.json.new", "pending.json", "pending.json.new", "pending.json.tmp", "auto-plan.json", "recheck-declined.txt",
       "components-state.json", "components-state.json.new", "components-state.json.bak", "components-state.lock"],
-    "handSites": { "scripts/pm_install.ps1": 8, "scripts/pushmpc-install.ps1": 3, "scripts/pushmpc-libmpv.ps1": 1, "scripts/pushmpc-plex.ps1": 1,
+    "handSites": { "scripts/pushmpc-libmpv.ps1": 1, "scripts/pushmpc-plex.ps1": 1,
       "scripts/test-autoplan.ps1": 2, "scripts/test-mpcbe-install.ps1": 2, "scripts/test-mpv-install.ps1": 1, "tests/e2e/updater-sandbox.py": 14 }
   },
   "ship": {

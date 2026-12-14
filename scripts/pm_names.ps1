@@ -80,20 +80,21 @@ $PmNames = [ordered]@{
     kProductName = 'PushMPC'
     kEnvPrefix = 'PUSHMPC_'
 }
-# the files PushMPC writes in its install root (names.json installRoot.files): Setup's uninstall removes exactly these
-$PmInstallFiles = @(
-    'state.json'
-    'state.json.new'
-    'pending.json'
-    'pending.json.new'
-    'pending.json.tmp'
-    'auto-plan.json'
-    'recheck-declined.txt'
-    'components-state.json'
-    'components-state.json.new'
-    'components-state.json.bak'
-    'components-state.lock'
-)
+# the files PushMPC writes in its install root (names.json installRoot.files; k<Name> as in logic/install_root.h): Setup's uninstall removes exactly these
+$PmInstallRoot = [ordered]@{
+    kStateJson = 'state.json'
+    kStateJsonNew = 'state.json.new'
+    kPendingJson = 'pending.json'
+    kPendingJsonNew = 'pending.json.new'
+    kPendingJsonTmp = 'pending.json.tmp'
+    kAutoPlanJson = 'auto-plan.json'
+    kRecheckDeclinedTxt = 'recheck-declined.txt'
+    kComponentsStateJson = 'components-state.json'
+    kComponentsStateJsonNew = 'components-state.json.new'
+    kComponentsStateJsonBak = 'components-state.json.bak'
+    kComponentsStateLock = 'components-state.lock'
+}
+$PmInstallFiles = @($PmInstallRoot.Values)
 # what travels with the installer (names.json ship: paths from scripts/, laid out flat in $PmShipFolder)
 $PmShipFolder = 'filter'
 $PmShipFiles = @(
