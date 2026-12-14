@@ -159,10 +159,18 @@ def soname_links(dest: Path, files: list[str]) -> list[str]:
     return added
 
 
+def host_platform() -> str:
+    """This machine's key in the pin's platform tables (Python's own architecture)."""
+    import platform
+    os_key = {"Darwin": "osx", "Linux": "linux", "Windows": "win"}[platform.system()]
+    arch = {"x86_64": "x64", "amd64": "x64", "arm64": "arm64", "aarch64": "arm64"}[platform.machine().lower()]
+    return f"{os_key}-{arch}"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pin", required=True)
-    ap.add_argument("--platform", required=True, help="win-x64, win-arm64, linux-x64, linux-arm64, osx-arm64, osx-x64")
+    ap.add_argument("--platform", required=True, help="win-x64, win-arm64, linux-x64, linux-arm64, osx-arm64, osx-x64, host")
     ap.add_argument("--out", required=True)
     ap.add_argument("--cache")
     ap.add_argument("--flavors", default="core")
@@ -178,7 +186,7 @@ def main() -> int:
     out = Path(a.out).resolve()
     cache = Path(a.cache).resolve() if a.cache else out / "download"
     cache.mkdir(parents=True, exist_ok=True)
-    plat = a.platform
+    plat = host_platform() if a.platform == "host" else a.platform
     record: dict = {"platform": plat, "ort": {}, "eps": {}, "ncnn": None}
 
     for flavor in [f for f in a.flavors.split(",") if f]:

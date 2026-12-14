@@ -20,35 +20,26 @@ class Pushmpc < Formula
   license "GPL-3.0-or-later"
   head "https://github.com/CptPakundo/PushMPC.git", branch: "main"
 
-  # the FFmpeg majors Homebrew bottles besides its ffmpeg, for the IINA bridge's extra builds: only the names this
-  # Homebrew knows (a Homebrew from before ffmpeg@8, whose ffmpeg was 8, had none: apple run 45971462911 on
-  # macos-15-intel; a later one may drop ffmpeg@4). Its own ffmpeg covers the newest major either way.
-  IINA_FFMPEG_EXTRA = %w[ffmpeg@4 ffmpeg@6 ffmpeg@7 ffmpeg@8].select do |f|
-    Formulary.factory(f)
-    true
-  rescue FormulaUnavailableError
-    false
-  end.freeze
+  # the IINA bridge (macOS), one build per FFmpeg major, so apps that bundle an older FFmpeg (Stremio 5.1: FFmpeg 7)
+  # get theirs: FFmpeg's source at the commits routes/mpv/pins.json pins, headers only, made at build time.
+  # tag => [commit, sha256 of GitHub's archive of it]; the first is the default bridge (pushmpc-iina.so).
+  IINA_FFMPEG = {
+    "n9.1"   => ["74e4393595cf2b5857f0da925c4e0dd74ea306e5", "4ae3618b0d38a14bb8f86a6b90de63c4b6b55d4de8e812a4900d07d2188b54de"],
+    "n4.4.9" => ["35a9fd4a68569d2ec99ae99b844110666cb5ad91", "30f554a131b2e612fb020bc92210e1151a78419e5f59fd34c92df62c3db50979"],
+    "n6.1.7" => ["64f08760e20e4b48b5278f1cc1f8829f3c198f5c", "208a9fa8baadd5d073c7cacd355236e62d33a6613418aa7aacdcd01fe00c8c8f"],
+    "n7.1.6" => ["bfc1195a2bc9b3d88cd4d1fddfb23193a6ef08ee", "f8202df32ea5d4aa072231ca84c68cb89a6e8f001c516b5e30578cf539b32f94"],
+    "n8.1.4" => ["b591b1fc0f69af869a2462963b96ef8aeeb456b6", "f34ccabe4e1b072145c5aedfc91cfa7df76b87c1ff43b0e1970eb373d0bde003"],
+  }.freeze
 
   depends_on "cmake" => :build
   depends_on "pkgconf" => :build
   # Homebrew's mpv is built with VapourSynth (it depends on the vapoursynth formula)
-  depends_on "ffmpeg" # headers for the IINA bridge (mpv depends on it anyway)
   depends_on "mpv"
-  # PushFlow (RIFE) through pmml, the plugin's ml backend: Homebrew's ONNX Runtime (built with CoreML on macOS)
-  depends_on "onnxruntime"
   depends_on "vapoursynth"
   # capture mode on macOS (pushmpc-capture: QuickTime Player, Infuse, browsers): its shaders, and Vulkan on Metal;
   # the portable GPU engine's Vulkan driver (Apple silicon and Intel Macs): the engine finds Homebrew's
   # libMoltenVK.dylib by itself
   on_macos do
-    # the IINA bridge for apps that bundle an older FFmpeg (Stremio 5.1: FFmpeg 7): headers only, at build time; the
-    # versioned FFmpeg formulae this Homebrew knows (IINA_FFMPEG_EXTRA), one line each (an on_macos block takes no
-    # loop)
-    depends_on "ffmpeg@4" => :build if IINA_FFMPEG_EXTRA.include?("ffmpeg@4")
-    depends_on "ffmpeg@6" => :build if IINA_FFMPEG_EXTRA.include?("ffmpeg@6")
-    depends_on "ffmpeg@7" => :build if IINA_FFMPEG_EXTRA.include?("ffmpeg@7")
-    depends_on "ffmpeg@8" => :build if IINA_FFMPEG_EXTRA.include?("ffmpeg@8")
     depends_on "glslang" => :build
     depends_on "molten-vk"
 
@@ -73,6 +64,20 @@ class Pushmpc < Formula
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
     # <<< kodi-mac
+  end
+
+  IINA_FFMPEG.each do |tag, (commit, sha)|
+    resource "ffmpeg-#{tag}" do
+      url "https://github.com/FFmpeg/FFmpeg/archive/#{commit}.tar.gz"
+      sha256 sha
+    end
+  end
+
+  # the ml backend's ONNX Runtime C API headers: the core package scripts/ml-runtime-pin.json pins (the same headers
+  # on every platform; the runtime itself is fetched for this machine by pushmpc-setup from the same pin)
+  resource "onnxruntime-headers" do
+    url "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.30.0/microsoft.ml.onnxruntime.1.30.0.nupkg"
+    sha256 "30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2"
   end
 
   # pmml's graphs (pmml/scripts/make_graphs.py output, GPL-3.0), a release asset: release.yml builds it; at release
@@ -145,21 +150,33 @@ class Pushmpc < Formula
     ohai "VapourSynth headers: #{inc}"
 
     apple = OS.mac? ? "ON" : "OFF"
-    # macOS: also the IINA bridge (pushmpc-iina.so, an mpv C plugin), built against Homebrew's FFmpeg and mpv headers,
-    # and once more for each older FFmpeg major Homebrew bottles (ffmpeg@4, @6, @7, @8; @5 is deprecated there):
+    # macOS: also the IINA bridge (pushmpc-iina.so, an mpv C plugin), built against mpv's headers and each pinned
+    # FFmpeg's (IINA_FFMPEG; FFmpeg's own configure + install-headers, no library built):
     # pushmpc-iina-av<libavutil major>.so; a bridge
     # refuses to patch anything when the app's FFmpeg majors differ from its own, so pushmpc-apps-mac.sh picks per app
     bridge = if OS.mac?
-      iina_ffmpeg_includes = IINA_FFMPEG_EXTRA.map { |f| formula_opt_include(f) }.join(";")
-      ["-DPUSHMPC_IINA_BRIDGE=ON", "-DFFMPEG_INCLUDE=#{formula_opt_include("ffmpeg")}",
+      ffinc = IINA_FFMPEG.keys.map do |tag|
+        hdr = buildpath/"ffmpeg-headers/#{tag}"
+        resource("ffmpeg-#{tag}").stage do
+          system "./configure", "--prefix=#{hdr}", "--disable-everything", "--disable-programs", "--disable-doc",
+                 "--disable-asm", "--disable-autodetect"
+          system "make", "install-headers"
+        end
+        hdr/"include"
+      end
+      ["-DPUSHMPC_IINA_BRIDGE=ON", "-DFFMPEG_INCLUDE=#{ffinc.first}",
        "-DMPV_INCLUDE=#{formula_opt_include("mpv")}",
-       "-DPUSHMPC_IINA_FFMPEG_INCLUDES=#{iina_ffmpeg_includes}"]
+       "-DPUSHMPC_IINA_FFMPEG_INCLUDES=#{ffinc.drop(1).join(";")}"]
     else
       []
     end
-    # the ml backend: ONNX Runtime's C API headers from Homebrew's onnxruntime (loaded at run time, nothing linked)
-    ort = formula_opt_include("onnxruntime")
-    ort /= "onnxruntime" if (ort/"onnxruntime/onnxruntime_c_api.h").exist?
+    # the ml backend: ONNX Runtime's C API headers (loaded at run time, nothing linked); Homebrew stages a .nupkg as is
+    ort = buildpath/"ort-include"
+    resource("onnxruntime-headers").stage do
+      pkg = Dir["*.nupkg"].first
+      system "/usr/bin/unzip", "-q", "-o", pkg, "build/native/include/*" if pkg
+      ort.install Dir["build/native/include/*.h"]
+    end
     # the portable GPU engine (Vulkan: MoltenVK on macOS): the pinned headers and volk, the checked-in SPIR-V
     gpu = buildpath/"gpu-deps"
     resource("vulkan-headers").stage(gpu/"vulkan-headers")
@@ -260,8 +277,8 @@ class Pushmpc < Formula
       resource("kodi-mac").stage { system "tar", "-czf", pkgshare/"kodi-mac/pushmpc-kodi-mac.tar.gz", "." }
     end
     resource("pmml-graphs").stage { (pkgshare/"pmml/graphs").install Dir["*.onnx", "**/*.onnx"].uniq }
-    (pkgshare/"pmml").install "scripts/runtime-pins.json"
-    libexec.install "pmml/scripts/pmml-models.py"
+    (pkgshare/"pmml").install "scripts/runtime-pins.json", "scripts/ml-runtime-pin.json"
+    libexec.install "pmml/scripts/pmml-models.py", "pmml/scripts/fetch_runtime.py"
     # VFG-EMA's weight table (Experimental): packaging/homebrew/vfg-table.py makes the same cut as pmml_cli
     # vfg-weights --extract; pushmpc-setup links it into the pmml models folder, where pmml looks first
     vfg_py = formula_opt_bin(vs_python)/"python#{vs_python.delete_prefix("python@")}"
@@ -360,8 +377,8 @@ class Pushmpc < Formula
       #   IINA, VLC  on macOS, install also sets up IINA (the PushMPC plugin and the bridge into IINA's own player) and VLC
       #              (frame generation and FSR upscaling) when they are installed, each with a self-test; neither app
       #              is modified, and uninstall takes both out again
-      #   PushFlow   install also sets up PushFlow (RIFE) for the ml backend in ~/.local/share/pushmpc/pmml: Homebrew's ONNX
-      #              Runtime (CoreML), the graphs, and PushFlow's models from PushFPS's release (pinned, about 130 MB the
+      #   PushFlow   install also sets up PushFlow (RIFE) for the ml backend in ~/.local/share/pushmpc/pmml: the pinned ONNX
+      #              Runtime for this Mac (CoreML), the graphs, and PushFlow's models from PushFPS's release (pinned, about 130 MB the
       #              first time); --no-pmml skips it, uninstall removes it
       action=${1:-install}
       [ $# -gt 0 ] && shift
@@ -373,10 +390,12 @@ class Pushmpc < Formula
       done
       data=${XDG_DATA_HOME:-$HOME/.local/share}; pm="$data/pushmpc/pmml"
       if [ "$action" = install ] && [ "$pmml" = 1 ]; then
-        mkdir -p "$pm/ort/core" "$pm/models"
-        ln -sf "#{formula_opt_lib("onnxruntime")}/libonnxruntime.dylib" "$pm/ort/core/libonnxruntime.dylib"
+        mkdir -p "$pm/models"
         rm -rf "$pm/graphs"; ln -s "#{opt_pkgshare}/pmml/graphs" "$pm/graphs"
-        if "#{formula_opt_bin(vs_python)}/python#{vs_python.delete_prefix("python@")}" -I "#{opt_libexec}/pmml-models.py" "$pm/models" "#{opt_pkgshare}/pmml/runtime-pins.json" "$data/pushmpc/pmml-download"; then
+        py="#{formula_opt_bin(vs_python)}/python#{vs_python.delete_prefix("python@")}"
+        # ONNX Runtime for this machine from the project's pin (hash-checked): $pm/ort/core
+        if "$py" -I "#{opt_libexec}/fetch_runtime.py" --pin "#{opt_pkgshare}/pmml/ml-runtime-pin.json" --platform host --out "$pm" --cache "$data/pushmpc/pmml-download" --flavors core &&
+           "$py" -I "#{opt_libexec}/pmml-models.py" "$pm/models" "#{opt_pkgshare}/pmml/runtime-pins.json" "$data/pushmpc/pmml-download"; then
           echo "PushFlow for the ml backend: $pm"; : > "$pm/.pushmpc-setup"
           if [ -f "#{opt_pkgshare}/pmml/models/fgxema32.table" ]; then
             ln -sf "#{opt_pkgshare}/pmml/models/fgxema32.table" "$pm/models/fgxema32.table"

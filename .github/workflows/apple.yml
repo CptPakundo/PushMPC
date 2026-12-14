@@ -43,6 +43,14 @@ on:
         description: 'metal job only: probe | engine | recovery | mpv | iina | all'
         required: false
         default: 'all'
+      brew_runners:
+        description: 'homebrew only: the runners, a JSON list'
+        required: false
+        default: '["macos-15", "macos-15-intel"]'
+      brew_dry:
+        description: 'homebrew only: dry run (what brew would install for the formula, and what of it builds from source)'
+        type: boolean
+        default: false
 
 concurrency:
   group: apple-${{ github.ref }}
@@ -493,12 +501,53 @@ jobs:
             ${{ runner.temp }}/vslogs
             routes/vapoursynth/bin/pushmpc_vs.dylib
 
-  homebrew:
-    if: inputs.jobs == 'all' || contains(inputs.jobs, 'homebrew')
+  # the formula's dependency set (resolved from the formula itself), brew install --dry-run of it, mpv's tree, and every
+  # formula of the set's closure that has no bottle for this runner (builds from source) with its first requester
+  homebrew-dry:
+    if: inputs.brew_dry && (inputs.jobs == 'all' || contains(inputs.jobs, 'homebrew'))
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-15-intel]   # Apple silicon and Intel (MoltenVK on both; VideoToolbox interpolation needs Apple silicon)
+        runner: ${{ fromJSON(inputs.brew_runners) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          set -euo pipefail
+          brew tap pushmpc-ci/formula "$GITHUB_WORKSPACE"
+          set=$(brew deps --direct --include-build pushmpc-ci/formula/pushmpc | tr '\n' ' '); echo "set: $set"
+          brew install --dry-run $set
+          brew deps --tree mpv
+          tag=$(brew ruby -e 'puts Utils::Bottles.tag')
+          brew info --json=v2 --formula $(brew deps --union --include-build $set) $set | python3 -c '
+          import json, sys
+          tag, req, fs = sys.argv[1], sys.argv[2].split(), json.load(sys.stdin)["formulae"]
+          deps = {f["name"]: f.get("dependencies", []) + f.get("build_dependencies", []) for f in fs}
+          first = {}
+          for r in req:   # breadth-first: the first set member (then formula) that pulls each one
+              q = [r]
+              while q:
+                  n = q.pop(0)
+                  for d in deps.get(n, []):
+                      if d not in first and d not in req:
+                          first[d] = n; q.append(d)
+          src = sorted(f["name"] for f in fs if not f["installed"]
+                       and not set(f["bottle"].get("stable", {}).get("files", {})) & {tag, "all"})
+          print(f"from source on {tag}: {len(src)}")
+          for n in src: print("  " + n + "  <- " + first.get(n, "(set)"))' "$tag" "$set"
+          brew untap pushmpc-ci/formula
+
+  homebrew:
+    if: '!inputs.brew_dry && (inputs.jobs == ''all'' || contains(inputs.jobs, ''homebrew''))'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.brew_runners) }}   # Apple silicon and Intel (MoltenVK on both; VideoToolbox interpolation needs Apple silicon)
         # limits in minutes per runner: brew_min = the first install with bottles only (or all kegs back from the cache),
         # job_min = the job. Intel Macs are Homebrew Tier 3 since Sept 2026 (docs.brew.sh/Support-Tiers: no new bottles),
         # so what has no bottle there builds from source: kegs = the cache of those builds (the steps "Homebrew kegs"),
@@ -567,8 +616,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ffx=""; for f in ffmpeg@4 ffmpeg@6 ffmpeg@7 ffmpeg@8; do if brew info --formula "$f" >/dev/null 2>&1; then ffx="$ffx $f"; fi; done   # the ones this Homebrew knows (as the formula picks them)
-          echo "set=mpv ffmpeg$ffx vapoursynth cmake pkgconf onnxruntime" >> "$GITHUB_OUTPUT"   # ffmpeg@N: the IINA bridge's other FFmpeg majors
+          # the formula's own dependencies (a throw-away tap of the checkout)
+          brew tap pushmpc-ci/formula "$GITHUB_WORKSPACE"
+          echo "set=$(brew deps --direct --include-build pushmpc-ci/formula/pushmpc | tr '\n' ' ')" | tee -a "$GITHUB_OUTPUT"
+          brew untap pushmpc-ci/formula
 
       # Homebrew kegs (matrix.kegs): the kegs brew builds from source are cached as tar files, keyed by the versions brew
       # resolves (name, version, keg-only of the install set's closure, build dependencies included); a cached keg goes
