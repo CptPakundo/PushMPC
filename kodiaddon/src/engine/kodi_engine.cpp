@@ -219,7 +219,7 @@ public:
             if (it == cache.end()) it = cache.emplace(key, pmvs::gpu::CalibrateGpu(m_e)).first;
             m_stats.genMs = it->second.genMs;
             return pm::PortableCosts{ it->second.meMs, it->second.genMs };
-        }, pmvs::VrrActive));
+        }, pmvs::VrrActive), pm::policy::PortableLimitsOf(pm::policy::Default()));
         why = k.why;
         return k.k;
     }

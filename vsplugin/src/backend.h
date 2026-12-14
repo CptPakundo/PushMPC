@@ -29,6 +29,7 @@
 #include <string>
 #include <vector>
 #include "../../logic/auto/portable_k.h"   // DecidePortable: Auto's plan for the portable engines; kPortableMaxK; cadence.h
+#include "../../logic/auto/policy_set.h"   // PortableLimitsOf: the limits DecidePortable keeps to, from the preset data
 #include "../../logic/settings/settings_abi.h"   // PM_SMOOTHER_AUTO / _OFF
 #include "vrr_probe.h"   // LinuxVrrActive: VRR for Auto's cadence (DecidePortable callers)
 

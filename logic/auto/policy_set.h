@@ -129,6 +129,8 @@ inline const LadderOrder& OrderOf(Ref r)
     const Entry* e = EntryOf(r); return e ? e->order : none;
 }
 inline const LadderOrder& OrderOf(std::string_view id) { return OrderOf(Resolve(id)); }
+// K5: the portable engines' limits of a preset (portable_k.h DecidePortable); a route without a preset row passes Default()
+inline const PortableLimits& PortableLimitsOf(Ref r) { return OrderOf(r).policy.portable; }
 inline const std::string& IdOf(Ref r) { static const std::string none; const Entry* e = EntryOf(r); return e ? e->id : none; }
 // S20 (F-b, user card 12-14 "Short + tooltip"): the preset menu every host shows: the listed entries in Listed's order, each with its
 // label (its name; "<name> (not loaded)" when rejected) and, for a rejected one, the plain sentence the menu's tooltip carries: why,

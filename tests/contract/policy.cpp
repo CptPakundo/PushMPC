@@ -141,7 +141,9 @@ LOGIC_MODULE(policy) {
         {"bare e", Rep(vis, "\"format\": 1", "\"format\": e"), "bad token"},
         {"limit twice", Rep(vis, "\"limits\": []", "\"limits\": [{\"type\": \"upscale.level\", \"ceiling\": 0, \"floor\": 1}, {\"type\": \"upscale.level\", \"ceiling\": 1, \"floor\": 2}]"), "limit upscale.level: listed twice"},
         {"hold twice", Rep(Rep(vis, "\"readOnly\": true", "\"readOnly\": false"), "\"holds\": []", "\"holds\": [{\"type\": \"nr.size\", \"spareMs\": 1}, {\"type\": \"nr.size\", \"spareMs\": \"auto\"}]"), "policy hold nr.size: listed twice"},
-        {"provider on a levelled setting", Rep(vis, down, "\"down\": [{\"step\": \"upscale.level\", \"from\": \"nvidia.vsr\", \"to\": \"amd.fsr\"}, {\"block\": \"upscale.anime\"}"), "takes tiers"},
+        {"portable value missing", [&] { std::string s = vis; const size_t a = s.find("{\"name\": \"share\""); return a == std::string::npos ? std::string() : s.erase(a, s.find('\n', a) + 1 - a); }(),
+         "The limit 'share' (in portable) is missing"},
+        {"provider on a levelled setting",Rep(vis, down, "\"down\": [{\"step\": \"upscale.level\", \"from\": \"nvidia.vsr\", \"to\": \"amd.fsr\"}, {\"block\": \"upscale.anime\"}"), "takes tiers"},
     };
     for (auto& b : bad) {
         Policy x;

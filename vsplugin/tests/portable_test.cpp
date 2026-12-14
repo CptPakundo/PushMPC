@@ -206,13 +206,13 @@ static void TestSelect()
 // Auto's plan (logic/auto/portable_k.h) from the facts the rows below name in this order
 static pm::PortablePlan Decide(int smoother, double fps, double hz, int h, double pairMs, double genMs, bool gpu = false, double showMs = -1, int vrr = -1)
 {
-    return pm::DecidePortable({ smoother, fps, hz, h, vrr, gpu, showMs, false, pairMs, genMs });
+    return pm::DecidePortable({ smoother, fps, hz, h, vrr, gpu, showMs, false, pairMs, genMs }, pm::policy::PortableLimitsOf(pm::policy::Default()));
 }
 
 static void TestBudget()
 {
     // capture renders any timestep per refresh: K1's measured fits fact (2.8 + 2 x 5.6 = 14.0 of 25.0 ms) plans every refresh, not x2
-    const auto e = pm::DecidePortable({ 0, 23.976, 60, 1080, -1, false, -1, true, 2.8, 5.6 });
+    const auto e = pm::DecidePortable({ 0, 23.976, 60, 1080, -1, false, -1, true, 2.8, 5.6 }, pm::policy::PortableLimitsOf(pm::policy::Default()));
     CHECK(e.mode == pm::PortablePlan::EveryRefresh, "capture facts: every refresh, not x2 (mode %d, k %d)", int(e.mode), e.k);
     // 1080p23.976 on 240 Hz: display x10; cost 8 + (k - 1) x 3: x6 fits (8 + 15 = 23 <= 25.0), x7 does not; at a fixed 240 Hz
     // x6 holds frames as long as x5 (2 refreshes) and is uneven: x5, the even cadence
