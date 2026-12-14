@@ -22,6 +22,31 @@
       }
     ]
   },
+  "helixsr-common": {
+    "url": "https://github.com/lonewolf0622/HelixSR/releases/download/v3.4.1/HelixSR-3.4.1.zip",
+    "sha256": "31AB3FCEE0AA385712C123C6717DC579C60AEAEFF40F705DBE91753F96AC46DA",
+    "size": 294792182,
+    "files": [
+      {
+        "rel": "runtime/runtime_local/community/helixsr/LICENSE",
+        "from": "HelixSR-3.4.1/LICENSE",
+        "sha256": "8898AB9D1AE5E59F5E222ACA87E6A30BB073E0B927FE0971DD20C49B79FB81E6",
+        "size": 2531
+      },
+      {
+        "rel": "runtime/runtime_local/community/helixsr/THIRD_PARTY_NOTICES.md",
+        "from": "HelixSR-3.4.1/THIRD_PARTY_NOTICES.md",
+        "sha256": "9B6481E2A7AE58F2D54C7015ECB253C6EC21F2F9E10AD59E9DE279323A7F8F7B",
+        "size": 14665
+      },
+      {
+        "rel": "runtime/runtime_local/community/helixsr/SOURCE.md",
+        "from": "HelixSR-3.4.1/SOURCE.md",
+        "sha256": "49D56C50AB03F2396C35B209E8AD9D98704AEE0C0ECB5AF83D05DFE5D5EFDE9F",
+        "size": 1110
+      }
+    ]
+  },
   "helixsr-fg": {
     "url": "https://github.com/lonewolf0622/HelixSR/releases/download/v3.4.1/HelixSR-3.4.1.zip",
     "sha256": "31AB3FCEE0AA385712C123C6717DC579C60AEAEFF40F705DBE91753F96AC46DA",

@@ -51,16 +51,20 @@ LOGIC_MODULE(components)
     // the plan, its state read back from the store on the temp root: label, adapter, package, unlock off, the user's choices | wanted rows
     struct Case { const char* label; const wchar_t* gpu; const char* package; const char* off; const char* user; const char* want; };
     const Case cases[] = {
-        { "not removed: A770 wants XeSS and HelixSR FG", L"8086:56A0:Intel(R) Arc(TM) A770 Graphics", "AMD", "", "", "runtime core filter xess helixsr-fg fsr-sdk" },
-        { "removed by user: A770, xess removed -> no xess", L"8086:56A0:Intel(R) Arc(TM) A770 Graphics", "AMD", "", "xess=removed", "runtime core filter helixsr-fg fsr-sdk" },
+        { "not removed: A770 wants XeSS and HelixSR FG", L"8086:56A0:Intel(R) Arc(TM) A770 Graphics", "AMD", "", "", "runtime core filter xess helixsr-common helixsr-fg fsr-sdk" },
+        { "removed by user: A770, xess removed -> no xess", L"8086:56A0:Intel(R) Arc(TM) A770 Graphics", "AMD", "", "xess=removed", "runtime core filter helixsr-common helixsr-fg fsr-sdk" },
         { "added by user: RTX 4090 wants xess", L"10DE:2684:NVIDIA GeForce RTX 4090", "NVIDIA", "", "xess=wanted", "runtime core filter xess" },
         { "off in any case: A770, HELIXFG (PUSHMPC_DISABLE_HELIXFG) -> no HelixSR FG", L"8086:56A0:Intel(R) Arc(TM) A770 Graphics", "AMD", "HELIXFG", "", "runtime core filter xess fsr-sdk" },
     };
     for (const Case& k : cases) {
         State s; CHECK(UserChoices(k.user, s));
         CHECK(Save(root, s));
-        const std::string got = Ids(PlanProvision(Adapter(k.gpu, k.package, k.off), Load(root)).want);
+        const Plan pl = PlanProvision(Adapter(k.gpu, k.package, k.off), Load(root));
+        const std::string got = Ids(pl.want);
         CHECK_EQ(got == k.want ? std::string() : std::string(k.label) + " got " + got, std::string());
+        for (const Action& a : pl.want)   // a wanted row's requires are wanted (the pull, transitive)
+            for (std::string_view q : pm::ListArg(kCatalogue[a.row].needs, '|'))
+                CHECK_EQ((" " + got + " ").find(" " + std::string(q) + " ") != std::string::npos ? std::string() : std::string(k.label) + ": " + kCatalogue[a.row].id + " wanted without " + std::string(q), std::string());
     }
 
     // the operations (operations.h) on the temp root, files from a file:// fixture; Hash = the file's text (the fixture's "sha256")
@@ -144,7 +148,7 @@ LOGIC_MODULE(components)
     // the plan Setup reads: a GTX 1660 (TU116) on the NVIDIA package wants the DLSS-G port under its chip's unlock; a malformed --gpu is refused
     const Facts gtx = Adapter(L"10DE:2184:NVIDIA GeForce GTX 1660", "NVIDIA", "");
     const std::string js = PlanJson(gtx, PlanProvision(gtx, {}));
-    CHECK(js.find("{\"id\": \"dlssg-port\", \"install\": true, \"source\": \"pin:dlssg-port-pin.json#zip\", \"unlock\": \"TuringDlssg\", \"community\": true, \"why\": \"applies here\"}") != std::string::npos);
+    CHECK(js.find("{\"id\": \"dlssg-port\", \"install\": true, \"source\": \"pin:dlssg-port-pin.json#zip\", \"unlock\": \"TuringDlssg\", \"community\": true, \"why\": \"applies here\", \"requiredBy\": \"\"}") != std::string::npos);
     pm::JValue v; std::string err;
     CHECK(pm::JsonParse(js, v, err) && v.get("want") && v.get("skipped") && v.get("want")->a.size() + v.get("skipped")->a.size() == std::size(kCatalogue));
     State u;

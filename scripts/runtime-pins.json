@@ -847,7 +847,7 @@
       "/FidelityFX/files/amd_fidelityfx_upscaler_dx12.dll/0": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{tag}/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll",
       "/FidelityFX/files/amd_fidelityfx_framegeneration_dx12.dll/0": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{tag}/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll",
       "/FidelityFX/files/amd_fidelityfx_loader_dx12.dll/0": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{tag}/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll"}},
-    {"name": "HelixSR (community)", "pinned": "/HelixSR/version", "git": "https://github.com/lonewolf0622/HelixSR", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)", "note": "release zip; url carries the tag", "repoId": 1405556861, "trust": "community", "rows": ["helixsr-fg", "helixsr-fsr4lite", "helixsr-fsr4full"], "tag": "v{v}", "templates": {
+    {"name": "HelixSR (community)", "pinned": "/HelixSR/version", "git": "https://github.com/lonewolf0622/HelixSR", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)", "note": "release zip; url carries the tag", "repoId": 1405556861, "trust": "community", "rows": ["helixsr-common", "helixsr-fg", "helixsr-fsr4lite", "helixsr-fsr4full"], "tag": "v{v}", "templates": {
       "/HelixSR/url": "https://github.com/lonewolf0622/HelixSR/releases/download/{tag}/HelixSR-{v}.zip",
       "/HelixSR/parts/Common/LICENSE/0": "HelixSR-{v}/LICENSE",
       "/HelixSR/parts/Common/THIRD_PARTY_NOTICES.md/0": "HelixSR-{v}/THIRD_PARTY_NOTICES.md",
