@@ -566,7 +566,7 @@ Calibration Calibrate(int width, int height, int bits, int threads, int quality)
 
 Calibration Seed(int width, int height, int bits, int threads, int quality)
 {
-    return SeedOnce<Calibration>(std::make_tuple(width, height, bits, threads, quality), [&] { return Calibrate(width, height, bits, threads, quality); });
+    return SeedOnce<Calibration>(std::make_tuple(width, height, bits, threads, quality), [&] { return std::optional(Calibrate(width, height, bits, threads, quality)); });
 }
 
 } // namespace pmvs::portable

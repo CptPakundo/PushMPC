@@ -22,6 +22,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -118,16 +119,19 @@ void InterpolatePlanesRefined(const Picture& a, const Picture& b, const veyra::p
 // (portable_test TestCalibrate) is to confirm it. It belongs in the policy data with the other thresholds (round K5); no
 // data field exists for it yet.
 inline constexpr int kSeedSamples = 3;
-// The one seed cache of a process: measure() runs once per key, every later call (any route) returns its value. The store
+// The one seed cache of a process: measure() (a std::optional<V>) runs until it returns a measurement, once per key; every
+// later call (any route) returns that value. A failure (nullopt) is no measurement: V{} is returned, nothing is kept, and
+// the next call measures again (one try per call; the callers ask on events: an open, a rate or mode change). The store
 // is one per (key, value) type, never per call site.
 template <class K, class V> std::pair<std::mutex, std::map<K, V>>& SeedStore() { static std::pair<std::mutex, std::map<K, V>> s; return s; }
 template <class V, class K, class F> V SeedOnce(const K& key, F&& measure)
 {
     auto& [m, cache] = SeedStore<K, V>();
     std::lock_guard<std::mutex> lk(m);
-    auto it = cache.find(key);
-    if (it == cache.end()) it = cache.emplace(key, measure()).first;
-    return it->second;
+    if (auto it = cache.find(key); it != cache.end()) return it->second;
+    const std::optional<V> v = measure();
+    if (v) cache.emplace(key, *v);
+    return v.value_or(V{});
 }
 
 // one motion estimation (both ways) and one generated frame on a synthetic picture of this size: the CPU budget Auto uses,

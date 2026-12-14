@@ -107,13 +107,15 @@ inline GpuCalibration CalibrateGpu(Engine& e)
 }
 
 // the one seed every GPU route plans its first frame with: CalibrateGpu once per process and key (SeedOnce; the key is
-// the device and the engine's whole Config). prepare() runs only before a measurement (VLC frees the stream's slots).
+// the device and the engine's whole Config). prepare() runs only before a measurement (VLC frees the stream's slots). A
+// failed trial is kept by no one: the next call tries again (SeedOnce).
 inline GpuCalibration SeedGpu(Engine& e, const std::function<void()>& prepare = {})
 {
     const DeviceInfo& d = e.Device();
     return pmvs::portable::SeedOnce<GpuCalibration>(std::make_tuple(d.name, d.vendorId, d.deviceId, e.Cfg()), [&] {
         if (prepare) prepare();
-        return CalibrateGpu(e);
+        const GpuCalibration cal = CalibrateGpu(e);
+        return cal.ok ? std::optional(cal) : std::nullopt;
     });
 }
 

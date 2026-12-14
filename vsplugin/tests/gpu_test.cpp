@@ -853,7 +853,7 @@ static void Timings()
         Engine e;
         std::string err;
         if (!MakeEngine(e, c, err)) { std::printf("  timing %dx%d: %s\n", w, h, err.c_str()); continue; }
-        const GpuCalibration cal = CalibrateGpu(e);
+        const GpuCalibration cal = SeedGpu(e);
         std::printf("  timing %dx%d %d-bit%s: source frame (upload, dedup, motion) %.1f ms, one output %.1f ms%s\n", w, h, bits, up ? " -> 4K FSR1" : "", cal.meMs, cal.genMs,
                     e.OpticalFlowActive() ? " (optical flow)" : " (block matcher)");
         const auto& tm = e.Times();
