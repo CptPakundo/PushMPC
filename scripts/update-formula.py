@@ -3,6 +3,11 @@
 
   update-formula.py <formula> --version V --src FILE --src-url URL --pmml FILE --pmml-url URL
                     [--plex FILE --plex-url URL] [--kodi FILE --kodi-url URL]
+  update-formula.py <formula> --check
+
+--check: the formula's copies of the project's pins (Homebrew needs them as literals) equal the pins: IINA_FFMPEG
+(tag => sha256, in order) = routes/mpv/pins.json iinaBridge.tags, resource "onnxruntime-headers" url / sha256 =
+scripts/ml-runtime-pin.json onnxruntime.core. Exit 1 with each difference, else 0 (apple.yml's homebrew job runs it first).
 
 Sets the formula's url / version / sha256 (the source tarball), the pmml-graphs resource, the plex-mac resource
 (Plex for Mac) and the kodi-mac resource (the Kodi add-on for Kodi on the Mac). Without --plex / --kodi, or when that
@@ -11,6 +16,7 @@ formula does not look as expected (nothing is written then).
 """
 import argparse
 import hashlib
+import json
 import os
 import re
 import sys
@@ -38,19 +44,41 @@ def sha256(path):
     return h.hexdigest()
 
 
+def check_pins(formula):
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    pin = lambda p: json.load(open(os.path.join(root, p), encoding='utf-8'))
+    text = open(formula, encoding='utf-8').read()
+    table = re.search(r'IINA_FFMPEG = \{\n(.*?)\n  \}', text, re.S)
+    have = re.findall(r'"([^"]+)"\s*=>\s*"([0-9a-f]{64})"', table[1] if table else '')
+    want = [(t['tag'], t['sha256'].lower()) for t in pin('routes/mpv/pins.json')['iinaBridge']['tags']]
+    ort = pin('scripts/ml-runtime-pin.json')['onnxruntime']['core']
+    res = re.search(r'resource "onnxruntime-headers" do\n\s*url "([^"]*)"\n\s*sha256 "([^"]*)"', text)
+    diff = [] if have == want else [f'IINA_FFMPEG {have} differs from routes/mpv/pins.json iinaBridge {want}']
+    if not res or (res[1], res[2]) != (ort['url'], ort['sha256'].lower()):
+        diff.append(f'resource "onnxruntime-headers" {res and (res[1], res[2])} differs from ml-runtime-pin.json '
+                    f'onnxruntime.core {(ort["url"], ort["sha256"])}')
+    for d in diff:
+        print('update-formula --check:', d)
+    print(f'update-formula --check: {len(diff)} differences ({len(want)} FFmpeg tags, ONNX Runtime {ort["version"]})')
+    return 1 if diff else 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('formula')
-    ap.add_argument('--version', required=True)
-    ap.add_argument('--src', required=True)
-    ap.add_argument('--src-url', required=True)
-    ap.add_argument('--pmml', required=True)
-    ap.add_argument('--pmml-url', required=True)
+    ap.add_argument('--check', action='store_true')
+    ap.add_argument('--version', required='--check' not in sys.argv)
+    ap.add_argument('--src', required='--check' not in sys.argv)
+    ap.add_argument('--src-url', required='--check' not in sys.argv)
+    ap.add_argument('--pmml', required='--check' not in sys.argv)
+    ap.add_argument('--pmml-url', required='--check' not in sys.argv)
     ap.add_argument('--plex', default='')
     ap.add_argument('--plex-url', default='')
     ap.add_argument('--kodi', default='')
     ap.add_argument('--kodi-url', default='')
     a = ap.parse_args()
+    if a.check:
+        sys.exit(check_pins(a.formula))
     for f in (a.src, a.pmml):
         if not os.path.isfile(f):
             sys.exit(f'update-formula: {f} is missing')

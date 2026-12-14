@@ -645,9 +645,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # macOS runs these with its own /bin/sh and /bin/bash (bash 3.2): a syntax error must fail here in seconds, not after
-      # the long steps (an apostrophe inside "${x:+...}" parsed on bash 5 but broke bash 3.2: runs 45968573181 / 45968576973)
-      - name: The macOS shell scripts parse with macOS's bash 3.2
+      # the long steps (an apostrophe inside "${x:+...}" parsed on bash 5 but broke bash 3.2: runs 45968573181 / 45968576973);
+      # the formula's literal copies of the pins equal the pins (update-formula.py --check)
+      - name: The macOS shell scripts parse with macOS's bash 3.2; the formula's pins
         run: |
+          python3 -I scripts/update-formula.py Formula/pushmpc.rb --check
           /bin/bash --version | head -n 1
           bad=0
           for f in routes/mpv/install/pushmpc-apps-mac.sh routes/mpv/install/pushmpc-mac-players.sh routes/mpv/install/pushmpc-plex-mac.sh \
