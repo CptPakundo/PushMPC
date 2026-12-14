@@ -8,7 +8,7 @@ namespace pushmpc::core {
 
 int Outflow::pass(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
     using namespace veyra::pipeline;
-    auto& egress = *on_.egress; auto& w = *on_.gpu; auto& graph = *on_.graph->graph; auto& intel = *on_.intel; auto& vpl = intel.vpl;
+    auto& egress = *on_.egress; auto& w = *on_.gpu; auto& graph = *on_.graph; auto& intel = *on_.intel; auto& vpl = intel.vpl;
     auto& st = on_.counters->st; auto& c = *on_.community;
     egress.beginPoll();
     while (count < capacity && !batches.empty()) {
@@ -17,11 +17,11 @@ int Outflow::pass(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
         const uint32_t i = b.next;
         if (b.hold.pending) {   // round 6b: the deferred hold compose first (issued only once the GPU has the batch; no wait)
             bool ok = true;
-            const auto tc = Clock::now(); const int rc = on_.hold->composeDeferred(w, graph, b, ok); composeMs += msSince(tc);
+            const auto tc = Clock::now(); const int rc = on_.calls->outflowCompose(b, ok); composeMs += msSince(tc);
             if (rc != PUSHCORE_OK) return PUSHCORE_ERROR;
             if (!ok) break;
         }
-        const auto tr = Clock::now(); const bool rf = graph.resolveFrame(b.out, i); resolveMs += msSince(tr);
+        const auto tr = Clock::now(); const bool rf = graph.resolve(b.out, i); resolveMs += msSince(tr);
         if (!rf) break;
         auto& f = b.out.batch.frames[i];
         if (intel.vplOn && f.kind == FrameKind::Real && f.lease) {

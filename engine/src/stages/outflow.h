@@ -1,11 +1,11 @@
 // outflow.h: the outflow, a unit of the core: the finished batches and the poll's pass over them into the egress (the deferred hold
 // compose, the graph's resolve, Intel VPL's frames between real frames, the community self-test counts) and the poll's wait for the
-// next output. It owns its state (the batches, the pass's P419 times) and is given the GPU work, the graph, the hold compose, the
+// next output. It owns its state (the batches, the pass's P419 times) and is given the GPU work, the graph's view, the
 // egress, the Intel stages, the stats, the self-tests and one interface for what it asks of the core (Calls), never the core; its
 // pass stands in outflow.cpp.
 #pragma once
+#include "engine/src/core_state.h"   // StreamCounters, CommunityState
 #include "engine/src/stages/egress.h"
-#include "engine/src/stages/hold_compose.h"
 #include "engine/src/stages/intel_state.h"
 #include <deque>
 #include <string>
@@ -15,17 +15,18 @@ namespace pushmpc::core {
 
 class Outflow {
 public:
-    // what the outflow asks of the core: Intel VPL failed mid-stream (the core's FG state), a community self-test passed, a
-    // generated frame handed out (first = the batch's first: its hand-off time is sampled)
+    // what the outflow asks of the core: the batch's deferred hold compose (ready = issued), Intel VPL failed mid-stream (the
+    // core's FG state), a community self-test passed, a generated frame handed out (first = the batch's first: its hand-off time
+    // is sampled)
     struct Calls {
+        virtual int outflowCompose(Batch& b, bool& ready) = 0;
         virtual void outflowVplFailed(const std::string& why) = 0;
         virtual void outflowSelfTest(CommunityState::CommunityTest& t, const std::string& why) = 0;
         virtual void outflowGenerated(const Batch& b, const PushCoreFrame& o, bool first) = 0;
     protected:
         ~Calls() = default;
     };
-    struct Reads { Calls* calls = nullptr; GpuWork* gpu = nullptr; GraphState* graph = nullptr; HoldComposeStage* hold = nullptr;
-                   Egress* egress = nullptr; IntelState* intel = nullptr; StreamCounters* counters = nullptr; CommunityState* community = nullptr; };
+    struct Reads { Calls* calls = nullptr; GpuWork* gpu = nullptr; const GraphView* graph = nullptr; Egress* egress = nullptr; IntelState* intel = nullptr; StreamCounters* counters = nullptr; CommunityState* community = nullptr; };
     void reads(Reads on) { on_ = on; }
     int pass(PushCoreFrame* frames, uint32_t capacity, uint32_t& count);   // the poll's one pass: the outputs that are ready
     enum class Wait { Again, Stop, Lost };   // Stop: nothing queued, or nothing changes until the host returns frames; Lost: device removed

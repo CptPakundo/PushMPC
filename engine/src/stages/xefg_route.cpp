@@ -8,12 +8,11 @@
 
 namespace pushmpc::core {
 
-bool XefgRoute::start(veyra::pipeline::EnhanceGraph& graph, uint32_t multiplier, std::string& why) {
-    GpuWork& w = *on_.gpu;
-    graph_ = &graph;
+bool XefgRoute::start(uint32_t multiplier, std::string& why) {
+    GpuWork& w = *on_.gpu; const GraphView& graph = *on_.graph;
     pushmpc::xess::XefgConfig xc;
     xc.device = w.ctx.device(); xc.queue = w.ring.queue(); xc.d3d11 = w.d11_1.Get();
-    xc.width = graph.workWidth(); xc.height = graph.workHeight(); xc.format = graph.outputFormat(); xc.hdr10 = graph.hdr10Output();
+    xc.width = graph.width(); xc.height = graph.height(); xc.format = graph.format(); xc.hdr10 = graph.hdr10();
     xc.multiplier = multiplier;
     xefg = std::make_unique<pushmpc::xess::XefgStage>();
     if (!xefg->init(xc, why)) { xefg.reset(); return false; }
@@ -25,18 +24,18 @@ bool XefgRoute::start(veyra::pipeline::EnhanceGraph& graph, uint32_t multiplier,
 // frame handed to XeFG is copied (xreal ring) and tested against the one before; a cut pair's generated frames are then
 // replaced on the GPU by the pair's real frames (predicated copies), as the guard does for every other method.
 bool XefgRoute::initGuard() {
-    GpuWork& w = *on_.gpu; const OpenConfig& config = *on_.config; auto* graph = graph_;
+    GpuWork& w = *on_.gpu; const OpenConfig& config = *on_.config; const GraphView& graph = *on_.graph;
     xguard.reset();
     for (auto& r : xreal) r.Reset();
     for (auto& s : xrealSeq) s = 0;
     xguardSeq[0] = xguardSeq[1] = 0;
     if (config.haveSettings && config.settings.cutGuard == 0) return true;   // switched off: no guard, nothing to warn about
-    auto g = MakeGuard(w, config, graph->workWidth(), graph->workHeight(), graph->outputFormat(), "xefg");
+    auto g = MakeGuard(w, config, graph.width(), graph.height(), graph.format(), "xefg");
     if (!g) return false;
     for (auto& r : xreal) {
         D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
-        D3D12_RESOURCE_DESC td{}; td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; td.Width = graph->workWidth(); td.Height = graph->workHeight();
-        td.DepthOrArraySize = 1; td.MipLevels = 1; td.Format = graph->outputFormat(); td.SampleDesc.Count = 1;
+        D3D12_RESOURCE_DESC td{}; td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; td.Width = graph.width(); td.Height = graph.height();
+        td.DepthOrArraySize = 1; td.MipLevels = 1; td.Format = graph.format(); td.SampleDesc.Count = 1;
         if (FAILED(w.ctx.device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&r)))) return false;
     }
     for (auto& a : xalloc) if (!a && FAILED(w.ctx.device()->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a)))) return false;
@@ -67,17 +66,17 @@ void XefgRoute::end() {
 // as the copies are queued (same queue, in order)
 int XefgRoute::submit(Batch& b, bool reset) {
     using namespace veyra::pipeline;
-    GpuWork& w = *on_.gpu; auto* graph = graph_; const auto xBarrier = &GpuWork::barrier;
+    GpuWork& w = *on_.gpu; const GraphView& graph = *on_.graph; const auto xBarrier = &GpuWork::barrier;
     if (b.out.batch.count < 1) return w.fail("XeFG route: the graph made no real frame");
     constexpr int kResolveYields = 2000;   // Sleep(0) yields while the graph resolves the real frame; G10's value, never measured
-    for (int spin = 0; !graph->resolveFrame(b.out, 0) && spin < kResolveYields; ++spin) Sleep(0);
+    for (int spin = 0; !graph.resolve(b.out, 0) && spin < kResolveYields; ++spin) Sleep(0);
     auto& f = b.out.batch.frames[0];
     if (!f.lease || !f.lease->texture) return w.fail("XeFG route: no real frame texture");
     ID3D12Resource* real = f.lease->texture.Get();
     const uint32_t parity = f.lease->slot;
     const uint64_t seq = ++xseq;
     // the motion PushFPS's XeSS presenter gives XeFG, with its reset rule (no valid motion, or not from the frame before)
-    const bool motionOk = graph->presentMotionValid(parity) && graph->motionPreviousSource(parity) == xlastGraphSource;
+    const bool motionOk = graph.motionFrom(parity, xlastGraphSource);
     xlastGraphSource = f.identity.sourceFrameId ? f.identity.sourceFrameId : xlastGraphSource;
     const bool xreset = reset || !motionOk || xlastPts == INT64_MIN;
     if (xguard) {
@@ -97,7 +96,7 @@ int XefgRoute::submit(Batch& b, bool reset) {
     }
     const float frameMs = xlastPts != INT64_MIN && b.realPts > xlastPts ? float(double(b.realPts - xlastPts) / 10000.0) : 0.0f;
     std::string why;
-    if (!xefg->submit(real, graph->presentMotion(parity), xreset, xreset ? 0.0f : frameMs, b.realPts, seq, why)) return w.fail("XeFG: " + why);
+    if (!xefg->submit(real, graph.motion(parity), xreset, xreset ? 0.0f : frameMs, b.realPts, seq, why)) return w.fail("XeFG: " + why);
     xlastPts = b.realPts;
     xsource[seq % kXSource] = {b.sourceIndex, b.curve};
     f.lease.reset();   // the copies into XeFG's back buffer and the guard's ring are queued before any later graph work

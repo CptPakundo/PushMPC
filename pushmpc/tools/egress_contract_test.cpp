@@ -33,8 +33,12 @@ struct FakeGraph final : GraphView {
     uint32_t width() const override { return w; }
     uint32_t height() const override { return 32; }
     DXGI_FORMAT format() const override { return fmt; }
+    bool hdr10() const override { return false; }
     void pool(std::vector<ID3D12Resource*>& r) const override { r.clear(); }
     void presented(uint32_t, ID3D12Fence*, uint64_t) const override {}
+    bool resolve(veyra::pipeline::EnhanceGraph::FrameOutputs&, uint32_t) const override { return true; }
+    ID3D12Resource* motion(uint32_t) const override { return nullptr; }
+    bool motionFrom(uint32_t, uint64_t) const override { return false; }
 };
 struct Record final : Egress::Calls {
     int released = 0, curveOff = 0; bool drawn = true;

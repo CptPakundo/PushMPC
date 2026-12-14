@@ -513,8 +513,9 @@ struct PushCore : OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBr
         if (l.vplSlot >= 0) vpl.released(l.vplSlot, drawn ? value11 : 0);
     }
     void egressCurveOff() override { resolveHdrHint(); }
-    // the outflow's asks (Outflow::Calls, outflow.h): VPL failed (core_egress.inl: the FG state is the core's), a self-test passed,
-    // a generated frame out
+    // the outflow's asks (Outflow::Calls, outflow.h): the deferred hold compose on the core's graph, VPL failed (core_egress.inl:
+    // the FG state is the core's), a self-test passed, a generated frame out
+    int outflowCompose(Batch& b, bool& ready) override { return hold.composeDeferred(*this, *graph, b, ready); }
     void outflowSelfTest(CommunityTest& t, const std::string& why) override { testRecord(t, true, why); }
     void outflowGenerated(const Batch& b, const PushCoreFrame& o, bool first) override {
         if (first) noteHandout(b.handoff);
@@ -1451,7 +1452,7 @@ struct PushCore : OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBr
             // G10: XeFG on the headless swap chain at the output size, on the graph's queue
             if (!graph->xessEnabled()) { lastFailed = engine::FailedBackend::Fg; return fail("the graph did not start in XeSS present-sink mode"); }
             std::string why;
-            if (!xroute.start(*graph, multiplier, why)) { lastFailed = engine::FailedBackend::Fg; return fail("XeFG did not start: " + why); }
+            if (!xroute.start(multiplier, why)) { lastFailed = engine::FailedBackend::Fg; return fail("XeFG did not start: " + why); }
         }
         GuardRules(*this, [&](bool on) { graph->setCutGuardSameShot(on); }, [&](auto... a) { graph->setCutGuardActiveArea(a...); });
         if (fg && graph->cutGuardActive())
@@ -2590,10 +2591,10 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         core = new PushCore();
         core->gateFeed.reads({ core, core, core, &core->pump, core, core, &core->repair, &core->planner, &core->hold });   // the route's gate feed (route_feed.h)
         core->pump.reads({ core, &core->testReads, core, core, &core->repair, &core->planner, core, &core->gateFeed, core, core });   // the held pump (held_pump.h)
-        core->xroute.reads({ core, core, core });   // the XeFG route (xefg_route.h)
-        core->egressGraph.g = core;
-        core->egress.reads({ core, core, &core->egressGraph, core, &core->st, &core->stage, &core->spans, &core->hold.composeAfter11 });   // the egress (egress.h)
-        core->outflow.reads({ core, core, core, &core->hold, &core->egress, core, core, core });   // the poll's pass (outflow.h)
+        core->graphView.g = core;   // the one view of the graph the three units below read (graph_view.h)
+        core->xroute.reads({ core, core, core, &core->graphView });   // the XeFG route (xefg_route.h)
+        core->egress.reads({ core, core, &core->graphView, core, &core->st, &core->stage, &core->spans, &core->hold.composeAfter11 });   // the egress (egress.h)
+        core->outflow.reads({ core, core, &core->graphView, &core->egress, core, core, core });   // the poll's pass (outflow.h)
         core->stream = *stream; core->intervalMeter.Reset(); core->measuredIntervalMs = 0.0;
         core->dataDir = config->dataDir ? std::wstring(config->dataDir) : (veyra::runtime::userDataDirectory() / L"user-data-2.0.0").wstring();
         core->runtimeDir = config->runtimeDir && *config->runtimeDir ? std::wstring(config->runtimeDir) : veyra::runtime::localRuntimeDirectory().wstring();
