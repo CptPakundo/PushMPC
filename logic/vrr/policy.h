@@ -378,7 +378,7 @@ inline constexpr uint32_t kNvVrrGateId = 0x1077A11A, kNvGateWritten = 1;
 inline constexpr uint32_t kNvIds[4] = { kNvVrrModeId, kNvVrrRequestId, kNvVrrAppOverrideId, kNvVrrGateId };
 inline constexpr uint32_t kNvWrittenOf[4] = { kNvWritten, kNvWritten, kNvAppOverrideWritten, kNvGateWritten };
 inline constexpr size_t kNvElevatedFirst = 2, kNvElevatedCount = 2;
-// the Windows players the NVIDIA writer looks at (moved from filter/src/PushMpcExtras.h; each is a row of kPlayers)
+// the Windows players the NVIDIA writer looks at (moved from routes/dshow/src/PushMpcExtras.h; each is a row of kPlayers)
 inline const wchar_t* const kNvPlayers[] = { L"mpc-hc64.exe", L"mpc-be64.exe", L"PotPlayerMini64.exe", L"mpv.exe", L"mpvnet.exe", L"vlc.exe" };
 // after the save: the player's values read back, the global values before and after (-1: none); empty = as meant
 inline std::wstring VerifyNote(const std::wstring& exe, int mode, int request, int globModeBefore, int globReqBefore, int globModeAfter, int globReqAfter)

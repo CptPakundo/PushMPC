@@ -5,7 +5,7 @@
 #include <optional>
 #include <stdexcept>
 #include "platform.h"
-#include "../../pushmpc/include/pushmpc/pm_root.h"
+#include "../../engine/include/pushmpc/pm_root.h"
 
 namespace pm { namespace app { namespace os {
 namespace {

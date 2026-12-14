@@ -4,10 +4,10 @@
 #include "routes/dshow/src/core_library.h"
 #include "routes/dshow/src/log.h"
 #include "routes/dshow/src/page_status.h"
-#include "pushmpc/include/pushmpc/pm_data_root.h"
-#include "filter/src/resource.h"
-#include "filter/src/version.h"
-#include "filter/src/PushMpcExtras.h"
+#include "engine/include/pushmpc/pm_data_root.h"
+#include "routes/dshow/src/resource.h"
+#include "routes/dshow/src/version.h"
+#include "routes/dshow/src/PushMpcExtras.h"
 #include <dxgi1_6.h>
 #include <shellapi.h>
 #include <wrl/client.h>

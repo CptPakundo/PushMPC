@@ -11,7 +11,7 @@
 #include <string_view>
 #include "../settings/settings.h"
 #include "cadence.h"   // the cadence rule and the budget constants
-#include "../../pushmpc/include/pushmpc/content_detect.h"   // DrawnPolicy: what drawn / drawn CG get
+#include "../../engine/include/pushmpc/content_detect.h"   // DrawnPolicy: what drawn / drawn CG get
 
 namespace pm {
 

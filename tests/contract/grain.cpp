@@ -13,9 +13,9 @@
 #include <string>
 #include <vector>
 #include "../../logic/picture/grain.h"
-#include "../../pushmpc/include/pushmpc/pushcore_abi.h"
-#include "../../pushmpc/include/pushmpc/grain_meter.h"
-#include "../../pushmpc/include/pushmpc/PushCoreGrain.h"
+#include "../../engine/include/pushmpc/pushcore_abi.h"
+#include "../../engine/include/pushmpc/grain_meter.h"
+#include "../../engine/include/pushmpc/PushCoreGrain.h"
 
 static std::string narrow(const std::wstring& w) { std::string s; for (wchar_t c : w) s += c < 128 ? char(c) : '?'; return s; }
 

@@ -13,7 +13,7 @@
 
 namespace pm {
 
-// a15: the policy of the user's preset, read with this binary's version (kBinaryVersion: gen.js copies it from filter/src/version.h),
+// a15: the policy of the user's preset, read with this binary's version (kBinaryVersion: gen.js copies it from routes/dshow/src/version.h),
 // parsed once (a function-local static, safe from any thread; the filter's start line makes the first use). err: why it failed (the
 // start line reports it, S8b W1)
 // S10 (DR-L2-1 amended): the per-frame-cost rungs, their order and what may move mid-video come from the DATA: rungs = the picture

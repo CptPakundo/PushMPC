@@ -32,10 +32,10 @@
     { "id": "kodi_portable", "label": "Kodi add-on, Vulkan or CPU", "engine": "portable", "hosts": ["kodi"], "rows": ["enable", "smoother", "hudLock", "portableQuality", "portableThreads", "kodiHdr", "kodiHdr21Sdr", "kodiUpscale", "kodiEngine", "kodiDisplayHz"] }
   ],
   "hosts": { "dshow": "MPC-HC and MPC-BE", "mpv": "mpv", "vapoursynth": "VapourSynth", "vlc": "VLC", "kodi": "Kodi", "capture": "PushMPC Capture" },
-  "kodi": { "file": "kodiaddon/inputstream.pushmpc/resources/settings.xml", "section": "inputstream.pushmpc", "category": ["main", 30000], "groups": [[1, null, ["enable", "smoother", "portableQuality", "hudLock", "kodiHdr21Sdr", "kodiHdr"]], [2, 30005, ["kodiUpscale", "kodiEngine", "kodiDisplayHz", "portableThreads"]]] },
+  "kodi": { "file": "routes/kodi/inputstream.pushmpc/resources/settings.xml", "section": "inputstream.pushmpc", "category": ["main", 30000], "groups": [[1, null, ["enable", "smoother", "portableQuality", "hudLock", "kodiHdr21Sdr", "kodiHdr"]], [2, 30005, ["kodiUpscale", "kodiEngine", "kodiDisplayHz", "portableThreads"]]] },
   "scripts": {
     "integrations/mpv/pushmpc.lua": { "vpy": "", "buffered": "8", "concurrent": "2", "drop-d3d11vpp": "yes", "mode": "vs", "scaling": "nvidia", "deinterlace": "yes", "shaders": "", "shaders-when": "fallback", "native": "auto", "native-opts": "", "anime-shaders": "", "anime-share": "0.35", "content-helper": "", "early": "yes" },
-    "mpvnative/mpv/pushmpc-native.lua": { "engine": "pushmpc", "opts": "", "deinterlace": "yes", "owner": "", "vf": "", "append": "", "display": "", "depth": "" }
+    "routes/mpv/mpv/pushmpc-native.lua": { "engine": "pushmpc", "opts": "", "deinterlace": "yes", "owner": "", "vf": "", "append": "", "display": "", "depth": "" }
   },
   "typed": [["0", "Off"], ["none", "Off"], ["opticalflow", "NVOF"], ["optical-flow", "NVOF"], ["fsr1", "FSR"], ["2160p", "4K"]],
   "onOff": [["yes", "On"], ["true", "On"], ["no", "Off"], ["false", "Off"]],
