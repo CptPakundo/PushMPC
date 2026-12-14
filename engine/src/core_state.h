@@ -7,8 +7,7 @@
 #include "pushmpc/dlssg_route.h"   // RTX 30: Transfusion or the port, per open, from the stored per-backend record
 #include "pushmpc/unlocks.h"   // T5b: off switches and self-test results of the vendor unlocks
 #include "pushmpc/src/PushCoreAnimeSr.h"    // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
-#include "pushmpc/src/PushCoreEabi.h"       // E-ABI: the extMask block -> engine values (logic/settings/eabi_rules.h, also checked in auto_test)
-#include "pushmpc/src/PushCoreHdrOut.h"     // PASS-5: the curve record in force + the published output HDR info (one lock)
+#include "engine/src/playback_shape.h"   // the multiplier and the colour mode that play (E-ABI values, the output HDR info)
 #include "pushmpc/src/StageCost.h"          // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
 #include "logic/auto/motion.h"   // the motion-provider rule (Decide): which optical flow serves this graph
 #include "engine/src/graph_spans.h"   // when each stage of a source frame ran (PushCoreStats span block), and the timers
@@ -69,17 +68,6 @@ struct RunningMethods {
     std::string fgNote;
     uint32_t family = PUSHCORE_FAMILY_UNKNOWN;
     bool nvidiaFlow = false;   // nvidiaFlowFact(...).usable() for this adapter, set once at open: the motion rule's hardware fact
-};
-
-// the multiplier and the colour mode that play
-struct PlaybackShape {
-    uint32_t multiplier = 1;              // outputs per source frame (what the renderer paces by)
-    uint32_t graphMultiplier = 1;         // the graph's built multiplier (> multiplier only with held-frame re-timing)
-    uint32_t retimeK = 0;                 // buildFromPushMpc: multiplier when the graph is built larger for re-timing
-    pushmpc::eabi::Resolved eabi;         // buildFromPushMpc: the E-ABI values of this graph (mask 0 = none applied)
-    bool fg = false;
-    bool hdrIn = false, hdrOut = false;
-    pushmpc::hdrout::State hdrInfo;   // HDRC-2 curve record (Batch::curve stamps its k) + PASS-4 output HDR info: PushCoreHdrOut.h
 };
 
 // what was given to the graph and what it costs: admission decides from it

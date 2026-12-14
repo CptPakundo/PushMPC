@@ -7,8 +7,7 @@
 #endif
 #include "pushmpc/pushcore_abi.h"
 #include "pushmpc/src/PushCoreHdrCurve.h"   // the curve a batch carries
-#include "pushmpc/src/PushCoreHeld.h"       // held-frame re-timing (HeldFrames.h): animation on twos / threes
-#include "pushmpc/src/HoldPlan.h"           // hold plans for generated frames (motion classes, transients)
+#include "pushmpc/src/HoldPlan.h"           // hold plans for generated frames (motion classes, transients); HeldFrames.h's repair groups
 #include "pushmpc/src/PushCoreIntel.h"      // Intel VSR (before the graph) and Intel VPL frame interpolation (after it)
 #include "engine/src/stages/held_queue.h"   // the held queue: its source frames (Pending), the pairs to the graph, its start-over
 #include "veyra/pipeline/EnhanceGraph.h"

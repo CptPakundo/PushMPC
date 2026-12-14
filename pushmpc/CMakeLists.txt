@@ -177,8 +177,6 @@ add_executable(egress_contract_test tools/egress_contract_test.cpp ${CMAKE_CURRE
 target_compile_features(egress_contract_test PRIVATE cxx_std_20)
 target_compile_options(egress_contract_test PRIVATE /utf-8)
 target_include_directories(egress_contract_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_BINARY_DIR} ${FFMPEG_INCLUDE_DIRS})
-# egress.h reaches the core's headers, which name the core's built shaders
-pm_d3d11_shaders(egress_contract_test deband held_test hold source_repair grain_merge grain_align grain_seed grain_meter)
 target_link_libraries(egress_contract_test PRIVATE veyra_engine ${FFMPEG_LIBRARIES} d3d11 d3d12 dxgi)
 
 # The AMD HIP self-test child (PushFPS's AmdHipPreflight; PushFPS.exe --amd-hip-preflight): shipped in core\ next to

@@ -1,6 +1,7 @@
 // held_state.h: the state of held-frame re-timing: the queue, the marks and their still gate, the ledgers its log lines are made from
 #pragma once
 #include "engine/src/core_types.h"
+#include "pushmpc/src/PushCoreHeld.h"   // the held detector (its shaders: d3d11_built.h)
 #include "veyra/Log.h"
 #include <atomic>
 #include <cmath>

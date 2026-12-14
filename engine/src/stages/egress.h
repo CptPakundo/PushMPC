@@ -4,10 +4,12 @@
 // graph, the playback shape, the stats, the stage costs and one interface for what it asks of the core (Calls), never the core; its
 // pass stands in egress.cpp.
 #pragma once
-#include "engine/src/core_state.h"
+#include "engine/src/graph_spans.h"
 #include "engine/src/gpu_timers.h"
 #include "engine/src/gpu_work.h"
+#include "engine/src/playback_shape.h"
 #include "pushmpc/src/PushCoreHdrCurve.h"
+#include "pushmpc/src/StageCost.h"
 #include <atomic>
 #include <map>
 #include <memory>
