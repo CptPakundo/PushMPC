@@ -535,7 +535,7 @@ jobs:
 
   # ruling INTEL-C-1's proof (jobs=intel-probe only): an Intel Mac without Homebrew's mpv and vapoursynth. 1: what the formula
   # would build from source without those two (pass: no llvm, rust, deno, ffmpeg, onnxruntime). 2: mpv's official build and
-  # the R82 x86_64 wheel (scripts/vapoursynth-pin.json mpvMac, portableCi.macosX64) activated by the pin's activation.config,
+  # the R82 x86_64 wheel and a shared Python (scripts/vapoursynth-pin.json providers.osx-x64, set up by vs-provision.py),
   # the plugin built against the wheel's headers, one headless encode of the clip through pushmpc.vpy with VSSCRIPT_PATH
   # (pass: frames in the plugin's log)
   intel-probe:
@@ -572,40 +572,25 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pin() { python3 -I scripts/vs-provision.py --pin scripts/vapoursynth-pin.json get "$@"; }
-          fetch() {   # <file> <pin path...>: the pinned url, hash-checked
-            out=$1; shift; curl -fsSL --retry 3 --max-time 300 -o "$out" "$(pin "$@" url)"
-            got=$(shasum -a 256 "$out" | cut -d' ' -f1); want=$(pin "$@" sha256 | tr A-F a-f)
-            [ "$got" = "$want" ] || { echo "::error::$out: SHA-256 $got, pinned $want"; exit 1; }
-          }
-          d=$RUNNER_TEMP/p; mkdir -p "$d/mpv" "$d/logs" "$d/home/.config/pushmpc"
-          fetch "$d/mpv.zip" mpvMac macos15Intel
-          unzip -q "$d/mpv.zip" -d "$d/mpv"; for t in "$d"/mpv/*.tar.gz; do tar -xzf "$t" -C "$d/mpv"; done
-          mpv=$(find "$d/mpv" -path '*Contents/MacOS/mpv' -type f | head -n 1); echo "mpv: $mpv"
+          d=$RUNNER_TEMP/p; mkdir -p "$d/logs" "$d/home/.config/pushmpc"
+          # this Mac's provider row (player, shared Python, runtime wheel, activation.config): what pushmpc-setup runs
+          python3 -I scripts/vs-provision.py --pin scripts/vapoursynth-pin.json install --row osx-x64 --out "$d/rt" --home "$d/home"
+          got() { python3 -I scripts/vs-provision.py --pin "$d/rt/provision.json" get "$@"; }
+          mpv=$(got player); vss=$(got libvsscript); pkg=$(dirname "$vss")
           "$mpv" --version | head -n 2
-          # the pin's activation check: mpv --vf=help lists vapoursynth
+          # the pin's activation check: mpv --vf=help lists vapoursynth; the Lua mpv.app runs (VSSCRIPT_PATH from a script needs LuaJIT's FFI)
           "$mpv" --vf=help | grep -w vapoursynth
-          whl="$d/$(basename "$(pin portableCi macosX64 url)")"; fetch "$whl" portableCi macosX64
-          python -m venv "$d/venv"; "$d/venv/bin/python" -m pip install --disable-pip-version-check -q --no-deps "$whl"
-          pkg=$("$d/venv/bin/python" -c 'import os, vapoursynth; print(os.path.dirname(vapoursynth.__file__))')
-          vss=$(find "$pkg" -name 'libvsscript*.dylib' | head -n 1); echo "libvsscript: ${vss:-none}"
-          [ -n "$vss" ] || { ls -R "$pkg" | head -n 40; echo "::error::no libvsscript*.dylib in the wheel"; exit 1; }
+          "$mpv" -v --no-config --idle=no 2>&1 | grep -i -E 'lua|features' | cut -c1-300 || true
           otool -L "$vss"
-          # the pin's activation.config, run by the runtime's Python with the player's HOME; it exits 0 on its own failures
-          args=(); while IFS= read -r a; do args+=("$a"); done < <(pin activation config args)
-          HOME="$d/home" "$d/venv/bin/python" "${args[@]}"
-          toml="${XDG_CONFIG_HOME:-$d/home/.config}/vapoursynth/vapoursynth.toml"; cat "$toml" || true
-          grep -qF "\"$vss\" =" "$toml" || { echo "::error::activation.config wrote no line for $vss"; exit 1; }
           mkdir -p routes/vapoursynth/third_party/vapoursynth "$pkg/plugins"
-          cp "$pkg"/include/VapourSynth4.h "$pkg"/include/VSHelper4.h routes/vapoursynth/third_party/vapoursynth/
+          cp "$(got include)"/VapourSynth4.h "$(got include)"/VSHelper4.h routes/vapoursynth/third_party/vapoursynth/
           cmake -S routes/vapoursynth -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --target pushmpc_vs --parallel
           cp routes/vapoursynth/bin/pushmpc_vs.dylib "$pkg/plugins/"   # VapourSynth autoloads <package>/plugins
           curl -fsSL --retry 3 --max-time 120 -o "$d/clip.mp4" "$CLIP_URL"
           [ "$(shasum -a 256 "$d/clip.mp4" | cut -d' ' -f1)" = "$CLIP_SHA256" ] || { echo "::error::clip SHA-256"; exit 1; }
           printf 'Smoother=2\n' > "$d/home/.config/pushmpc/settings.ini"
-          export HOME="$d/home" VSSCRIPT_PATH="$vss" PUSHMPC_VS_LOG_DIR="$d/logs"
-          export PYTHONPATH=$("$d/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+          export HOME="$d/home" VSSCRIPT_PATH="$vss" PUSHMPC_VS_LOG_DIR="$d/logs"   # no PYTHONPATH: the wheel is in the Python's own site-packages
           rc=0; "$mpv" --no-config "$d/clip.mp4" --vf="vapoursynth=$PWD/routes/vapoursynth/scripts/pushmpc.vpy" --no-audio \
             --o="$d/out.mkv" --ovc=ffv1 --of=matroska --msg-level=all=info,vapoursynth=v > "$d/encode.txt" 2>&1 || rc=$?
           echo "mpv exit $rc"; grep -i -E 'vapoursynth|vsscript|python' "$d/encode.txt" | head -n 30 || true; tail -n 15 "$d/encode.txt"
