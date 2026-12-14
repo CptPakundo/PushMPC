@@ -88,9 +88,9 @@ void CPushMpcFilter::FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw
 {
     if (!m_cbOsd) return;
     OsdCb o{};   // about 10 KB on this thread's stack
-    const pm::OsdMode mode = m_cfg.user.osd;
+    const pm::OsdLook look = m_appliedSettings.Read(pm::OsdLookOf);   // S36: the settings in play (a mid-video change shows at the next frame)
     std::vector<std::wstring> lines;
-    if (draw && m_osdSrv && m_facts->mode == Mode::Active && mode != pm::OsdMode::Off) {
+    if (draw && m_osdSrv && m_facts->mode == Mode::Active && look.on) {
         std::lock_guard<std::mutex> lk(m_osdLock);
         // P814b: the width guard runs when the composed lines or the output size change, never per frame
         if (m_osdFitSerial != m_osdSerial || m_osdFitW != w || m_osdFitH != h) {
@@ -102,14 +102,14 @@ void CPushMpcFilter::FillOsd(ID3D11DeviceContext* def, UINT w, UINT h, bool draw
         lines = m_osdFit;
     }
     // no box until the status thread has composed the lines (F-UI3: an empty box for the first second)
-    const bool visible = !lines.empty() && (mode == pm::OsdMode::Always || QpcMs(Qpc()) < m_osdUntilMs.load());
+    const bool visible = !lines.empty() && (look.always || QpcMs(Qpc()) < m_osdUntilMs.load());
     if (visible) {
         // P902 (R4b): one shared body (pm::OsdCbFillLive, osd_picture's live arm and auto_test call it): Stats detail on the SDR draw
         // = G8: the stacked block (stats line + the 4 s per-frame graph + the 90 s line, one throttled ring snapshot in m_osdStack,
         // label runs every draw) and its t3 (graph 1 then graph 2); otherwise the old box exactly and no t3 upload
-        const bool showGraph = graph && m_osdGraphSrv && m_cfg.user.osdDetail == pm::OsdDetail::Stats;
+        const bool showGraph = graph && m_osdGraphSrv && look.stats;
         std::vector<OsdGraphGpuCol> t3;
-        if (pm::OsdCbFillLive(o, lines, m_osdGlyph, m_osdAtlasW, m_osdCellH, w, h, m_cfg.user.osdCorner == pm::OsdCorner::TopRight, showGraph,
+        if (pm::OsdCbFillLive(o, lines, m_osdGlyph, m_osdAtlasW, m_osdCellH, w, h, look.right, showGraph,
                               m_osdGraph.get(), Qpc(), QpcFreq(), t3, &m_osdWidthLatch, &m_osdStack)) {   // P907: the box only grows per playback
             const D3D11_BOX bx{ 0, 0, 0, UINT(t3.size() * sizeof(OsdGraphGpuCol)), 1, 1 };   // from byte 0 (deferred-context safe)
             def->UpdateSubresource(m_osdGraphBuf.Get(), 0, &bx, t3.data(), 0, 0);

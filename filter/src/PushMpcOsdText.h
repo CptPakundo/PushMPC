@@ -583,6 +583,10 @@ inline std::vector<std::vector<OsdSeg>> OsdStatsRows(const OsdStats& s)
     if (!rv.empty()) l.push_back(OsdRow(L"Renderer", std::move(rv)));
     return l;
 }
+// S36: what the box shows, from the settings in play (pm::InPlay, never a create-time copy): on, always (else a while after a change), the
+// Stats view (graph feed + present probe), the top-right corner; FillOsd and the delivery tick read this one rule
+struct OsdLook { bool on = false, always = false, stats = false, right = false; };
+inline OsdLook OsdLookOf(const Settings& s) { return { s.osd != OsdMode::Off, s.osd == OsdMode::Always, s.osd != OsdMode::Off && s.osdDetail == OsdDetail::Stats, s.osdCorner == OsdCorner::TopRight }; }
 struct OsdLinesV2In {
     std::vector<OsdSeg> head, change, video, gpu, autoNow, picture, hdr, display, versions;   // OSD-M7b: hdr, display (PushMpcOsdSources.h)
     std::vector<OsdSeg> drops;                  // P867: Detailed only, when any frame was late / dropped (stats have their own)

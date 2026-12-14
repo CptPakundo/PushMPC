@@ -93,11 +93,11 @@ void CPushMpcFilter::FastStartKick()
             spec->cv.notify_all();
         });
     }
-    m_displays.Start({ pm::PlayerWindow(), m_cfg.user.vrr, true });   // NVAPI's start and the driver profile: asked before the connection needs them
+    m_displays.Start({ pm::PlayerWindow(), m_appliedSettings.Now().vrr, true });   // NVAPI's start and the driver profile: asked before the connection needs them
 }
 pm::Display CPushMpcFilter::DisplayForPlan()
 {
-    const int64_t q0 = Qpc(); const auto a = m_displays.Now({ pm::PlayerWindow(), m_cfg.user.vrr, m_gpu.nvidia() });
+    const int64_t q0 = Qpc(); const auto a = m_displays.Now({ pm::PlayerWindow(), m_appliedSettings.Now().vrr, m_gpu.nvidia() });
     Log(std::format("display for the plan: {} {:.3f} Hz, waited {:.0f} ms, asked {} ms ago", Narrow(a->d.name), a->d.refreshHz, QpcMs(Qpc() - q0), pm::display::AgeMs(a->asked, pm::DisplayReader::NowMs())));
     return a->d;
 }
@@ -238,7 +238,7 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
           if (m_display.hdr) ConfigureMpcVr(); }
         {   // the renderer's VP off for our format, this session; one line per open either way (done, or why not)
             ComPtr<IVideoRenderer> vr; if (m_down) m_down.As(&vr);
-            const pm::vrr::VpOff why = pm::vrr::RendererVpOff(m_cfg.user.vrr == pm::VrrMode::Off,
+            const pm::vrr::VpOff why = pm::vrr::RendererVpOff(u.vrr == pm::VrrMode::Off,
                 m_display.vrr || m_display.vrrCapable ? pm::vrr::Tri::Yes : m_display.vrrKnown ? pm::vrr::Tri::No : pm::vrr::Tri::Unknown);
             const pm::mpcvr::Identity id = pm::mpcvr::Identify(m_down.Get());
             Log("MPC Video Renderer video processor: " + pm::mpcvr::VpResultText(m_rendererVp.Begin(vr, id, pm::vrr::VpSwitchFor(m_pOutput->CurrentMediaType().subtype.Data1), why), id));

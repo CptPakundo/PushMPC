@@ -370,7 +370,7 @@ void CPushMpcFilter::DelivererLoop()
         if (d.Get() != vrIdOf) { vrIdOf = d.Get(); vrId = pm::mpcvr::Identify(d.Get()); }   // OSD-M7e: MPC-VR's tone map as it runs (the Picture row)
         { ComPtr<IVideoRenderer> vr; m_osdSide.vrToneMap = d && SUCCEEDED(d.As(&vr)) ? pm::mpcvr::HdrToneMapNow<Settings_t>(vr, vrId) : 0; }
         OAHWND own = 0;   // OSD-T3: the renderer's present timing on the Stats view only (its chain presents into the owner window or a child)
-        if (ComPtr<IVideoWindow> vw; m_cfg.user.osd != pm::OsdMode::Off && m_cfg.user.osdDetail == pm::OsdDetail::Stats && d && SUCCEEDED(d.As(&vw)) && SUCCEEDED(vw->get_Owner(&own)) && own && !m_probeHeld.exchange(true)) pm::PresentProbe::Hold();
+        if (ComPtr<IVideoWindow> vw; m_appliedSettings.Read(pm::OsdLookOf).stats && d && SUCCEEDED(d.As(&vw)) && SUCCEEDED(vw->get_Owner(&own)) && own && !m_probeHeld.exchange(true)) pm::PresentProbe::Hold();
         if (m_probeHeld) probeRun.Add(pm::PresentProbe::Poll(HWND(own), m_leadHz));
         if (!d || FAILED(d->QueryInterface(IID_IQualProp, reinterpret_cast<void**>(qp.GetAddressOf()))) || !qp || FAILED(qp->get_FramesDrawn(&drawn)) || FAILED(qp->get_FramesDroppedInRenderer(&dropped))) {
             if (!qpFailLogged) { qpFailLogged = true; Log("renderer IQualProp: not available on the downstream filter (log-only poll off for now)"); }
@@ -582,7 +582,7 @@ void CPushMpcFilter::DelivererLoop()
         { const uint32_t fi = m_ftN.load(std::memory_order_relaxed); m_ftQpc[fi % kFtRing].store(q0, std::memory_order_relaxed); m_ftN.store(fi + 1, std::memory_order_release); }
         // P902 (R4b): graph A's ring, only while the box can show the graph (OSD on, Stats detail; else Feed returns at once). Target =
         // the source pair step / multiplier (the last non-zero one; none yet = no feed); the latch restarts on a new file or a seek
-        if (const bool want = m_cfg.user.osd != pm::OsdMode::Off && m_cfg.user.osdDetail == pm::OsdDetail::Stats; !want) m_osdGraph->Feed({}, 0.0, 0.0, false);
+        if (const bool want = m_appliedSettings.Read(pm::OsdLookOf).stats; !want) m_osdGraph->Feed({}, 0.0, 0.0, false);
         else {
             if (itStep > 0) m_osdGraphTgtUs = double(itStep) / 10.0 / double(std::max<uint32_t>(1, m_facts->mult));
             const uint32_t fs = m_osdFileSerial.load(std::memory_order_relaxed);

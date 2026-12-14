@@ -24,6 +24,11 @@ LOGIC_MODULE(osd)
     auto check = [&](bool ok, const auto& what, const std::wstring& got) { logic_test::Report(lt_counts_, ok, Utf8(std::wstring(what)).c_str(), __FILE__, __LINE__, ok ? std::string() : Utf8(got)); };
     auto one = [](wchar_t) { return 1.0; };
     const double wide = 1e9;
+    {   // S36 OSD look: the box follows the settings in play after a change (the create read had it off)
+        Settings off{}; off.osd = OsdMode::Off; Settings on = off; on.osd = OsdMode::Always; on.osdDetail = OsdDetail::Stats; on.osdCorner = OsdCorner::TopRight;
+        InPlay p; p.Take(off); const OsdLook was = p.Read(OsdLookOf); p.Take(on); const OsdLook now = p.Read(OsdLookOf);
+        CHECK(!was.on && !was.stats && now.on && now.always && now.stats && now.right && "S36 OSD look");
+    }
     Gpu nv;   // RTX 50 (default)
     Gpu amd; amd.family = kRdna4; amd.name = L"Radeon";
     auto fgOnly = [](FgMethod m, int mult, int q, const wchar_t* ver) { OsdState s; s.fg = true; s.fgMethod = m; s.multiplier = mult; s.fgQuality = q; s.fgVersion = ver; return s; };
