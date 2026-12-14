@@ -58,7 +58,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/iina-shaders
-          key: iina-shaders-${{ hashFiles('integrations/iina/shaders.lock.json', 'vsplugin/models/artcnn.lock.json') }}
+          key: iina-shaders-${{ hashFiles('integrations/iina/shaders.lock.json', 'routes/vapoursynth/models/artcnn.lock.json') }}
       - name: Validate the plugin folder
         run: python3 integrations/iina/build.py validate
       - name: Fetch, verify, lint the shaders and pack the plugin
@@ -117,10 +117,10 @@ jobs:
           ffinc=""; for f in $ffx; do ffinc="$ffinc${ffinc:+;}$(brew --prefix "$f")/include"; done; echo "extra FFmpeg formulae:${ffx:- none}"
           ffi=$(brew --prefix ffmpeg)/include; mpvi=$(brew --prefix mpv)/include
           grep -E 'define LIBAVUTIL_VERSION_MAJOR|define LIBAVFILTER_VERSION_MAJOR' "$ffi"/libavutil/version_major.h "$ffi"/libavfilter/version_major.h || true
-          cmake -S vsplugin -B build -DCMAKE_BUILD_TYPE=Release -DPUSHMPC_APPLE=ON -DPUSHMPC_IINA_BRIDGE=ON -DFFMPEG_INCLUDE="$ffi" -DMPV_INCLUDE="$mpvi" \
+          cmake -S routes/vapoursynth -B build -DCMAKE_BUILD_TYPE=Release -DPUSHMPC_APPLE=ON -DPUSHMPC_IINA_BRIDGE=ON -DFFMPEG_INCLUDE="$ffi" -DMPV_INCLUDE="$mpvi" \
             -DPUSHMPC_IINA_FFMPEG_INCLUDES="$ffinc"
           cmake --build build --target pushmpc_iina pushmpc_iina_extras --parallel
-          clang -O2 -I"$mpvi" -Wl,-rpath,"$IINA_FW" -o build/iina_bridge_host vsplugin/tests/iina_bridge_host.c
+          clang -O2 -I"$mpvi" -Wl,-rpath,"$IINA_FW" -o build/iina_bridge_host routes/vapoursynth/tests/iina_bridge_host.c
           ls build/pushmpc-iina*.so
           for f in build/pushmpc-iina*.so; do nm -gU "$f" | grep -q mpv_open_cplugin || { echo "::error::$f exports no mpv_open_cplugin"; exit 1; }; done
           # the build for IINA's own FFmpeg major (its bundled libavutil.<N>.dylib), as pushmpc-apps-mac.sh picks it
@@ -279,20 +279,20 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/artcnn
-          key: artcnn-${{ hashFiles('vsplugin/models/artcnn.lock.json') }}
+          key: artcnn-${{ hashFiles('routes/vapoursynth/models/artcnn.lock.json') }}
       - name: Fetch (pinned), convert, onnxruntime parity
         timeout-minutes: 8
         run: |
           set -euo pipefail
           python3 -m pip install --quiet numpy onnxruntime
-          python3 vsplugin/tools/artcnn_tool.py fetch --out "$RUNNER_TEMP/artcnn"
-          cmake -S vsplugin -B build -DCMAKE_BUILD_TYPE=Release -DPUSHMPC_APPLE=OFF
+          python3 routes/vapoursynth/tools/artcnn_tool.py fetch --out "$RUNNER_TEMP/artcnn"
+          cmake -S routes/vapoursynth -B build -DCMAKE_BUILD_TYPE=Release -DPUSHMPC_APPLE=OFF
           cmake --build build --target artcnn_ref apple_test --parallel
           ./build/apple_test
           for m in C4F16 C4F32; do
-            python3 vsplugin/tools/artcnn_tool.py pmnn "$RUNNER_TEMP/artcnn/ArtCNN_$m.onnx" "$RUNNER_TEMP/ArtCNN_$m.pmnn"
-            python3 vsplugin/tools/artcnn_tool.py glsl "$RUNNER_TEMP/artcnn/ArtCNN_$m.onnx" "$RUNNER_TEMP/ArtCNN_${m}_fragment.glsl"
-            python3 vsplugin/tests/ci/artcnn_parity.py "$RUNNER_TEMP/artcnn/ArtCNN_$m.onnx" "$RUNNER_TEMP/ArtCNN_$m.pmnn" ./build/artcnn_ref
+            python3 routes/vapoursynth/tools/artcnn_tool.py pmnn "$RUNNER_TEMP/artcnn/ArtCNN_$m.onnx" "$RUNNER_TEMP/ArtCNN_$m.pmnn"
+            python3 routes/vapoursynth/tools/artcnn_tool.py glsl "$RUNNER_TEMP/artcnn/ArtCNN_$m.onnx" "$RUNNER_TEMP/ArtCNN_${m}_fragment.glsl"
+            python3 routes/vapoursynth/tests/ci/artcnn_parity.py "$RUNNER_TEMP/artcnn/ArtCNN_$m.onnx" "$RUNNER_TEMP/ArtCNN_$m.pmnn" ./build/artcnn_ref
           done
       - { uses: ./.github/actions/apt, timeout-minutes: 6, with: { packages: mpv xvfb, recommends: true } }
       - name: Fragment shaders in mpv (OpenGL, llvmpipe) against the reference
@@ -300,7 +300,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m pip install --quiet numpy pillow
-          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x1024x24" python3 vsplugin/tests/ci/artcnn_mpv_check.py "$RUNNER_TEMP/ArtCNN_C4F16_fragment.glsl" "$RUNNER_TEMP/ArtCNN_C4F16.pmnn" ./build/artcnn_ref
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x1024x24" python3 routes/vapoursynth/tests/ci/artcnn_mpv_check.py "$RUNNER_TEMP/ArtCNN_C4F16_fragment.glsl" "$RUNNER_TEMP/ArtCNN_C4F16.pmnn" ./build/artcnn_ref
       - uses: actions/upload-artifact@v4
         with:
           name: artcnn-fragment-shaders
@@ -340,17 +340,17 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/artcnn
-          key: artcnn-${{ hashFiles('vsplugin/models/artcnn.lock.json') }}
+          key: artcnn-${{ hashFiles('routes/vapoursynth/models/artcnn.lock.json') }}
 
       - name: Build (VideoToolbox engine, Metal stages, unit tests, pushmpc-apple)
         timeout-minutes: 8
         shell: bash
         run: |
-          cmake -S vsplugin -B build -DCMAKE_BUILD_TYPE=Release -DPUSHMPC_APPLE=ON
+          cmake -S routes/vapoursynth -B build -DCMAKE_BUILD_TYPE=Release -DPUSHMPC_APPLE=ON
           cmake --build build --target apple_test portable_test apple_vt_test pushmpc_apple artcnn_ref hud_lock_test hud_harness --parallel
-          python3 vsplugin/tools/artcnn_tool.py fetch --out "$RUNNER_TEMP/artcnn"
+          python3 routes/vapoursynth/tools/artcnn_tool.py fetch --out "$RUNNER_TEMP/artcnn"
           mkdir -p "$RUNNER_TEMP/models"
-          for m in C4F16 C4F32; do python3 vsplugin/tools/artcnn_tool.py pmnn "$RUNNER_TEMP/artcnn/ArtCNN_$m.onnx" "$RUNNER_TEMP/models/ArtCNN_$m.pmnn"; done
+          for m in C4F16 C4F32; do python3 routes/vapoursynth/tools/artcnn_tool.py pmnn "$RUNNER_TEMP/artcnn/ArtCNN_$m.onnx" "$RUNNER_TEMP/models/ArtCNN_$m.pmnn"; done
 
       - name: Metal stages against their references; probe; engine benchmark (VM numbers)
         timeout-minutes: 6
@@ -429,14 +429,14 @@ jobs:
           [ "$got" = "$(echo "$sha" | tr a-f A-F)" ] || { echo "::error::SHA-256 mismatch for $url: $got"; exit 1; }
           python -m pip install --no-deps "$whl"
           pkg=$(python -c "import os, vapoursynth; print(os.path.dirname(vapoursynth.__file__))")
-          mkdir -p vsplugin/third_party/vapoursynth
-          cp "$pkg"/include/VapourSynth4.h "$pkg"/include/VSHelper4.h vsplugin/third_party/vapoursynth/
-          cmake -S vsplugin -B build -DCMAKE_BUILD_TYPE=Release -DPUSHMPC_APPLE=ON
+          mkdir -p routes/vapoursynth/third_party/vapoursynth
+          cp "$pkg"/include/VapourSynth4.h "$pkg"/include/VSHelper4.h routes/vapoursynth/third_party/vapoursynth/
+          cmake -S routes/vapoursynth -B build -DCMAKE_BUILD_TYPE=Release -DPUSHMPC_APPLE=ON
           cmake --build build --target pushmpc_vs --parallel
-          otool -L vsplugin/bin/pushmpc_vs.dylib
-          nm -gU vsplugin/bin/pushmpc_vs.dylib | grep -i VapourSynthPluginInit2
+          otool -L routes/vapoursynth/bin/pushmpc_vs.dylib
+          nm -gU routes/vapoursynth/bin/pushmpc_vs.dylib | grep -i VapourSynthPluginInit2
           vsp=$(command -v vspipe || true); [ -n "$vsp" ] || vsp="$pkg/vspipe"
-          echo "PUSHMPC_VS_PLUGIN=$PWD/vsplugin/bin/pushmpc_vs.dylib" >> "$GITHUB_ENV"; echo "VSPIPE=$vsp" >> "$GITHUB_ENV"
+          echo "PUSHMPC_VS_PLUGIN=$PWD/routes/vapoursynth/bin/pushmpc_vs.dylib" >> "$GITHUB_ENV"; echo "VSPIPE=$vsp" >> "$GITHUB_ENV"
 
       - name: pushmpc.Enhance(backend=apple) through VapourSynth
         timeout-minutes: 10
@@ -447,7 +447,7 @@ jobs:
           cat > "$RUNNER_TEMP/check.py" <<'PY'
           import os, glob, runpy, vapoursynth as vs
           k = int(os.environ["PUSHMPC_TEST_K"]); sr = os.environ.get("PUSHMPC_TEST_SR", "off")
-          runpy.run_path("vsplugin/tests/ci/apple_clip.vpy")
+          runpy.run_path("routes/vapoursynth/tests/ci/apple_clip.vpy")
           clip = vs.get_output(0)
           clip = clip.clip if hasattr(clip, "clip") else clip
           print("frames", clip.num_frames, "fps", clip.fps, "size", clip.width, "x", clip.height, clip.format.name)
@@ -480,8 +480,8 @@ jobs:
             grep -h -E "backend|apple|portable:" "$PUSHMPC_VS_LOG_DIR"/*.log | cut -c1-400 | head -20
           done
           echo "=== vspipe --info (Auto backend)"
-          PUSHMPC_TEST_K=2 PUSHMPC_TEST_BACKEND=auto "$VSPIPE" --info vsplugin/tests/ci/apple_clip.vpy
-          PUSHMPC_TEST_K=2 PUSHMPC_TEST_BACKEND=auto "$VSPIPE" vsplugin/tests/ci/apple_clip.vpy -- > /dev/null
+          PUSHMPC_TEST_K=2 PUSHMPC_TEST_BACKEND=auto "$VSPIPE" --info routes/vapoursynth/tests/ci/apple_clip.vpy
+          PUSHMPC_TEST_K=2 PUSHMPC_TEST_BACKEND=auto "$VSPIPE" routes/vapoursynth/tests/ci/apple_clip.vpy -- > /dev/null
           echo "::notice title=apple backend on ${{ matrix.os }}::apple_vt_test=$APPLE_VT; backends that ran: $(grep -h -o 'backend that ran: [a-z]*' "$RUNNER_TEMP"/ran-*.txt 2>/dev/null | cut -d' ' -f4 | xargs)"
 
       - uses: actions/upload-artifact@v4
@@ -491,7 +491,7 @@ jobs:
           path: |
             ${{ runner.temp }}/apple_vt_test.txt
             ${{ runner.temp }}/vslogs
-            vsplugin/bin/pushmpc_vs.dylib
+            routes/vapoursynth/bin/pushmpc_vs.dylib
 
   homebrew:
     if: inputs.jobs == 'all' || contains(inputs.jobs, 'homebrew')
@@ -536,8 +536,8 @@ jobs:
         run: |
           /bin/bash --version | head -n 1
           bad=0
-          for f in mpvnative/install/pushmpc-apps-mac.sh mpvnative/install/pushmpc-mac-players.sh mpvnative/install/pushmpc-plex-mac.sh \
-                   mpvnative/install/test-apps-mac.sh mpvnative/plex-mac/*.sh scripts/pushmpc-capture.sh integrations/mpv/mpv-integration.sh \
+          for f in routes/mpv/install/pushmpc-apps-mac.sh routes/mpv/install/pushmpc-mac-players.sh routes/mpv/install/pushmpc-plex-mac.sh \
+                   routes/mpv/install/test-apps-mac.sh routes/mpv/plex-mac/*.sh scripts/pushmpc-capture.sh integrations/mpv/mpv-integration.sh \
                    integrations/linux/setup.sh; do
             [ -f "$f" ] || continue
             /bin/sh -n "$f" && /bin/bash -n "$f" || { echo "::error file=$f::does not parse with macOS's /bin/sh or /bin/bash (bash 3.2)"; bad=1; }
@@ -547,9 +547,9 @@ jobs:
       - name: pushmpc-vlc.sh's vlcrc cases (macOS sh, bash, dash)
         run: |
           set -e
-          /bin/sh vlcplugin/install/pushmpc-vlc-test.sh
-          /bin/bash vlcplugin/install/pushmpc-vlc-test.sh
-          if [ -x /bin/dash ]; then /bin/dash vlcplugin/install/pushmpc-vlc-test.sh; fi
+          /bin/sh routes/vlc/install/pushmpc-vlc-test.sh
+          /bin/bash routes/vlc/install/pushmpc-vlc-test.sh
+          if [ -x /bin/dash ]; then /bin/dash routes/vlc/install/pushmpc-vlc-test.sh; fi
       # Homebrew's downloaded bottles and resources (ArtCNN files), the test clip; keyed on the formula, falling back to
       # the newest cache of any formula version
       - uses: actions/cache@v4
@@ -638,8 +638,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I pmml/scripts/fetch_runtime.py --pin scripts/ml-runtime-pin.json --platform osx-arm64 --out "$RUNNER_TEMP/ortpin" --cache "$RUNNER_TEMP/ort-dl" --flavors core --headers >/dev/null 2>&1 && [ -f "$RUNNER_TEMP/ortpin/ort/core/include/onnxruntime_c_api.h" ] && export PUSHMPC_ORT_INCLUDE="$RUNNER_TEMP/ortpin/ort/core/include" || echo "::warning::ONNX Runtime headers not fetched: the engine builds without the ml engine and the VLC content library without the image model"
-          bash mpvnative/plex-mac/build-plex-mac.sh "$RUNNER_TEMP/ffmpeg5" "$RUNNER_TEMP/plexmac" > "$RUNNER_TEMP/plexmac-build.log" 2>&1 || { grep -n -C2 'error:' "$RUNNER_TEMP/plexmac-build.log" || true; tail -40 "$RUNNER_TEMP/plexmac-build.log"; exit 1; }
-          bash mpvnative/plex-mac/build-mac-extras.sh "$RUNNER_TEMP/plexmac" > "$RUNNER_TEMP/macextras-build.log" 2>&1 || { grep -n -C2 'error:' "$RUNNER_TEMP/macextras-build.log" || true; tail -40 "$RUNNER_TEMP/macextras-build.log"; exit 1; }
+          bash routes/mpv/plex-mac/build-plex-mac.sh "$RUNNER_TEMP/ffmpeg5" "$RUNNER_TEMP/plexmac" > "$RUNNER_TEMP/plexmac-build.log" 2>&1 || { grep -n -C2 'error:' "$RUNNER_TEMP/plexmac-build.log" || true; tail -40 "$RUNNER_TEMP/plexmac-build.log"; exit 1; }
+          bash routes/mpv/plex-mac/build-mac-extras.sh "$RUNNER_TEMP/plexmac" > "$RUNNER_TEMP/macextras-build.log" 2>&1 || { grep -n -C2 'error:' "$RUNNER_TEMP/macextras-build.log" || true; tail -40 "$RUNNER_TEMP/macextras-build.log"; exit 1; }
           grep -E "^vlc/|iinaplgz" "$RUNNER_TEMP/macextras-build.log"
           grep -E "^master@|^proxy|minimum macOS|libMoltenVK" "$RUNNER_TEMP/plexmac-build.log"
           tar -czf "$RUNNER_TEMP/plexmac-ci.tar.gz" -C "$RUNNER_TEMP/plexmac" .
@@ -730,7 +730,7 @@ jobs:
           set -euo pipefail
           export PUSHMPC_VS_LOG_DIR="$RUNNER_TEMP/brewlogs"; mkdir -p "$PUSHMPC_VS_LOG_DIR"
           vspipe="$(brew --prefix vapoursynth)/bin/vspipe"
-          PUSHMPC_TEST_K=2 PUSHMPC_TEST_BACKEND=auto "$vspipe" --info vsplugin/tests/ci/apple_clip.vpy
+          PUSHMPC_TEST_K=2 PUSHMPC_TEST_BACKEND=auto "$vspipe" --info routes/vapoursynth/tests/ci/apple_clip.vpy
           grep -h -E "backend|apple" "$PUSHMPC_VS_LOG_DIR"/*.log | cut -c1-400 | head
 
       - name: Homebrew mpv in encode mode through pushmpc-setup's mpv.conf (public clip)
@@ -870,7 +870,7 @@ jobs:
           pm="$HOME/.local/share/pushmpc/pmml"; ls -la "$pm" "$pm/ort/core" "$pm/models" | head -20
           for f in ort/core/libonnxruntime.dylib graphs/synth-yuv.onnx models/pushflow-fast.onnx; do [ -e "$pm/$f" ] || { echo "::error::the pmml runtime lacks $f"; exit 1; }; done
           export PUSHMPC_VS_LOG_DIR="$RUNNER_TEMP/brewlogs-ml"; mkdir -p "$PUSHMPC_VS_LOG_DIR"
-          PUSHMPC_TEST_K=2 PUSHMPC_TEST_BACKEND=ml perl -e 'alarm 300; exec @ARGV' "$(brew --prefix vapoursynth)/bin/vspipe" vsplugin/tests/ci/apple_clip.vpy /dev/null --progress || true
+          PUSHMPC_TEST_K=2 PUSHMPC_TEST_BACKEND=ml perl -e 'alarm 300; exec @ARGV' "$(brew --prefix vapoursynth)/bin/vspipe" routes/vapoursynth/tests/ci/apple_clip.vpy /dev/null --progress || true
           grep -h -E "backend|ml: |pmml" "$PUSHMPC_VS_LOG_DIR"/*.log 2>/dev/null | cut -c1-300 | head -20 || true
           echo "::notice title=ml backend on macOS (Auto's EP choice)::$(grep -h -E 'backend: |ml: ' "$PUSHMPC_VS_LOG_DIR"/*.log 2>/dev/null | head -3 | tr '\n' ' ' | cut -c1-600)"
           # Auto took CoreML (Homebrew's ONNX Runtime): the ml backend must have produced frames
@@ -1070,12 +1070,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S vsplugin -B build -DCMAKE_BUILD_TYPE=Release -DPUSHMPC_APPLE=ON
+          cmake -S routes/vapoursynth -B build -DCMAKE_BUILD_TYPE=Release -DPUSHMPC_APPLE=ON
           cmake --build build --target apple_test apple_vt_test pushmpc_apple artcnn_ref --parallel
           ./build/apple_test
-          python3 vsplugin/tools/artcnn_tool.py fetch --out "$RUNNER_TEMP/artcnn"
+          python3 routes/vapoursynth/tools/artcnn_tool.py fetch --out "$RUNNER_TEMP/artcnn"
           mkdir -p "$RUNNER_TEMP/models"
-          for m in C4F16 C4F32; do python3 vsplugin/tools/artcnn_tool.py pmnn "$RUNNER_TEMP/artcnn/ArtCNN_$m.onnx" "$RUNNER_TEMP/models/ArtCNN_$m.pmnn"; done
+          for m in C4F16 C4F32; do python3 routes/vapoursynth/tools/artcnn_tool.py pmnn "$RUNNER_TEMP/artcnn/ArtCNN_$m.onnx" "$RUNNER_TEMP/models/ArtCNN_$m.pmnn"; done
           echo "PUSHMPC_MODELS=$RUNNER_TEMP/models" >> "$GITHUB_ENV"
 
       - name: Probe
@@ -1141,11 +1141,11 @@ jobs:
         run: |
           set -euo pipefail
           brew install ffmpeg mpv > /dev/null
-          cmake -S vsplugin -B build -DPUSHMPC_IINA_BRIDGE=ON -DFFMPEG_INCLUDE="$(brew --prefix ffmpeg)/include" -DMPV_INCLUDE="$(brew --prefix mpv)/include"
+          cmake -S routes/vapoursynth -B build -DPUSHMPC_IINA_BRIDGE=ON -DFFMPEG_INCLUDE="$(brew --prefix ffmpeg)/include" -DMPV_INCLUDE="$(brew --prefix mpv)/include"
           cmake --build build --target pushmpc_iina --parallel
           mkdir -p "$RUNNER_TEMP/iina"; gh release download --repo iina/iina --pattern '*.dmg' --dir "$RUNNER_TEMP/iina" --clobber
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/iina-mnt" "$(ls "$RUNNER_TEMP"/iina/*.dmg | head -1)" > /dev/null
-          clang -O2 -I"$(brew --prefix mpv)/include" -Wl,-rpath,"$RUNNER_TEMP/iina-mnt/IINA.app/Contents/Frameworks" -o build/iina_bridge_host vsplugin/tests/iina_bridge_host.c
+          clang -O2 -I"$(brew --prefix mpv)/include" -Wl,-rpath,"$RUNNER_TEMP/iina-mnt/IINA.app/Contents/Frameworks" -o build/iina_bridge_host routes/vapoursynth/tests/iina_bridge_host.c
           ./build/iina_bridge_host "$RUNNER_TEMP/iina-mnt/IINA.app/Contents/Frameworks/libmpv.2.dylib" "$PWD/build/pushmpc-iina.so" 12 | tee out/iina.txt || true
           cat "$HOME/Library/Logs/PushMPC/iina-bridge.log" | tail -30 || true
           hdiutil detach "$RUNNER_TEMP/iina-mnt" || true

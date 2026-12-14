@@ -3,7 +3,7 @@
 #include "routes/dshow/src/graph_life.h"
 #include "routes/dshow/src/filter.h"
 #include "routes/dshow/src/page_status.h"
-#include "filter/src/version.h"
+#include "routes/dshow/src/version.h"
 #include "platform/gpu/adapter.h"   // the device's video memory (one read)
 #include <algorithm>
 #include <cmath>

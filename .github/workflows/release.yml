@@ -273,8 +273,8 @@ jobs:
           echo "$(echo "$sha" | tr A-F a-f)  $whl" | sha256sum -c -
           $PY -m pip install --no-deps --no-cache-dir "$whl"
           pkg=$($PY -c "import os, vapoursynth; print(os.path.dirname(vapoursynth.__file__))")
-          mkdir -p vsplugin/third_party/vapoursynth
-          cp "$pkg"/include/VapourSynth4.h "$pkg"/include/VSHelper4.h vsplugin/third_party/vapoursynth/
+          mkdir -p routes/vapoursynth/third_party/vapoursynth
+          cp "$pkg"/include/VapourSynth4.h "$pkg"/include/VSHelper4.h routes/vapoursynth/third_party/vapoursynth/
       # the VLC module (with its OpenGL output) and its hardware-decoding self-test clip (vlc-plugin.yml, this run;
       # plugin-linux for x86_64, plugin-linux-aarch64 for aarch64)
       - uses: actions/download-artifact@v4
@@ -322,15 +322,15 @@ jobs:
         with:
           path: /tmp/ncnn
           key: ncnn-static-${{ matrix.arch }}-${{ hashFiles('scripts/ml-runtime-pin.json', 'scripts/build-ncnn-static.sh') }}
-      # capture mode (capture/capture.cmake): pushmpc-capture for the players PushMPC cannot plug into (X11 capture, the
+      # capture mode (routes/capture/capture.cmake): pushmpc-capture for the players PushMPC cannot plug into (X11 capture, the
       # screen-capture portal + PipeWire, the X11 / Wayland overlay) on the portable GPU engine (Vulkan-Headers and volk by
-      # their pins). Its two shaders: the checked-in SPIR-V (capture/spv, the pinned glslang 16.6.0's; AlmaLinux 8 / EPEL 8
+      # their pins). Its two shaders: the checked-in SPIR-V (routes/capture/spv, the pinned glslang 16.6.0's; AlmaLinux 8 / EPEL 8
       # have no glslang package). Its own build folder; required: without it the job fails (capture/ is part of the tarball)
       - name: Capture mode (pushmpc-capture)
         run: |
           set -eu
           dnf install -y libX11-devel libXcomposite-devel libXdamage-devel libXext-devel libXrandr-devel dbus-devel pipewire-devel wayland-devel wayland-protocols-devel
-          cmake -S vsplugin -B build-capture -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc'
+          cmake -S routes/vapoursynth -B build-capture -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc'
           cmake --build build-capture --target pushmpc_capture --parallel
           ls -la build-capture/pushmpc-capture
       - name: Plugin and tarball
@@ -340,13 +340,13 @@ jobs:
           # the plugin with the portable GPU engine (Vulkan, pinned headers) and, on x86_64, the NVIDIA backend (prebuilt kernels);
           # the configure log must not say a backend is left out (a release without them is not a release)
           nvl=''; [ "${{ matrix.arch }}" = x86_64 ] && nvl="-DPMVS_NVL_FATBIN=$PWD/nvl-kernels/nvl_kernels.fatbin -DPMVS_NVL_HUD_FATBIN=$PWD/nvl-kernels/nvl_hudlock.fatbin -DPMVS_NVL_GUARD_DIR=$PWD/nvl-kernels"
-          cmake -S vsplugin -B build -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON $nvl -DPMML_ORT_INCLUDE=/tmp/pmml-rt/ort/core/include -DPMML_NCNN_DIR=/tmp/ncnn -DCMAKE_SHARED_LINKER_FLAGS='-static-libstdc++ -static-libgcc' -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc' 2>&1 | tee /tmp/configure.log
+          cmake -S routes/vapoursynth -B build -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON $nvl -DPMML_ORT_INCLUDE=/tmp/pmml-rt/ort/core/include -DPMML_NCNN_DIR=/tmp/ncnn -DCMAKE_SHARED_LINKER_FLAGS='-static-libstdc++ -static-libgcc' -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc' 2>&1 | tee /tmp/configure.log
           if grep -E "the backend is not built|CPU engine only|no ncnn package|GPU cut guard.*CPU cut guard only|no slangc / prebuilt guard" /tmp/configure.log; then echo "::error::a backend of the Linux plugin is not built (see above)"; exit 1; fi
           if [ "${{ matrix.arch }}" = x86_64 ]; then grep -q "nvidia: GPU cut guard from the HLSL" /tmp/configure.log || { echo "::error::the NVIDIA backend's GPU cut guard is not built"; exit 1; }; fi
           if [ "${{ matrix.arch }}" = x86_64 ]; then grep -q "nvidia: HUD Lock kernels without contraction" /tmp/configure.log || { echo "::error::the NVIDIA backend's exact HUD Lock kernels (nvl_hudlock.fatbin) are not built"; exit 1; }; fi
           # the hook's sidecar engines (manylinux_2_28: they load into any distro's mpv): PushFlow (pmml), and NVIDIA's on x86_64
           nve=''; [ "${{ matrix.arch }}" = x86_64 ] && nve="-DPME_NVL_FATBIN=$PWD/nvl-kernels/nvl_kernels.fatbin -DPME_NVL_HUD_FATBIN=$PWD/nvl-kernels/nvl_hudlock.fatbin -DPME_NVL_GUARD_DIR=$PWD/nvl-kernels"
-          cmake -S mpvnative/engine -B build-sidecars -DCMAKE_BUILD_TYPE=Release -DPME_VULKAN=OFF $nve -DPMML_ORT_INCLUDE=/tmp/pmml-rt/ort/core/include -DPMML_NCNN_DIR=/tmp/ncnn -DCMAKE_SHARED_LINKER_FLAGS='-static-libstdc++ -static-libgcc' -DCMAKE_MODULE_LINKER_FLAGS='-static-libstdc++ -static-libgcc' -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc' 2>&1 | tee /tmp/configure-sidecars.log
+          cmake -S routes/mpv/engine -B build-sidecars -DCMAKE_BUILD_TYPE=Release -DPME_VULKAN=OFF $nve -DPMML_ORT_INCLUDE=/tmp/pmml-rt/ort/core/include -DPMML_NCNN_DIR=/tmp/ncnn -DCMAKE_SHARED_LINKER_FLAGS='-static-libstdc++ -static-libgcc' -DCMAKE_MODULE_LINKER_FLAGS='-static-libstdc++ -static-libgcc' -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc' 2>&1 | tee /tmp/configure-sidecars.log
           if grep -E "no PushFlow sidecar|no ncnn package" /tmp/configure-sidecars.log || { [ "${{ matrix.arch }}" = x86_64 ] && grep -E "no NVIDIA sidecar|GPU cut guard OFF|HUD Lock exact kernels OFF" /tmp/configure-sidecars.log; }; then echo "::error::a sidecar engine of the native hook is not built (see above)"; exit 1; fi
           sc="pushmpc_engine_ml pmml_cli"; [ "${{ matrix.arch }}" = x86_64 ] && sc="$sc pushmpc_engine_nvl pme_nvvfx_selftest"
           cmake --build build-sidecars --target $sc --parallel
@@ -359,8 +359,8 @@ jobs:
           # builds and the engine come from the native hook folder
           if [ -n "${PUSHMPC_MPVNATIVE_DIR:-}" ]; then
             mkdir -p /tmp/plexlin
-            cc -shared -fPIC -O2 -Wall mpvnative/hook/pushmpc_preload.c -o /tmp/plexlin/pushmpc_preload.so -ldl -lpthread
-            cc -O2 -Wall mpvnative/hook/libmpv_host.c -o /tmp/plexlin/pushmpc-plex-selftest -ldl
+            cc -shared -fPIC -O2 -Wall routes/mpv/hook/pushmpc_preload.c -o /tmp/plexlin/pushmpc_preload.so -ldl -lpthread
+            cc -O2 -Wall routes/mpv/hook/libmpv_host.c -o /tmp/plexlin/pushmpc-plex-selftest -ldl
             export PUSHMPC_PLEX_DIR=/tmp/plexlin
           fi
           if [ -f kodi-linux/install.sh ]; then chmod +x kodi-linux/kodi*/inputstream.pushmpc/pushmpc-nvvfx-selftest 2>/dev/null || true; export PUSHMPC_KODI_DIR=$PWD/kodi-linux; else echo "::warning title=Kodi add-on::no pushmpc-kodi-Linux artifact for ${{ matrix.arch }}: the tarball has no kodi/"; fi
@@ -370,18 +370,18 @@ jobs:
           cmake --build build --target $tg --parallel
           ./build/portable_test | tail -3
           if [ "${{ matrix.arch }}" = x86_64 ]; then ./build/nvl_test | tail -2; fi
-          if readelf -d vsplugin/bin/pushmpc_vs.so | grep -E "NEEDED.*(cuda|VideoFX|NVCV)"; then echo "::error::CUDA / VFX linked at build time"; exit 1; fi
+          if readelf -d routes/vapoursynth/bin/pushmpc_vs.so | grep -E "NEEDED.*(cuda|VideoFX|NVCV)"; then echo "::error::CUDA / VFX linked at build time"; exit 1; fi
           export PUSHMPC_PMML_CLI=$PWD/build/pmml/pmml_cli
-          ver=$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' filter/src/version.h)
+          ver=$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' routes/dshow/src/version.h)
           git config --global --add safe.directory "$PWD"
-          st=''; [ "${{ matrix.arch }}" = x86_64 ] && st=vsplugin/bin/pushmpc-nvvfx-selftest
+          st=''; [ "${{ matrix.arch }}" = x86_64 ] && st=routes/vapoursynth/bin/pushmpc-nvvfx-selftest
           # the image model's helper for plain mpv (pushmpc-content, next to pushmpc.lua in vsplugin/), with its unit test
           # and the no-model check
           cmake -S integrations/mpv/content-helper -B build-content -DCMAKE_BUILD_TYPE=Release -DPMML_ORT_INCLUDE=/tmp/pmml-rt/ort/core/include -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc'
           cmake --build build-content --target pushmpc-content content_helper_test --parallel
           (cd build-content && ctest -R content_helper --output-on-failure)
           export PUSHMPC_CONTENT_HELPER=$PWD/build-content/pushmpc-content
-          sh packaging/linux/make-tarball.sh vsplugin/bin/pushmpc_vs.so dist ${{ matrix.arch }} "$ver" $st
+          sh packaging/linux/make-tarball.sh routes/vapoursynth/bin/pushmpc_vs.so dist ${{ matrix.arch }} "$ver" $st
           tar -tzf dist/pushmpc-linux-${{ matrix.arch }}-$ver.tar.gz | tee /tmp/tarball.txt
           # what this release must carry: the GPU engine's plugin, the NVIDIA backend's self-test, pmml_cli; the hook's sidecars
           need="/pmml/pmml_cli"; [ "${{ matrix.arch }}" = x86_64 ] && need="$need /vsplugin/pushmpc-nvvfx-selftest"
@@ -393,7 +393,7 @@ jobs:
           rm -rf /tmp/tb && mkdir -p /tmp/tb && tar -xzf dist/pushmpc-linux-${{ matrix.arch }}-$ver.tar.gz -C /tmp/tb
           find /tmp/tb -type f -exec sh -c 'head -c 4 "$1" | grep -q "ELF" && echo "$1"' _ {} \; > /tmp/elf.txt
           echo "$(wc -l < /tmp/elf.txt) ELF files in the tarball"
-          xargs sh mpvnative/hook/glibc-ceiling.sh < /tmp/elf.txt
+          xargs sh routes/mpv/hook/glibc-ceiling.sh < /tmp/elf.txt
           if [ -n "${PUSHMPC_PLEX_DIR:-}" ]; then tar -tzvf dist/pushmpc-linux-${{ matrix.arch }}-$ver.tar.gz | grep '/plex/'; tar -tzf dist/pushmpc-linux-${{ matrix.arch }}-$ver.tar.gz | grep -q '/plex/pushmpc_preload.so$'; fi
           # pmml's graphs for the Homebrew formula (its pmml-graphs resource)
           if [ "${{ matrix.arch }}" = x86_64 ]; then tar -czf dist/pmml-graphs-$ver.tar.gz -C /tmp/pmml-graphs . && ls -la dist/pmml-graphs-$ver.tar.gz; fi
@@ -416,7 +416,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |
-            filter/src
+            routes/dshow/src
             integrations/linux
             pmml/scripts
             scripts
@@ -432,7 +432,7 @@ jobs:
         env:   # G13: a release (tag or beta, not a dry run) needs the bundle
           STRICT: ${{ (inputs.release_tag != '' || inputs.beta == true || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) && inputs.dry_run != true }}
         run: |
-          ver=$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' filter/src/version.h)
+          ver=$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' routes/dshow/src/version.h)
           mkdir -p dist
           if [ -f plexmac/pushmpc-plex-mac.sh ] && [ -f plexmac/libavfilter.8.dylib ]; then
             chmod +x plexmac/pushmpc-plex-selftest plexmac/pushmpc-plex-mac.sh   # artifacts drop the exec bits
@@ -487,7 +487,7 @@ jobs:
 
   # The separate release assets from the components' extra parts: the VLC module for macOS (universal), PushMPC's mpv
   # as a Linux AppImage, and the Kodi add-on as "Install from zip file" archives for every platform (Android, LibreELEC /
-  # CoreELEC / OSMC on ARM, Linux, Windows, macOS; Kodi 21 and 22: kodiaddon/ci/make-zips.sh over both kodi parts'
+  # CoreELEC / OSMC on ARM, Linux, Windows, macOS; Kodi 21 and 22: routes/kodi/ci/make-zips.sh over both kodi parts'
   # builds). Only publish waits for this job.
   # G13: the "extra" lines of scripts/release-components.txt are checked here (a release fails without one).
   extras:
@@ -500,9 +500,9 @@ jobs:
         with:
           ref: ${{ inputs.source_ref || github.ref }}
           sparse-checkout: |
-            filter/src
+            routes/dshow/src
             scripts
-            kodiaddon/ci
+            routes/kodi/ci
           persist-credentials: false
       - uses: actions/download-artifact@v4
         continue-on-error: true
@@ -520,7 +520,7 @@ jobs:
       # zip; pushmpc-vlc.sh copies the library from next to the plugin); without it the module runs on the hand-built path
       - name: The macOS VLC zip starts with the content library
         run: |
-          ver=$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' filter/src/version.h)
+          ver=$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' routes/dshow/src/version.h)
           mkdir -p dist
           if [ -f x/vlc-macos/libpushmpc_content.dylib ]; then (cd x/vlc-macos && zip -q "../../dist/pushmpc-vlc-macos-$ver.zip" libpushmpc_content.dylib)
           else echo "::warning title=VLC for macOS::no content-macos artifact: the module measures nothing (it runs as before)"; fi
@@ -528,12 +528,12 @@ jobs:
         env:
           STRICT: ${{ (inputs.release_tag != '' || inputs.beta == true || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) && inputs.dry_run != true }}
         run: |
-          ver=$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' filter/src/version.h)
+          ver=$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' routes/dshow/src/version.h)
           mkdir -p dist
           [ -f x/vlc-macos/libpushmpc_plugin.dylib ] && (cd x/vlc-macos && zip -q "../../dist/pushmpc-vlc-macos-$ver.zip" libpushmpc_plugin.dylib)
           a=$(ls x/appimage/*.AppImage 2>/dev/null | head -1)
           [ -n "$a" ] && cp "$a" "dist/PushMPC-mpv-linux-x86_64-$ver.AppImage" && chmod +x "dist/PushMPC-mpv-linux-x86_64-$ver.AppImage"
-          sh kodiaddon/ci/make-zips.sh x/kodi dist "$ver" || echo "::warning title=Kodi zips::no Kodi add-on builds in this run"
+          sh routes/kodi/ci/make-zips.sh x/kodi dist "$ver" || echo "::warning title=Kodi zips::no Kodi add-on builds in this run"
           ls -la dist
           missing=''
           while read -r name where path; do
@@ -567,7 +567,7 @@ jobs:
       - name: Source tarball and the formula for this release (shown, not committed)
         run: |
           set -e
-          ver=$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' filter/src/version.h)
+          ver=$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' routes/dshow/src/version.h)
           tag="${{ needs.build.outputs.tag }}"; [ -n "$tag" ] || tag="v$ver"   # a dry run: the tag it would have
           base="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag"
           mkdir -p src

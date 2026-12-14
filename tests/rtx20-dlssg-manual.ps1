@@ -41,7 +41,7 @@ Write-Host "Port folder: $port"
 # the pins, from Setup's copies in the filter folder (the repository's scripts folder second): the port's own files in
 # dlssg-port-pin.json; the DLSS-G runtime it runs on (the package's dlssg-lite copy) is its NVIDIA row in runtime-pins.json
 $pins = foreach ($n in 'dlssg-port-pin.json', 'runtime-pins.json') {
-    $p = @((Join-Path $Root "filter\$n"), (Join-Path $PSScriptRoot "..\scripts\$n")) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    $p = @((Join-Path $Root "routes\dshow\$n"), (Join-Path $PSScriptRoot "..\scripts\$n")) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (-not $p) { Write-Host "$n not found (filter folder or the repository's scripts folder)." -ForegroundColor Red; exit 1 }
     Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
 }

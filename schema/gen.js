@@ -16,15 +16,15 @@ const path = require('path');
 
 const root = path.resolve(__dirname, '..');
 const OUT = {
-    h: 'pushmpc/include/pushmpc/pm_names.h',
+    h: 'engine/include/pushmpc/pm_names.h',
     ps1: 'scripts/pm_names.ps1',
     sh: 'scripts/pm_names.sh',
-    ch: 'pushmpc/include/pushmpc/pm_names_c.h',
+    ch: 'engine/include/pushmpc/pm_names_c.h',
     cmake: 'cmake/pm_names.cmake',
-    ph: 'pushmpc/include/pushmpc/pm_players.h',   // players table (schema/players.json)
+    ph: 'engine/include/pushmpc/pm_players.h',   // players table (schema/players.json)
     pps1: 'scripts/pm_players.ps1',
     psh: 'scripts/pm_players.sh',
-    comp: 'pushmpc/include/pushmpc/pm_components.h',   // the component list (schema/components.json, round UPD-2)
+    comp: 'engine/include/pushmpc/pm_components.h',   // the component list (schema/components.json, round UPD-2)
     cat: 'logic/components/catalogue.h',   // the same file's whole catalogue + gpu.json's named facts (CM1)
     pins: 'scripts/pins.json',   // every row with a part: its pinned files, install-root relative (notes-dr-cm3 D8; read by logic/components Resolve)
     js: 'app/ui/pm_names.js',   // the companion app's pages (classic script: PmNames in the page, module.exports in node)
@@ -781,7 +781,7 @@ function genSettings(t) {
 const WHEAD = head('schema/settings.json (core column)', 'the JSON');
 function genCoreWire(t) {
     const R = rows(t), C = R.map((x, i) => ({ ...x, desc: i })).filter((x) => x.core.length);
-    const L = [`// ${WHEAD}`, '#pragma once', '#include <cstddef>', '#include <cstdint>', '#include "../../pushmpc/include/pushmpc/eabi_gates.h"', '',
+    const L = [`// ${WHEAD}`, '#pragma once', '#include <cstddef>', '#include <cstdint>', '#include "../../engine/include/pushmpc/eabi_gates.h"', '',
         'namespace pm { namespace wire {', '',
         'using Gate = pushmpc::eabi::Gate;   // the run fact a target needs (None: always); the core gates with the same table',
         'struct Target { uint32_t bit; size_t offset; uint32_t shift, mask; Gate gate; bool live; int64_t def; };   // mask = the slice, in place; def = the core default of the slice (core column "def"), -1 = none',
@@ -801,7 +801,7 @@ function genCoreWire(t) {
     return L.join('\n');
 }
 
-// the same targets' gates for the core (pushmpc/include/pushmpc/eabi_gates.h, read by eabi::Resolve): per slice, since one E-ABI
+// the same targets' gates for the core (engine/include/pushmpc/eabi_gates.h, read by eabi::Resolve): per slice, since one E-ABI
 // field can carry slices of different gates (implPick: FG picks + the NIS pick on SR)
 function genEabiGates(t) {
     const C = rows(t).filter((x) => x.core.length), gate = (g) => 'Gate::' + (g ? g[0].toUpperCase() + g.slice(1) : 'None');
@@ -960,7 +960,7 @@ function gpuTable() {
 const settingsTable = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/settings.json'), 'utf8'), (k, v, ctx) => (typeof v === 'number' ? ctx.source : v));
 const all = () => ({ ...generate(load()), ...genLua(), 'logic/settings/settings_table.h': genSettings(settingsTable()), 'logic/settings/settings_abi.h': genSettingsAbi(settingsTable()),
     [OUT.jsSet]: genSettingsJs(settingsTable()),
-    'logic/settings/core_wire_table.h': genCoreWire(settingsTable()), 'pushmpc/include/pushmpc/eabi_gates.h': genEabiGates(settingsTable()),
+    'logic/settings/core_wire_table.h': genCoreWire(settingsTable()), 'engine/include/pushmpc/eabi_gates.h': genEabiGates(settingsTable()),
     'logic/auto/policy_builtin.h': genPolicy(), [settingsTable().kodi.file]: genKodiXml(settingsTable()), ...gpuTable() });
 // the ONE check (CLI --check, names_test): the outputs whose file is missing or differs
 const stale = (files = all()) => Object.keys(files).filter((rel) => { const p = path.join(root, rel); return !fs.existsSync(p) || fs.readFileSync(p, 'utf8') !== files[rel]; });

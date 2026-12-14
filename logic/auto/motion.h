@@ -14,7 +14,7 @@
 #include <cstdint>
 #include <vector>
 #include "costs.h"
-#include "../../pushmpc/include/pushmpc/pushcore_abi.h"
+#include "../../engine/include/pushmpc/pushcore_abi.h"
 
 namespace pm::motion {
 

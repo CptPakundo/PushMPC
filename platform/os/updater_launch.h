@@ -1,5 +1,5 @@
 // The updater's launch and the 24 h rule of its automatic check (`--auto`), for every player route. Knows no PushMPC names or
-// roots: the caller gives the updater's path and its settings key (filter/src/PushMpcExtras.h: UpdaterPath, UpdateKey). Windows only.
+// roots: the caller gives the updater's path and its settings key (routes/dshow/src/PushMpcExtras.h: UpdaterPath, UpdateKey). Windows only.
 #pragma once
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN

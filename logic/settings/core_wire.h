@@ -9,7 +9,7 @@
 #include <string>
 #include <string_view>
 #include "core_wire_table.h"
-#include "../../pushmpc/include/pushmpc/eabi_settings.h"
+#include "../../engine/include/pushmpc/eabi_settings.h"
 #include "settings_table.h"
 
 namespace pm { namespace wire {

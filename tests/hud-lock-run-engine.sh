@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # HUD Lock's fidelity run for any engine with a harness that takes pushcore_gpu_harness's HUD options (the CPU engines:
-# vsplugin/tools/hud_harness.cpp; the Vulkan engine's harness the same CLI):
+# routes/vapoursynth/tools/hud_harness.cpp; the Vulkan engine's harness the same CLI):
 #   --scene S --hudlock 0|1|2 --multiplier M --fine K --frames N --dump D --out DIR
 # and prints its lines (HUDSCENE, ENGINE ran: <name> ..., HUD LOCK ... state N ... locked pixels last L max X, moving M,
 # DUMP, PASS / FAIL). The run plan is exactly .github/workflows/vendor.yml's "Live HUD Lock on WARP": the ground

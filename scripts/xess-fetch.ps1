@@ -3,7 +3,7 @@
   XeSS frame generation libxess_fg.dll 1.3.1.78, XeLL libxell.dll 1.3.2.10), downloaded file by file from Intel's own
   repository (github.com/intel/xess, tag v3.0.2, bin/) and pinned by SHA-256 and size. PushMPC does not redistribute them.
   pushcore loads them from <runtime>\runtime_local\intel\experimental (the folder PushFPS's own XeSS presenter uses).
-  Unlocks XessFg / XessSr (pushmpc/include/pushmpc/unlocks.h): pushcore runs their self-tests once per GPU and driver.
+  Unlocks XessFg / XessSr (engine/include/pushmpc/unlocks.h): pushcore runs their self-tests once per GPU and driver.
 
   pushmpc-install.ps1 calls this script (-Xess Auto = on an Intel GPU unless both unlocks are switched off; Yes = any GPU,
   XeSS runs on every Shader Model 6.4 GPU; No = never). The libxess_fg.dll build is also the one the MFG unlock (XeFG above
