@@ -18,9 +18,12 @@
 #include <future>
 #include <map>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
+#include "../portable/hud_planes.h"   // hudlock::FromTri (first path to hud_lock.h: it sets how the rule compiles)
 #include "../../../logic/picture/cut.h"
+#include "../../../logic/settings/core_wire.h"   // wire::MotionLevel
 #include "cadence.h"
 #include "gpu_engine.h"
 #include "region_repair.h"
@@ -32,6 +35,18 @@ namespace pmvs::gpu {
 
 // pm::cut::Verdict: 0 no cut, 1 PushFPS's rule, 2 the guard
 inline int DecideCut(const PairStats& st) { return pm::cut::Decide(pm::cut::kPortable, st.cutRule, st.consistent, st.zeroCost); }
+
+// the user's settings in a GPU route's Config, the one mapping of every route (VapourSynth, mpv Vulkan and Vulkan-host,
+// Kodi, VLC), before Engine::Configure so the seed's trial runs with them: PortableQuality's motion level; PortableMotion
+// (auto = hybrid where the device has NVIDIA optical flow, the release test matrix's best; blocks / nvof / hybrid by
+// hand); HudLock (-1 Auto, 0 off, 1 on) as hud::Mode. The stream's size, slots and upscaling stay the route's.
+inline void ApplySettings(Config& c, int quality, std::string_view motion, int hudLock)
+{
+    c.quality = pm::wire::MotionLevel(quality);
+    c.nvofHybrid = motion.empty() || motion == "auto" || motion == "hybrid";
+    c.blockMatcherOnly = motion != "nvof" && !c.nvofHybrid;
+    c.hudLock = hudlock::FromTri(hudLock);
+}
 
 // the decision for a pair of real frames (d0, d1), with the thumbnails of d0 - 1, d0, d1, d1 + 1 (any may be null):
 // 0 interpolate, 1 cut by PushFPS's rule, 2 cut by the guard, 3 a flash on either side (hold; only with r.holdFlashes), 4 a dissolve or fade that
@@ -135,9 +150,6 @@ public:
     Cadence cadence;
     Grid grid;
     bool dedup = true, subtitleHold = true;
-    // the engine for a stream with the user's HUD Lock (pushmpc::hud::Mode: 0 off, 1 on, 2 Auto) in its Config, so the
-    // seed's trial (SeedGpu) runs with it, as on every GPU route; Engine::Hud() has its state
-    bool Configure(Config c, int hudMode, const DeviceRequest& req, std::string& why) { c.hudLock = hudMode; return engine.Configure(c, req, why); }
     // The held-drawing repair (pushmpc/src/HeldFrames.h, as on pushcore): the parts of a frame that are held between two
     // of their drawings (a character on twos over a pan) are laid in from their own pair at their own phase before the
     // frame's pairs are estimated. Needs Dedup (the cadence lookahead 3) and Engine::RepairAvailable(); set by the caller.

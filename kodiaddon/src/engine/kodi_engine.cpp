@@ -1,6 +1,6 @@
 // kodi_engine: see kodi_engine.h.
 #include "kodi_engine.h"
-#include "hud_planes.h"   // hudlock::FromTri: the HudLock row's value as pushmpc::hud::Mode (first: hud_lock.h's fp rule)
+#include "hud_planes.h"   // first path to hud_lock.h: it sets how the rule compiles
 #include "backend.h"   // pmvs::DecidePortableK: Auto's rule, shared with the mpv route
 #include <algorithm>
 #include <cstdlib>
@@ -83,14 +83,16 @@ public:
         if (const char* d = std::getenv("PUSHMPC_VK_DEVICE")) req.device = d;
         pmvs::gpu::Config c;
         c.width = m_cfg.width; c.height = m_cfg.height; c.bits = m_cfg.bits;
-        c.quality = pm::wire::MotionLevel(m_cfg.quality);
+        // the user's settings as every GPU route; motion "blocks": Kodi has no PortableMotion row (the block matcher it ran
+        // as Config's default; Auto's hybrid would change what Kodi runs: a card first)
+        pmvs::gpu::ApplySettings(c, m_cfg.quality, "blocks", m_cfg.hudLock);
         c.upscaler = m_cfg.upscaler == 1 ? pmvs::gpu::Upscaler::Nis : m_cfg.upscaler == 2 ? pmvs::gpu::Upscaler::Fsr : pmvs::gpu::Upscaler::None;
         if (c.upscaler != pmvs::gpu::Upscaler::None) { c.outWidth = m_cfg.outWidth; c.outHeight = m_cfg.outHeight; }
         c.sharpness = c.upscaler == pmvs::gpu::Upscaler::Nis ? 0.1f : 0.5f;   // the mpv route's defaults
         c.sourceSlots = 6; c.outSlots = 4;
         c.semiPlanarOut = m_cfg.semiPlanar; c.msbOut = m_cfg.semiPlanar;
         c.importable = m_cfg.external;
-        c.hudLock = pmvs::hudlock::FromTri(m_cfg.hudLock); c.hudFullRange = m_cfg.fullRange;   // HUD Lock inside the engine (every generated frame)
+        c.hudFullRange = m_cfg.fullRange;
         return m_e.Configure(c, req, why);
     }
     std::string Describe() const override
