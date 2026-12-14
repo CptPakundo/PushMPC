@@ -588,10 +588,12 @@ static void TestCalibrate()
     const double b = SeedOnce<double>(std::make_tuple(-1), [&] { return std::optional(-double(++runs)); });
     const double c2 = SeedOnce<double>(std::make_tuple(-2), [&] { return std::optional(double(++runs)); });
     CHECK(a == 1 && b == a && c2 == 2 && runs == 2, "seed: one cache for every route (%.0f, %.0f, %.0f; %d runs)", a, b, c2, runs);
-    // a failed trial (nullopt) is no measurement: not kept, the next call measures again, its success is kept
+    // a failed trial (nullopt) is no measurement: calls inside kSeedRetryMs measure nothing, the first after it measures
+    // again and its success is kept
     auto failsFirst = [&] { return ++runs == 3 ? std::nullopt : std::optional(double(runs)); };
-    const double f1 = SeedOnce<double>(std::make_tuple(-3), failsFirst), f2 = SeedOnce<double>(std::make_tuple(-3), failsFirst), f3 = SeedOnce<double>(std::make_tuple(-3), failsFirst);
-    CHECK(f1 == 0 && f2 == 4 && f3 == 4 && runs == 4, "seed: a failed measurement is not kept (%.0f, %.0f, %.0f; %d runs)", f1, f2, f3, runs);
+    double f[4];
+    for (int i = 0; i < 4; ++i) f[i] = SeedOnce<double>(std::make_tuple(-3), failsFirst, kSeedRetryMs * std::array{ 0.0, 0.99, 1.0, 3.0 }[size_t(i)]);
+    CHECK(f[0] == 0 && f[1] == 0 && f[2] == 4 && f[3] == 4 && runs == 4, "seed: calls inside the retry bound measure once (%.0f, %.0f, %.0f, %.0f; %d runs)", f[0], f[1], f[2], f[3], runs);
     for (const auto& [w, h] : { std::pair{ 480, 180 }, std::pair{ 1920, 1080 } }) {   // the seed's instrument: printed, decides nothing
         double lo = 1e9, hi = 0, ratio = 0;
         for (int r = 0; r < 3; ++r) {

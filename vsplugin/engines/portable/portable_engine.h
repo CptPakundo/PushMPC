@@ -17,6 +17,7 @@
 // (Generate is the one way out of every generated frame: plain pairs, held spans, cut pairs). Off: no lock at all.
 #pragma once
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -119,18 +120,24 @@ void InterpolatePlanesRefined(const Picture& a, const Picture& b, const veyra::p
 // (portable_test TestCalibrate) is to confirm it. It belongs in the policy data with the other thresholds (round K5); no
 // data field exists for it yet.
 inline constexpr int kSeedSamples = 3;
+// kSeedRetryMs: after a failed trial the next one waits this long. A failure teaches nothing about cost (Auto decides from
+// the live measurement after the first frame either way); the wait only stops a failing device from re-running its trial
+// on every call (VapourSynth per filter create = per seek under mpv, VLC per decide event). Declared, not measured: the
+// ladder's failed-lowering retry (kCostLowerRetryMs, 30 s) is the precedent; it belongs in the policy data (round K5).
+inline constexpr double kSeedRetryMs = 30000.0;
+inline double SeedNowMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 // The one seed cache of a process: measure() (a std::optional<V>) runs until it returns a measurement, once per key; every
-// later call (any route) returns that value. A failure (nullopt) is no measurement: V{} is returned, nothing is kept, and
-// the next call measures again (one try per call; the callers ask on events: an open, a rate or mode change). The store
-// is one per (key, value) type, never per call site.
-template <class K, class V> std::pair<std::mutex, std::map<K, V>>& SeedStore() { static std::pair<std::mutex, std::map<K, V>> s; return s; }
-template <class V, class K, class F> V SeedOnce(const K& key, F&& measure)
+// later call (any route) returns that value. A failure (nullopt) is no measurement: V{} is returned, only its time is kept,
+// and calls within kSeedRetryMs of it return V{} without a trial. The store is one per (key, value) type, never per call site.
+template <class V> using SeedEntry = std::pair<std::optional<V>, double>;   // the measurement, or the failure's time
+template <class K, class V> std::pair<std::mutex, std::map<K, SeedEntry<V>>>& SeedStore() { static std::pair<std::mutex, std::map<K, SeedEntry<V>>> s; return s; }
+template <class V, class K, class F> V SeedOnce(const K& key, F&& measure, double nowMs = SeedNowMs())
 {
     auto& [m, cache] = SeedStore<K, V>();
     std::lock_guard<std::mutex> lk(m);
-    if (auto it = cache.find(key); it != cache.end()) return it->second;
+    if (auto it = cache.find(key); it != cache.end() && (it->second.first || nowMs - it->second.second < kSeedRetryMs)) return it->second.first.value_or(V{});
     const std::optional<V> v = measure();
-    if (v) cache.emplace(key, *v);
+    cache[key] = { v, nowMs };
     return v.value_or(V{});
 }
 
