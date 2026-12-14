@@ -501,6 +501,7 @@ function routes(t, R = rows(t)) {
     return t.routes.map((r) => {
         const { forces = {}, caller = [], holds = [], defaults = {}, byOption = [], keeps = {} } = r, has = (st) => r.stages.includes(st);
         if (!/^[a-z_]+$/.test(r.id) || seen.has(r.id) || !/^[a-z_]+$/.test(r.engine) || !('stages' in r) === !('rows' in r)) fail(`route ${r.id}: id twice, engine, or not one of stages / rows`);
+        if (!t.apply.includes(r.apply)) fail(`route ${r.id}: apply is one of ${t.apply.join(', ')}`);   // the most it takes without a restart
         seen.add(r.id);
         for (const f of [...stageOf.keys(), ...caller, ...(r.rows || []), ...Object.keys(forces)]) if (!byField.has(f)) fail(`route ${r.id}: row ${f} unknown`);
         for (const [f, w] of Object.entries(forces)) if (!byField.get(f).val.has(w)) fail(`route ${r.id}: ${f} has no word ${w}`);
@@ -571,11 +572,10 @@ function genSettings(t) {
     const bits = (p, l) => l.forEach((x, i) => L.push(`inline constexpr unsigned ${p}_${x} = 1u << ${i};`));
     const mask = (p, l) => l.map((x) => `${p}_${x}`).join(' | ') || '0u';
     bits('kHost', hostsOfRoutes(t)); bits('kEngine', engines); bits('kStage', Object.keys(t.stages).filter((x) => x !== 'none')); bits('kHold', t.holds);
-    // the apply words, cheapest first (settings.json apply); a host states the highest it takes mid-stream, an unknown host the last
-    const ap = (w) => 'Apply::' + w[0].toUpperCase() + w.slice(1), hostAp = hostsOfRoutes(t).map((h) => t.hosts[h]);
-    if (hostAp.some((h) => !t.apply.includes(h.apply) || (h.unknown && h.apply !== t.apply[t.apply.length - 1]))) fail('hosts: apply is a word of apply, an unknown host the last');
-    L.push(`enum class Apply { ${t.apply.map((w) => ap(w).slice(7)).join(', ')} };   // what a change takes mid-stream, cheapest first`,
-        `inline constexpr Apply kHostApply[] = { ${hostAp.map((h) => ap(h.apply)).join(', ')} };   // per kHost bit: the most that host takes mid-stream`);
+    // the apply words, cheapest first (settings.json apply); a row not read yet (applyInferred) takes the last, the safe class
+    const ap = (w) => 'Apply::' + w[0].toUpperCase() + w.slice(1), last = t.apply[t.apply.length - 1];
+    for (const f of t.applyInferred) if ((R.find((x) => x.field === f) || fail(`applyInferred: row ${f} unknown`)).apply !== last) fail(`${f}: an inferred row is ${last}`);
+    L.push(`enum class Apply { ${t.apply.map((w) => ap(w).slice(7)).join(', ')} };   // what a change takes mid-stream, cheapest first`);
     const lists = [...new Set(R.map((x) => x.list).filter(Boolean))], listName = (x) => 'List::' + (x.list ? x.list[0].toUpperCase() + x.list.slice(1) : 'None');
     L.push('', `enum class List { None, ${lists.map((x) => x[0].toUpperCase() + x.slice(1)).join(', ')} };   // where a text row's words come from, beside the table's own`);
     L.push('struct Word { const char* word; double v; const char* means; };   // means = the canonical word an alias stands for',
@@ -660,6 +660,7 @@ function genSettings(t) {
         '    unsigned holds;       // settings::kHold_*: the Auto words it cannot take yet', '    bool callerTarget;    // the output size is the caller\'s, not the UpscaleTarget row\'s',
         '    int forces;           // how many rows ForRoute fixes', '};', 'inline constexpr Route kRoutes[kRouteCount] = {',
         ...P.map((r) => `    {"${c(r.id)}", "${c(r.label)}", "${r.engine}", ${mask('settings::kStage', r.stages)}, ${mask('settings::kHold', r.holds)}, ${r.caller.includes('target')}, ${Object.keys(r.forces).length}},`), '};',
+        `inline constexpr settings::Apply kRouteApply[kRouteCount] = { ${P.map((r) => 'settings::' + ap(r.apply)).join(', ')} };   // per route: the most it takes without a restart (stream: restart only)`,
         '// the route\'s settings: its fixed words over the user\'s (an in-memory copy; the store is never written)', 'template <class S> S ForRoute(S s, RouteId r)', '{', '    switch (r) {',
         ...P.filter((r) => Object.keys(r.forces).length).map((r) => `    case ${r.name}: ${R.filter((x) => x.field in r.forces).map((x) => `s.${x.field} = decltype(s.${x.field})(${x.val.get(r.forces[x.field])});`).join(' ')} break;`),
         '    default: break;', '    }', '    return s;', '}',
