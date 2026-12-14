@@ -142,7 +142,7 @@ def holding(run):   # run() while a process holds the installed core's dll (a pl
     finally: h.stdin.close(); h.wait()
 def app_open(run):   # run() while the app's root copy runs as Setup left it (its stand-in), stopped by its own handle after
     h = subprocess.Popen([os.path.join(INS, APP)], creationflags=0x08000000)
-    try: return run()
+    try: r = run(); expect('f', "the app's stand-in still runs when Setup returns", h.poll() is None); return r
     finally: h.kill(); h.wait()
 
 def refused(case, r, st0, left):   # an apply refused in use: exit 1 naming the holder, status as before, nothing left pending or staged
@@ -357,8 +357,10 @@ try:
             expect(case, 'a re-run: the runtime is current', f'@@info|runtime {pin["Version"]} (subset {pin["Subset"]}) is already installed' in out)
             a, old = os.path.join(INS, APP), os.path.join(INS, re.sub(r'(\.[^.]*)$', r'.old\1', APP)); new = unit_files('filter', ver, None, True)[APP]
             expect(case, f'root copy {APP}: Setup while it runs (exit {r.returncode}) leaves it equal to the new filter copy', r.returncode == 0 and has(a) == has(os.path.join(INS, 'filter', APP)) == new)
-            os.path.exists(a) and os.remove(a); r2 = setup()
+            os.path.exists(a) and os.remove(a); lp = os.path.join(INS, 'logs', 'updater.log'); l2 = os.path.getsize(lp); r2 = setup()
             expect(case, f'root copy {APP}: a repair with every unit installed (exit {r2.returncode}) makes the missing one, no {os.path.basename(old)} left', r2.returncode == 0 and has(a) == new and not os.path.exists(old))
+            expect(case, 'a same-version repair says filter and core are already installed and installs no unit', all(f'@@info|{u} {ver} is already installed' in r2.stdout for u in ('filter', 'core'))
+                   and not re.search(r'\] installed \w+ \S+\r?$', open(lp, 'rb').read()[l2:].decode('utf-8', 'replace'), re.M))   # the updater's per-unit line (updater.cpp "installed <unit> <version>")
         if mode == 'script':
             r = script('prepare-runtime', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-Xess', 'No', '-Machine'); expect(case, 'a re-run: prepare-runtime says current', '@@result|current=1' in r.stdout)
         if bad and mode != 'setup':
