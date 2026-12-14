@@ -136,7 +136,7 @@ inline constexpr Word kWords_kodiDisplayHz[] = { {"Auto", -1, nullptr} };
 template <class T, unsigned N> T Text(const char (&v)[N]) { return T(v, v + N - 1); }
 
 inline constexpr Desc kTable[] = {
-    {"enable", "Enable", "bool", "dword", "enable", kWords_enable, 8, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "On", kHost_dshow, "Enable PushMPC", "Off: players show their own picture.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x21dffu, List::None, true},
+    {"enable", "Enable", "bool", "dword", "enable", kWords_enable, 8, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "On", kHost_dshow, "Enable PushMPC", "Off: players show their own picture.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x23dffu, List::None, true},
     {"smoother", "Smoother", "int", "sz", "smoother", kWords_smoother, 6, true, 2, 16, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Smoother", "Adds frames between the video's own. Auto picks the most this card and screen can keep up with. 4x: four frames for each one in the video.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x31dffu, List::None, true},
     {"autoCap", "", "int", "none", "", nullptr, 0, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "0", 0u, "", "", 0u, 0x0u, List::None, true},
     {"sharper", "Sharper", "int", "sz", "sharper", kWords_sharper, 4, true, 1, 4, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Sharper", "How much work RTX Video Super Resolution does; 4 is the best and the heaviest. Auto picks what the card can keep up with.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7bu, List::None, true},
@@ -663,7 +663,6 @@ inline constexpr RouteRow kRouteRows[] = {
     {kRouteVsMl, 72, nullptr, true, nullptr},
     {kRouteMpvVulkan, 27, "Off", false, nullptr},
     {kRouteMpvMl, 71, nullptr, true, nullptr},
-    {kRouteMpvMlModule, 0, nullptr, true, nullptr},
     {kRouteMpvMlModule, 1, nullptr, true, nullptr},
     {kRouteMpvMlModule, 71, nullptr, true, nullptr},
     {kRouteMpvMlModule, 73, nullptr, true, nullptr},
