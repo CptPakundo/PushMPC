@@ -271,7 +271,7 @@ int main()
     {   // the test-only PUSHMPC_FILTER_Enable: UserSettings applies it, for the start-up read (ReadConfig) and the reload alike
         const bool stored = pm::LoadSettings().enable;
         SetEnvironmentVariableW(L"PUSHMPC_FILTER_Enable", stored ? L"0" : L"1");
-        const bool set = UserSettings().enable == !stored && ReadConfig().user.enable == !stored;
+        const bool set = UserSettings().enable == !stored && ReadConfig(UserSettings()).enable == !stored;
         SetEnvironmentVariableW(L"PUSHMPC_FILTER_Enable", nullptr);
         Check(set && UserSettings().enable == stored, "settings read: PUSHMPC_FILTER_Enable wins over the stored Enable (start-up read and reload); without it, the stored value");
     }

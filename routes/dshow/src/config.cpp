@@ -39,12 +39,11 @@ static void ReadS(HKEY k, const wchar_t* name, std::wstring& v)
     std::wstring e;
     if (EnvStr(name, e)) v = e;
 }
-Config ReadConfig()
+Config ReadConfig(const pm::Settings& user)
 {
     Config c;
-    c.user = UserSettings();
-    c.enable = c.user.enable;
-    c.frameLog = c.user.frameLog;
+    c.enable = user.enable;
+    c.frameLog = user.frameLog;
     HKEY k = nullptr;
     RegOpenKeyExW(HKEY_CURRENT_USER, FilterKey().c_str(), 0, KEY_READ, &k);
     // HdrPushFpsToneMap: PushFPS's SDR tone map now encodes for the SDR display's 2.2 (was piecewise sRGB, retired then on

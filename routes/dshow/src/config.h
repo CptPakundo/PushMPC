@@ -8,9 +8,8 @@
 
 namespace pm { struct LateLoadCfg; }   // PushMpcAdmission.h
 
-struct Config {
-    pm::Settings user;         // HKCU\Software\PushMPC
-    bool enable = true;        // user.enable (PUSHMPC_FILTER_Enable overrides it for tests)
+struct Config {   // S37: the user's settings are not kept here (their one owner is the filter's pm::InPlay)
+    bool enable = true;        // the given settings' enable (PUSHMPC_FILTER_Enable overrides it for tests)
     bool hdrPushFps = false;   // HdrPushFpsToneMap (debug): PushMPC (PushFPS) tone-maps HDR to SDR (BGRA) whatever HdrToSdr Auto says
     int leadUs = -1;           // LeadUs: Deliver this long before the frame's time; -1 = auto (half a refresh period - 0.4 ms)
     bool admission = true, watch = true, frameLog = true, preroll = true, reopenOnLost = true, warmCache = true; // WarmCache 0 moves the NGX release into the graph teardown (3-5 s, MPC-HC watchdog): see "Fixes"
@@ -43,7 +42,7 @@ struct Config {
     bool quickTransients = true;
 };
 pm::Settings UserSettings();   // the stored settings; Enable also from PUSHMPC_FILTER_Enable (tests), as every filter value
-Config ReadConfig();
+Config ReadConfig(const pm::Settings& user);   // enable and frameLog from the caller's one settings read
 
 bool HoldExempt();
 const pm::LateLoadCfg& LateLoad();

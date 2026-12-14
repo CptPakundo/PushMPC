@@ -45,7 +45,8 @@ CUnknown* WINAPI CPushMpcFilter::CreateInstance(LPUNKNOWN pUnk, HRESULT* phr)
 }
 CPushMpcFilter::CPushMpcFilter(LPUNKNOWN pUnk, HRESULT* phr) : CTransformFilter(NAME("PushMpcFilter"), pUnk, CLSID_PushMpcFilter)
 {
-    m_cfg = ReadConfig(); m_appliedSettings.Take(m_cfg.user);   // S36: the owner starts from the create read (connect-time readers before the first open)
+    const pm::Settings u = m_appliedSettings.Take(UserSettings());   // S36: the owner starts from the create read; S37: ONE read for the owner, m_cfg and the line below
+    m_cfg = ReadConfig(u);
     m_hWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     m_hLease = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     m_hSubmit = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -54,12 +55,12 @@ CPushMpcFilter::CPushMpcFilter(LPUNKNOWN pUnk, HRESULT* phr) : CTransformFilter(
     m_settingsSeen = g_settingsSerial.load();
     Log(std::format("filter {} created ({}); settings: enable {}, Auto preset {}, smoother {}, sharper {}, Neural Rendering {}, SDR to HDR {}, FG quality {}, upscale to {}, Neural Rendering Custom strength {}, "
         "upscale style {}, deband {} ({}), upscaler {}{}; HDR {}, lead {}, admission {}; built-in Auto policies {}",
-        PUSHMPC_VERSION_STR, (void*)this, m_cfg.enable, m_cfg.user.preset, Narrow(pm::ChoiceStr(m_cfg.user.smoother)), Narrow(pm::ChoiceStr(m_cfg.user.sharper)),
-        Narrow(pm::NrPageLabel(pm::NrPageIndex(m_cfg.user.cleanUp, m_cfg.user.nrPreset))), Narrow(pm::OnOffStr(m_cfg.user.sdrToHdr)), Narrow(pm::FgQualityStr(m_cfg.user.fgQuality)),
-        Narrow(pm::TargetStr(m_cfg.user.target)), Narrow(pm::StrengthLabel(m_cfg.user.strength)),
-        Narrow(pm::VsrStyleStr(m_cfg.user.vsrStyle)), Narrow(pm::OnOffStr(m_cfg.user.deband)), Narrow(pm::DebandStrengthStr(m_cfg.user.debandStrength)),
-        Narrow(pm::UpscalerStr(m_cfg.user.upscaler)), m_cfg.user.upscaler == pm::Upscaler::Auto ? "" : " (pinned)",
-        m_cfg.hdrPushFps ? "HDR to SDR by PushMPC (HdrPushFpsToneMap)" : Narrow(std::wstring(L"HDR to SDR ") + pm::HdrToSdrStr(m_cfg.user.hdrToSdr)), m_cfg.leadUs, m_cfg.admission, pm::LadderOrderReport()));
+        PUSHMPC_VERSION_STR, (void*)this, m_cfg.enable, u.preset, Narrow(pm::ChoiceStr(u.smoother)), Narrow(pm::ChoiceStr(u.sharper)),
+        Narrow(pm::NrPageLabel(pm::NrPageIndex(u.cleanUp, u.nrPreset))), Narrow(pm::OnOffStr(u.sdrToHdr)), Narrow(pm::FgQualityStr(u.fgQuality)),
+        Narrow(pm::TargetStr(u.target)), Narrow(pm::StrengthLabel(u.strength)),
+        Narrow(pm::VsrStyleStr(u.vsrStyle)), Narrow(pm::OnOffStr(u.deband)), Narrow(pm::DebandStrengthStr(u.debandStrength)),
+        Narrow(pm::UpscalerStr(u.upscaler)), u.upscaler == pm::Upscaler::Auto ? "" : " (pinned)",
+        m_cfg.hdrPushFps ? "HDR to SDR by PushMPC (HdrPushFpsToneMap)" : Narrow(std::wstring(L"HDR to SDR ") + pm::HdrToSdrStr(u.hdrToSdr)), m_cfg.leadUs, m_cfg.admission, pm::LadderOrderReport()));
 }
 CPushMpcFilter::~CPushMpcFilter()
 {
