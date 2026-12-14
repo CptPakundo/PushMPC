@@ -266,7 +266,6 @@ public:
     // is composed from A after its generation path (interp.comp or the Synthesizer) and before the upscaler. Real
     // frames are never touched. RepairSlot's own pairs are not learned.
     HudStats Hud() const;
-    bool SetHudLock(int mode, std::string& err);   // Config::hudLock after Configure (between streams; the rule starts over)
     std::string HudLine() const;   // the open log line: "HUD Lock: auto" / "on" / "off" (and why it does not run)
     // tests: the current weights (one float a pixel) and state (x, y, z, w half bits a pixel); waits for the GPU
     bool HudRead(std::vector<float>& weights, std::vector<uint16_t>& state, std::string& err);

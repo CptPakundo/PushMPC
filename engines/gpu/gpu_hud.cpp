@@ -158,15 +158,6 @@ HudStats Engine::Hud() const
     s.samples = h.samples; s.updates = h.updates; s.composed = h.composed; s.stale = h.stale;
     return s;
 }
-bool Engine::SetHudLock(int mode, std::string& err)
-{
-    Impl& I = *m;
-    if (!I.ctx) { err = "GPU engine: not configured"; return false; }
-    if (I.cfg.hudLock == mode && (I.hud.on || mode == ph::kOff || I.hud.mode == mode)) return true;
-    if (!I.WaitValue(I.value, err)) return false;   // nothing in flight reads the lock's images
-    I.cfg.hudLock = mode;
-    return I.HudSetup(err) && (!I.hud.on || I.HudGeneral(err));
-}
 // the trial (gpu_engine.h): the stream's HUD Lock is parked, the trial's own is set up as configured and freed after it
 bool Engine::SetTrial(bool on)
 {

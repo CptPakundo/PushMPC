@@ -37,6 +37,7 @@
 #include "../../pushmpc/include/pushmpc/hud_lock.h"
 #include "../../pushmpc/include/pushmpc/hud_lock_golden.h"
 #include "../../pushmpc/include/pushmpc/hud_scene.h"
+#include "hud_planes.h"   // hudlock::FromTri: the setting's mapping every route uses
 #if defined(__clang__)
 #pragma float_control(pop)
 #elif defined(GPU_TEST_HUD_GCC)
@@ -817,7 +818,6 @@ static void TestHudBackend()
     Config c; c.width = W; c.height = H; c.bits = 8; c.hudLock = ph::kOn; c.hudWaitCount = true;
     std::string err;
     if (!hs.Init(K, true, false, c, err)) { CHECK(false, "HUD Lock backend: init: %s", err.c_str()); return; }
-    hs.be.hudLock = ph::kOn;
     for (int64_t n = 0; n < int64_t(N - 4) * K; ++n) {
         Pic o; int kind = 0;
         if (!hs.Get(n, o, kind, err)) { CHECK(false, "HUD Lock backend: frame %lld: %s", (long long)n, err.c_str()); return; }
@@ -894,21 +894,22 @@ static void TestTrialReserve()
     e.fails = 1;
     const bool failed = !CalibrateGpu(e).ok, next = CalibrateGpu(e).ok;
     CHECK(failed && next, "trial: a failed Wait frees its output (planted failure %s, next trial %s)", failed ? "failed" : "ok", next ? "ok" : "failed");
-    // HUD Lock's passes are in the seed: inside the trial's Generate (after the learn step) its HUD state has updates
-    // with HUD Lock Auto, none with Off (a Synthesizer, the engine's own interface, reads it there)
+    // HUD Lock's passes are in the seed, with the user's setting as the VapourSynth route sets it (GpuBackend::Configure):
+    // inside the trial's Generate (after the learn step) its HUD state has updates with HUD Lock Auto, none with Off (a
+    // Synthesizer, the engine's own interface, reads it there)
     struct Probe : Synthesizer {
         const Engine* e = nullptr; uint64_t updates = 0;
         const char* Name() const override { return "probe"; }
         bool Record(VkCommandBuffer, const PairGpu&, float, const SynthTarget&, std::string&) override { updates = std::max(updates, e->Hud().updates); return true; }
     };
     uint64_t seen[2] = {};
-    for (int mode : { 0, 2 }) {
-        Config hc = c; hc.hudLock = mode;
-        Engine he;
+    for (int tri : { 0, -1 }) {   // the setting: 0 off, -1 Auto
+        GpuBackend<int> hb;
         auto probe = std::make_shared<Probe>();
-        probe->e = &he;
-        if (MakeEngine(he, hc, err)) { he.SetSynthesizer(probe); CalibrateGpu(he); }
-        seen[mode / 2] = probe->updates;
+        probe->e = &hb.engine;
+        DeviceRequest r; r.device = g_device; r.allowCpu = true;
+        if (hb.Configure(c, hudlock::FromTri(tri), r, err)) { hb.engine.SetSynthesizer(probe); CalibrateGpu(hb.engine); }
+        seen[tri < 0] = probe->updates;
     }
     CHECK(seen[0] == 0 && seen[1] > 0, "trial: HUD Lock's passes are in the seed (updates inside the trial: off %llu, Auto %llu)",
           (unsigned long long)seen[0], (unsigned long long)seen[1]);

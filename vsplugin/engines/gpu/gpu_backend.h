@@ -135,9 +135,9 @@ public:
     Cadence cadence;
     Grid grid;
     bool dedup = true, subtitleHold = true;
-    // HUD Lock (pushmpc::hud::Mode: 0 off, 1 on, 2 Auto): applied to the engine before the first frame (Engine::SetHudLock)
-    // when it differs from the engine's Config::hudLock; Engine::Hud() has its state
-    int hudLock = 2;
+    // the engine for a stream with the user's HUD Lock (pushmpc::hud::Mode: 0 off, 1 on, 2 Auto) in its Config, so the
+    // seed's trial (SeedGpu) runs with it, as on every GPU route; Engine::Hud() has its state
+    bool Configure(Config c, int hudMode, const DeviceRequest& req, std::string& why) { c.hudLock = hudMode; return engine.Configure(c, req, why); }
     // The held-drawing repair (pushmpc/src/HeldFrames.h, as on pushcore): the parts of a frame that are held between two
     // of their drawings (a character on twos over a pan) are laid in from their own pair at their own phase before the
     // frame's pairs are estimated. Needs Dedup (the cadence lookahead 3) and Engine::RepairAvailable(); set by the caller.
@@ -172,7 +172,6 @@ public:
         m_last = s;
         m_kept[s] = { keep, v };
         if (transitionRules) m_thumbs[s] = Thumb::Of(v);
-        if (engine.Cfg().hudLock != hudLock && !engine.SetHudLock(hudLock, err)) { Unkeep(keep); m_kept.erase(s); return false; }
         const int slot = engine.Upload(v, err);
         if (slot < 0) return false;
         bool dup = false;

@@ -376,10 +376,7 @@ bool GpuCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode
     // frames a part's pair can start at (kLookahead + 1 behind) and end at (kLookahead ahead)
     c.regionRepair = gpu::RegionRepairWanted(s.dedup != 0);
     if (c.regionRepair) c.sourceSlots = 14;
-    if (!d->be.engine.Configure(c, req, why)) { delete d; return false; }
-    // HUD Lock in the GPU engine (GpuBackend::hudLock, pushmpc::hud::Mode)
-    const int hudMode = hudlock::FromTri(s.hudLock);
-    const bool hudSet = hudlock::SetHudLock(d->be, hudMode);
+    if (!d->be.Configure(c, hudlock::FromTri(s.hudLock), req, why)) { delete d; return false; }   // HUD Lock in the GPU engine, before the seed
     const double srcFps = vi->fpsNum > 0 && vi->fpsDen > 0 ? double(vi->fpsNum) / double(vi->fpsDen) : 23.976;
     const double displayHz = PArgF(in, a, "display_fps", 0);
     // Auto's budget: the one GPU seed (once per process, device and configuration; mpv reloads the script on every seek)
@@ -425,7 +422,7 @@ bool GpuCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode
     d->be.grid = d->pipe.GridOf();
     d->api = a;
     BindGpu(d);
-    Log(std::format("HUD Lock: {}{}", hudlock::ModeName(hudMode), hudSet ? "" : " (this build's GPU engine has no HUD Lock: not applied)"));
+    Log(d->be.engine.HudLine());
     Log(std::format("portable: output YUV 4:2:0 {}-bit {}x{} at {}/{} fps (x{}); Dedup {} (lookahead {}), held-drawing repair {}, Subtitle Hold {}, cut guard on",
         bits, d->vi.width, d->vi.height, outFps.num, outFps.den, d->k, d->be.dedup ? "on" : "off", d->be.Lookahead(),
         d->be.repair.on ? "on" : c.regionRepair ? "off (this build has no repair shaders)" : "off", d->be.subtitleHold ? "on" : "off"));
