@@ -411,7 +411,7 @@ bool GpuCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode
     }
     if (!cal.ok) { why = "the GPU engine failed its trial run on " + d->be.engine.Device().name; delete d; return false; }
     const int fs = int(PArgI(in, a, "display_fs", -1));   // pushmpc-display.lua
-    const pm::PortablePlan pk = pm::DecidePortable(pm::PortableFactsFor(s.enable, s.smoother, srcFps, displayHz, h, fs, true, fs == 1 ? 0.0 : -1.0, cal.meMs, cal.genMs, VrrActive));
+    const pm::PortablePlan pk = pm::DecidePortable(pm::PortableFactsFor(s.enable, s.smoother, srcFps, displayHz, h, fs, true, fs == 1 ? 0.0 : -1.0, pm::PortableCosts{ cal.meMs, cal.genMs }, VrrActive));
     Log(std::format("portable: GPU engine on {}; motion from {}; {}x{} {}-bit, {}/{} fps, {} frames; display {:.3f} Hz{}; quality {}; settings from {}{}",
         d->be.engine.Device().Describe(), !d->be.engine.OpticalFlowActive() ? "PushFPS's block matcher on the GPU" : c.nvofHybrid ? "PushFPS's block matcher with NVIDIA optical flow as a candidate (hybrid)" : "NVIDIA optical flow (VK_NV_optical_flow)",
         w, h, bits, vi->fpsNum, vi->fpsDen, vi->numFrames, displayHz, displayHz > 1 ? " (mpv's display_fps)" : " (unknown)",
@@ -494,7 +494,7 @@ void PortableCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, V
     const double srcFps = vi->fpsNum > 0 && vi->fpsDen > 0 ? double(vi->fpsNum) / double(vi->fpsDen) : 23.976;
     const double displayHz = PArgF(in, a, "display_fps", 0);
     const portable::Calibration cal = CalibrateCached(w, h, bits, s.threads, cpuQuality);
-    const pm::PortablePlan pk = pm::DecidePortable(pm::PortableFactsFor(s.enable, s.smoother, srcFps, displayHz, h, int(PArgI(in, a, "display_fs", -1)), false, -1, portable::PairMs(cal, s.hudLock != 0), cal.genMs, VrrActive));
+    const pm::PortablePlan pk = pm::DecidePortable(pm::PortableFactsFor(s.enable, s.smoother, srcFps, displayHz, h, int(PArgI(in, a, "display_fs", -1)), false, -1, pm::PortableCosts{ portable::PairMs(cal, s.hudLock != 0), cal.genMs }, VrrActive));
     Log(std::format("portable: {}x{} {}-bit, {}/{} fps, {} frames; display {:.3f} Hz{}; {} threads, quality {}; settings from {}{}", w, h, bits, vi->fpsNum, vi->fpsDen,
         vi->numFrames, displayHz, displayHz > 1 ? " (mpv's display_fps)" : " (unknown)", cal.threads, cpuQuality ? "balanced" : "fast",
 #ifdef _WIN32

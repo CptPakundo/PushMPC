@@ -210,18 +210,16 @@ public:
     {
         static std::mutex mu;
         static std::map<std::tuple<int, int, int, int, int, int, bool>, pmvs::gpu::GpuCalibration> cache;   // key: all the calibration depends on
-        pmvs::gpu::GpuCalibration cal;
         const int k1 = pm::wire::ToAbi(pm::settings::kAbi_smoother, smoother);   // the engines' unit: 1 = off
-        if (k1 != 1) {
-            std::lock_guard<std::mutex> lk(mu);
+        const pm::PortablePlan k = pm::DecidePortable(pm::PortableFactsFor(m_cfg.enable, k1, srcFps, displayHz, m_cfg.height, m_cfg.fullscreen, true,
+                                                                           m_cfg.fullscreen == 1 ? 0.0 : -1.0, [&] {
+            std::lock_guard<std::mutex> lk(mu);   // only when the plan reads the costs (pm::PortableFactsFor)
             const auto key = std::make_tuple(m_cfg.width, m_cfg.height, m_cfg.bits, OutWidth(), OutHeight(), m_cfg.quality, m_cfg.semiPlanar);
             auto it = cache.find(key);
             if (it == cache.end()) it = cache.emplace(key, pmvs::gpu::CalibrateGpu(m_e)).first;
-            cal = it->second;
-            m_stats.genMs = cal.genMs;
-        }
-        const pm::PortablePlan k = pm::DecidePortable(pm::PortableFactsFor(m_cfg.enable, k1, srcFps, displayHz, m_cfg.height, m_cfg.fullscreen, true,
-                                                                           m_cfg.fullscreen == 1 ? 0.0 : -1.0, cal.meMs, cal.genMs, pmvs::VrrActive));
+            m_stats.genMs = it->second.genMs;
+            return pm::PortableCosts{ it->second.meMs, it->second.genMs };
+        }, pmvs::VrrActive));
         why = k.why;
         return k.k;
     }

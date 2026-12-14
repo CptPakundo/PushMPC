@@ -90,17 +90,14 @@ extern "C" int pm_engine_decide_k(int enable, int smoother, double src_fps, doub
     // the calibration costs one motion estimation and one generated frame; cache it per (size, depth, quality)
     static std::mutex mu;
     static std::map<std::tuple<int, int, int, int, int>, pmvs::portable::Calibration> cache;
-    pmvs::portable::Calibration cal;
-    if (smoother != PM_SMOOTHER_OFF) {
-        std::lock_guard<std::mutex> lock(mu);
+    const pm::PortablePlan k = pm::DecidePortable(pm::PortableFactsFor(enable != 0, smoother, src_fps, display_hz, height, -1, false, -1, [&] {
+        std::lock_guard<std::mutex> lock(mu);   // only when the plan reads the costs (pm::PortableFactsFor)
         auto key = std::make_tuple(width, height, bits, threads, quality);
         auto it = cache.find(key);
         if (it == cache.end())
             it = cache.emplace(key, pmvs::portable::Calibrate(width, height, bits, threads, quality)).first;
-        cal = it->second;
-    }
-    const pm::PortablePlan k = pm::DecidePortable(pm::PortableFactsFor(enable != 0, smoother, src_fps, display_hz, height, -1, false, -1,
-                                                                       pmvs::portable::PairMs(cal, hud_lock_runs != 0), cal.genMs, pmvs::VrrActive));
+        return pm::PortableCosts{ pmvs::portable::PairMs(it->second, hud_lock_runs != 0), it->second.genMs };
+    }, pmvs::VrrActive));
     SetErr(why, whysize, k.why);
     return k.k;
 }

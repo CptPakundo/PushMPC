@@ -39,10 +39,13 @@ struct PortableFacts {
 };
 // The display probe (vrr_probe.h VrrActive(fullscreen)) runs only when PushMPC is on: nothing runs while it is off (-1: unknown).
 template <class Probe> int VrrWhenOn(bool enable, int fullscreen, Probe&& probe) { return enable ? probe(fullscreen) : -1; }
-// A route's facts, the display probe through VrrWhenOn
-template <class Probe> PortableFacts PortableFactsFor(bool enable, int smoother, double srcFps, double displayHz, int h, int fullscreen, bool gpu, double showMs, double pairMs, double genMs, Probe&& probe)
+// A route's costs: a value it already holds, or its calibration as a callable returning one
+struct PortableCosts { double pairMs = 0, genMs = 0; PortableCosts operator()() const { return *this; } };
+// A route's facts: the costs measured only when the plan reads them (on, Smoother not Off), then the display probe through VrrWhenOn
+template <class Costs, class Probe> PortableFacts PortableFactsFor(bool enable, int smoother, double srcFps, double displayHz, int h, int fullscreen, bool gpu, double showMs, Costs&& costs, Probe&& probe)
 {
-    PortableFacts f{ smoother, srcFps, displayHz, h, VrrWhenOn(enable, fullscreen, probe), gpu, showMs, false, pairMs, genMs };
+    const PortableCosts c = enable && smoother != PM_SMOOTHER_OFF ? PortableCosts(costs()) : PortableCosts{};
+    PortableFacts f{ smoother, srcFps, displayHz, h, VrrWhenOn(enable, fullscreen, probe), gpu, showMs, false, c.pairMs, c.genMs };
     f.enable = enable;
     return f;
 }

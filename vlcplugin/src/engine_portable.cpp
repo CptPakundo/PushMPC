@@ -487,10 +487,11 @@ extern "C" int pm_engine_decide(pm_engine *e, int smoother, double src_fps, doub
     // the calibration costs one motion estimation and one generated frame; cached per (engine kind, size, depth)
     static std::mutex mu;
     static std::map<std::tuple<bool, int, int, int, int, int>, pmvs::portable::Calibration> cache;   // GPU: me and gen only
-    pmvs::portable::Calibration cal;
     bool ok = true;
-    if (smoother != PM_SMOOTHER_OFF) {
-        std::lock_guard<std::mutex> lock(mu);
+    // VLC has no Enable row (settings.json vlc_portable): a loaded filter is on
+    const pm::PortablePlan k = pm::DecidePortable(pm::PortableFactsFor(true, smoother, src_fps, display_hz, e->height, e->fullscreen, e->gpu != 0,
+                                                                       e->fullscreen == 1 ? 0.0 : -1.0, [&] {
+        std::lock_guard<std::mutex> lock(mu);   // only when the plan reads the costs (pm::PortableFactsFor)
         auto key = std::make_tuple(e->gpu, e->width, e->height, e->bits, e->threads, e->quality);
         auto it = cache.find(key);
         if (it == cache.end()) {
@@ -505,11 +506,8 @@ extern "C" int pm_engine_decide(pm_engine *e, int smoother, double src_fps, doub
 #endif
                 it = cache.emplace(key, pmvs::portable::Calibrate(e->width, e->height, e->bits, e->threads, pm::wire::CpuLevel(e->quality))).first;
         }
-        cal = it->second;
-    }
-    // VLC has no Enable row (settings.json vlc_portable): a loaded filter is on
-    const pm::PortablePlan k = pm::DecidePortable(pm::PortableFactsFor(true, smoother, src_fps, display_hz, e->height, e->fullscreen, e->gpu != 0,
-                                                                       e->fullscreen == 1 ? 0.0 : -1.0, pmvs::portable::PairMs(cal, HudMode(e->hudLock) != 0), cal.genMs, pmvs::VrrActive));
+        return pm::PortableCosts{ pmvs::portable::PairMs(it->second, HudMode(e->hudLock) != 0), it->second.genMs };
+    }, pmvs::VrrActive));
     std::string pre = ok ? "" : "GPU trial run failed; ";
 #ifdef PM_APPLE_MODULE
     if (!appleWhy.empty()) pre += "VideoToolbox not used (" + appleWhy + "); ";
