@@ -850,6 +850,7 @@ static void TestHudBackend()
 static void TestTrialReserve()
 {
     Config c; c.width = 320; c.height = 180; c.bits = 8; c.sourceSlots = 4; c.outSlots = 2;
+    c.deviceReadback = true;   // ReadRect copies out of source slots (as the mpv route, which seeds during a stream, configures)
     Engine e;
     std::string err;
     if (!MakeEngine(e, c, err)) { CHECK(false, "trial: engine: %s", err.c_str()); return; }

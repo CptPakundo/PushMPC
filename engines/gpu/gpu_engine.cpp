@@ -316,7 +316,7 @@ bool Engine::Configure(const Config& c, std::shared_ptr<Context> ctx, std::strin
     I.nextJob = 0;
 
     const VkFormat planeFmt = c.bits > 8 ? VK_FORMAT_R16_UNORM : VK_FORMAT_R8_UNORM;
-    const VkImageUsageFlags planeUse = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (c.deviceReadback ? VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT : c.importable ? VK_IMAGE_USAGE_STORAGE_BIT : 0u)
+    I.planeUse = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (c.deviceReadback ? VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT : c.importable ? VK_IMAGE_USAGE_STORAGE_BIT : 0u)
                                        | (c.regionRepair ? VK_IMAGE_USAGE_STORAGE_BIT : 0u);   // the repair composites into the slot
     const VkImageUsageFlags pyrUse = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     I.useOf = I.ctx->OpticalFlow() && !c.blockMatcherOnly;
@@ -327,8 +327,8 @@ bool Engine::Configure(const Config& c, std::shared_ptr<Context> ctx, std::strin
     I.nSlots = std::max(3, c.sourceSlots); I.nPairs = I.nSlots; I.nOuts = std::max(2, c.outSlots);
     I.slots.resize(size_t(I.nSlots + kTrialSlots));
     for (auto& s : I.slots) {
-        if (!I.ctx->CreateImage(c.width, c.height, planeFmt, planeUse, false, s.y, err) || !I.ctx->CreateImage(I.cw, I.ch, planeFmt, planeUse, false, s.u, err)
-            || !I.ctx->CreateImage(I.cw, I.ch, planeFmt, planeUse, false, s.v, err)) return false;
+        if (!I.ctx->CreateImage(c.width, c.height, planeFmt, I.planeUse, false, s.y, err) || !I.ctx->CreateImage(I.cw, I.ch, planeFmt, I.planeUse, false, s.u, err)
+            || !I.ctx->CreateImage(I.cw, I.ch, planeFmt, I.planeUse, false, s.v, err)) return false;
         s.pyr.resize(size_t(I.levels));
         for (int l = 0; l < I.levels; ++l) if (!I.ctx->CreateImage(I.lw[size_t(l)], I.lh[size_t(l)], VK_FORMAT_R8_UINT, pyrUse, false, s.pyr[size_t(l)], err)) return false;
         if (I.finest == 0 && c.prefilter && !I.ctx->CreateImage(c.width, c.height, VK_FORMAT_R8_UINT, pyrUse, false, s.pyrF, err)) return false;
@@ -1339,8 +1339,8 @@ bool Engine::Export(int out, const ExportRecorder& rec, const ExternalSync& sync
 bool Engine::ReadRect(int slot, int x, int y, int w, int h, std::vector<uint8_t> (&planes)[3], std::string& err)
 {
     Impl& I = *m;
-    if (slot < 0 || slot >= int(I.slots.size()) || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > I.cfg.width || y + h > I.cfg.height) {
-        err = "GPU engine: ReadRect outside the picture"; return false;
+    if (!(I.planeUse & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || slot < 0 || slot >= int(I.slots.size()) || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > I.cfg.width || y + h > I.cfg.height) {
+        err = I.planeUse & VK_IMAGE_USAGE_TRANSFER_SRC_BIT ? "GPU engine: ReadRect outside the picture" : "GPU engine: ReadRect needs Config::deviceReadback (the slots have no copy-out use)"; return false;
     }
     const int bps = I.cfg.bits > 8 ? 2 : 1, cx = x / 2, cy = y / 2, cw = w / 2, ch = h / 2;
     const VkDeviceSize ySz = VkDeviceSize(w) * VkDeviceSize(h) * VkDeviceSize(bps), cSz = VkDeviceSize(cw) * VkDeviceSize(ch) * VkDeviceSize(bps);

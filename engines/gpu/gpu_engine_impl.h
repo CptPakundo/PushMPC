@@ -85,6 +85,7 @@ struct Engine::Impl {
     const Buffer* extOut = nullptr;
     std::map<int, Buffer> imports; int nextImport = 1;
     Buffer rectBuf;   // ReadRect's host buffer (grown on demand)
+    VkImageUsageFlags planeUse = 0;   // the source slots' use (Configure): ReadRect copies out of a slot only with TRANSFER_SRC (Config::deviceReadback)
     std::vector<bool> outUsed;
     Buffer dedupStats; int nextDedup = 0;
     Buffer dummy;
