@@ -32,7 +32,7 @@ inline const Entry* Find(const Set& s, std::string_view id) { for (const Entry& 
 
 // every embedded policy, then each user file: a file whose stem is not its id, that is read-only, that names a built-in's id, or that
 // fails the parser is rejected whole: it stays an entry under its file name with its reason (err, also in the report), so a reader
-// standing on it falls back to its basedOn (Resolve)
+// standing on it falls back to its basedOn (Resolve). A user file is always listed (ruling S28-1: "listed" hides built-ins only)
 inline Set Build(const std::vector<File>& user)
 {
     Set s;
@@ -48,7 +48,7 @@ inline Set Build(const std::vector<File>& user)
             : !e.order.ok ? e.order.err : !isUser ? "" : !SameId(p.id, what) ? "its id \"" + p.id + "\" is not its file name"
             : p.readOnly ? "a user policy is not read-only" : Find(s, p.id) ? "the id of a policy already loaded" : "";
         if (!e.err.empty()) s.report += (s.report.empty() ? "" : "; ") + std::string(what) + ": " + e.err;
-        e.name = p.name.empty() ? e.id : p.name; e.basedOn = p.basedOn; e.listed = p.listed; e.menuOrder = p.menuOrder.value_or(t.defaultMenuOrder);
+        e.name = p.name.empty() ? e.id : p.name; e.basedOn = p.basedOn; e.listed = isUser || p.listed; e.menuOrder = p.menuOrder.value_or(t.defaultMenuOrder);
         s.entries.push_back(std::move(e));
     };
     for (auto& f : builtin::kFiles) if (std::string_view(f.id) != "types") add(f.id, f.bytes, false);

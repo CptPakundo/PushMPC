@@ -141,6 +141,47 @@ LOGIC_MODULE(app_bridge) {
         std::printf("  app_bridge: S21 tip: %s\n", tip.c_str());
         CHECK(S21_tip);
     }
+    {   // S32: the one writer (policy_files.h Save / Remove) through its two requests, on a data root of its own; each row starts from its
+        // own folder. A refusal carries the loader's sentence and leaves the folder as it was; no row installs a set (the loader judges)
+        namespace fs = std::filesystem;
+        const std::wstring dataWas = EnvW(L"PUSHMPC_DATA_DIR");
+        const fs::path root = fs::temp_directory_path() / ("pm-s32-" + std::to_string(GetCurrentProcessId())), user = root / "policy" / "user";
+        _wputenv_s(L"PUSHMPC_DATA_DIR", root.wstring().c_str());
+        const policy::Set b = policy::Build({});
+        const auto copy = [&](const std::string& id, bool readOnly = false) {   // visuals' policy under its own id, unlisted (S28-1 lists it)
+            policy::Policy p = policy::Find(b, "visuals")->order.policy; p.id = p.name = id; p.readOnly = readOnly; p.menuOrder.reset(); p.listed = false;
+            return policy::format(p); };
+        const auto save = [](const std::string& bytes, const char* was = nullptr) {
+            return R"([{"v":1,"name":"policy.save","args":{"policy":)" + app::Text(bytes) + (was ? std::string(",\"was\":") + app::Text(was) : "") + "}}]"; };
+        const auto done = [](const char* id, const char* err) { return std::string(R"({"v":1,"ok":true,"data":{"id":")") + id + "\",\"error\":" + (err ? app::Text(err) : "null") + "}}"; };
+        const std::string idRule = "The value 'id' must be at most 64 letters, digits or '-'";
+        struct Row { const char* name; const char* seed; std::string message, reply; const char* after; const char* loads; };
+        const Row rows[] = {
+            { "save: new", nullptr, save(copy("s32-a")), done("s32-a", nullptr), "s32-a.json", "s32-a" },
+            { "save: parser", "s32-a", save("{}"), done("", "The value 'format' must be a whole number (0 or more)"), "s32-a.json", nullptr },
+            { "save: bad id", "s32-a", save(copy("a_b")), done("a_b", idRule.c_str()), "s32-a.json", nullptr },
+            { "save: read-only", nullptr, save(copy("s32-r", true)), done("s32-r", "a user policy is not read-only"), "", nullptr },
+            { "save: built-in id", nullptr, save(copy("visuals")), done("visuals", "the id of a policy already loaded"), "", nullptr },
+            { "save: rename", "s32-a", save(copy("s32-b"), "s32-a"), done("s32-b", nullptr), "s32-b.json", "s32-b" },
+            { "save: no policy", "s32-a", R"([{"v":1,"name":"policy.save","args":{"was":"s32-a"}}])", Err(app::kBadArgs), "s32-a.json", nullptr },
+            { "remove", "s32-a", R"([{"v":1,"name":"policy.remove","args":{"id":"S32-A"}}])", done("S32-A", nullptr), "", nullptr },
+            { "remove: unknown", "s32-a", R"([{"v":1,"name":"policy.remove","args":{"id":"visuals"}}])", done("visuals", "there is no user preset \"visuals\""), "s32-a.json", nullptr },
+        };
+        const uint32_t sets = policy::Reg().n;
+        for (const Row& r : rows) {
+            std::error_code ec; fs::remove_all(root, ec); fs::create_directories(user, ec);
+            if (r.seed) std::ofstream(user / (std::string(r.seed) + ".json"), std::ios::binary) << copy(r.seed);
+            const std::string got = Ask(r.message);
+            std::string after; for (const auto& f : fs::directory_iterator(user, ec)) after += (after.empty() ? "" : " ") + f.path().filename().string();
+            std::string kept; if (r.loads) { std::ifstream in(user / (std::string(r.loads) + ".json"), std::ios::binary); std::stringstream t; t << in.rdbuf(); kept = t.str(); }
+            const policy::Set now = policy::Build(policy_files::Scan((root / "policy").wstring()));
+            const policy::Entry* e = r.loads ? policy::Find(now, r.loads) : nullptr;
+            const bool ok = got == r.reply && after == r.after && policy::Reg().n == sets && (!r.loads || (kept == copy(r.loads) && e && e->user && e->err.empty() && e->listed));
+            logic_test::Report(lt_counts_, ok, r.name, __FILE__, __LINE__, "(reply " + got.substr(0, 160) + ", folder [" + after + "])");
+        }
+        _wputenv_s(L"PUSHMPC_DATA_DIR", dataWas.c_str());
+        std::error_code ec; fs::remove_all(root, ec);
+    }
     int bad = 0, n = 0;
     const std::string read = Ask(R"([{"v":1,"name":"settings.read"}])");
     for (int i = 0; i < settings::kCount; ++i) {   // a stored row: on the page = read and written; else neither (the store stays)

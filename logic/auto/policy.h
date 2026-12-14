@@ -133,6 +133,14 @@ inline bool getStr(const JValue& o, const char* k, std::string& out, const std::
     if (v->type != JValue::String || v->s.empty()) return fail(err, Value(where, k) + " must be text, not empty");
     out = v->s; return true;
 }
+// S32: one id rule for a hand-made and a saved policy file, so any accepted id names its file (IdFile: folded, as SameId compares)
+inline constexpr size_t kIdMax = 64;   // a file name every OS takes, with room for the folder
+inline std::string IdFile(std::string id) { for (char& c : id) c = char(std::tolower((unsigned char)c)); return id; }
+inline bool idOk(const std::string& id, std::string& err) {
+    const std::string f = IdFile(id);
+    return (f.size() <= kIdMax && std::all_of(f.begin(), f.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; }))
+        || fail(err, Value("", "id") + " must be at most " + std::to_string(kIdMax) + " letters, digits or '-'");
+}
 inline bool isInt(const JValue& v) { return v.type == JValue::Number && v.n >= 0 && v.n <= 1e6 && v.n == std::floor(v.n); }
 inline bool getInt(const JValue& o, const char* k, int& out, const std::string& where, std::string& err) {
     const JValue* v = o.get(k);
@@ -370,7 +378,7 @@ inline bool parsePolicyRaw(const std::string& bytes, const Types& T, Policy& out
         || !onlyKeys(r, {"format", "id", "name", "basedOn", "readOnly", "avoidVisible", "listed", "menuOrder", "knownTypes", "start", "down", "up", "limits", "holds"}, "", err)
         || !getInt(r, "format", out.format, "", err)) return false;
     if (out.format != kFormat) return fail(err, "policy: format " + std::to_string(out.format) + " not supported");
-    if (!getStr(r, "id", out.id, "", err) || !getStr(r, "name", out.name, "", err) || !getStr(r, "basedOn", out.basedOn, "", err)
+    if (!getStr(r, "id", out.id, "", err) || !getStr(r, "name", out.name, "", err) || !getStr(r, "basedOn", out.basedOn, "", err) || !idOk(out.id, err)
         || !getBool(r, "readOnly", out.readOnly, "", err) || !getBool(r, "avoidVisible", out.avoidVisible, "", err)
         || (r.get("listed") && !getBool(r, "listed", out.listed, "", err))
         || (r.get("menuOrder") && !getInt(r, "menuOrder", out.menuOrder.emplace(), "", err)) || !getStrList(r, "knownTypes", out.knownTypes, "", err) || !getSequence(r, "start", out.start, err)

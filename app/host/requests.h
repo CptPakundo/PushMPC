@@ -15,6 +15,8 @@ inline constexpr Request kRequests[] = {
     { "hdrpin.read", HdrPinRead<Store, Pins> },
     { "hdrpin.change", HdrPinChange<Store, Pins> },
     { "policy.read", PolicyRead<Store> },
+    { "policy.save", PolicySave },
+    { "policy.remove", PolicyRemove },
 };
 
 } }  // namespace pm::app
