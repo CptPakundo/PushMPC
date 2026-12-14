@@ -3,7 +3,7 @@
 // the one plan show every changed decision. Decisions only (multiplier, quality, method, upscaler level / style / size,
 // flags), never costs, budgets or "why" text. Pure: no GPU, no window, no registry.
 // The committed references are digests: nvl by GPU / fps, portable by setting / fps / Hz.
-//   nvl      pmvs::nvl::Decide (vsplugin/engines/nvidia-linux/nvl_auto.h), the Linux NVIDIA backend: GPU class x source
+//   nvl      pmvs::nvl::Decide (engines/nvidia-linux/nvl_auto.h), the Linux NVIDIA backend: GPU class x source
 //            fps x display Hz x source height x VRR x preset x HDR case, plus a settings sub-grid. The cost input is the
 //            card factor of the GPU row (CardFactor of its name), as the engine feeds it.
 //   portable pm::DecidePortable (logic/auto/portable_k.h), the CPU / Vulkan engines' multiplier: source fps x display Hz
@@ -16,8 +16,8 @@
 // Grid axes shared by all: source fps 23.976 24 25 29.97 30 50 59.94 60; display Hz 0 (unknown) 60 119.88 120 144 165 240;
 // source height 480 720 1080 1440 2160 (16:9 width).
 #include "logic_test.h"
-#include "../../vsplugin/engines/nvidia-linux/nvl_auto.h"
-#include "../../vsplugin/src/backend.h"
+#include "../../engines/nvidia-linux/nvl_auto.h"
+#include "../../routes/vapoursynth/src/backend.h"
 #include "pmml/autobench.h"
 
 namespace {

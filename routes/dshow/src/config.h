@@ -4,7 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
-#include "filter/src/PushMpcSettings.h"
+#include "routes/dshow/src/PushMpcSettings.h"
 
 namespace pm { struct LateLoadCfg; }   // PushMpcAdmission.h
 

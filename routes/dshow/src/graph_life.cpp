@@ -3,7 +3,7 @@
 #include "routes/dshow/src/graph_life.h"
 #include "routes/dshow/src/filter.h"
 #include "routes/dshow/src/page_status.h"
-#include "filter/src/version.h"
+#include "routes/dshow/src/version.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
