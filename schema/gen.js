@@ -48,6 +48,10 @@ function load(file) {
     }
     // the uninstall joins each with the install root: bare file names only
     for (const f of [j.installRoot.store, ...j.installRoot.files]) if (!/^[\w.-]+$/.test(f || '') || /^\.+$/.test(f)) throw new Error(`installRoot: ${f} is not a file name`);
+    // the ship list: each a file in the repo (paths from scripts/), one leaf name each (the packages lay them out flat)
+    const leaves = new Set(j.ship.files.map((f) => path.posix.basename(f)));
+    if (leaves.size !== j.ship.files.length) throw new Error('ship: two files share a name');
+    for (const f of j.ship.files) { const p = path.join(root, 'scripts', f); if (!fs.existsSync(p) || !fs.statSync(p).isFile()) throw new Error(`ship: ${f} is not in scripts/`); }
     for (const n of j.env.names) if (!n.startsWith(j.env.prefix)) throw new Error(`env name ${n} lacks ${j.env.prefix}`);
     for (const o of OVERRIDES) if (!j.env.names.includes(j.env.prefix + o)) throw new Error(`override env ${j.env.prefix}${o} missing from env.names`);
     return j;
@@ -160,6 +164,8 @@ function genPs1(j) {
     L.push(`    kEnvPrefix = ${psEsc(j.env.prefix)}`);
     L.push('}', '# the files PushMPC writes in its install root (names.json installRoot.files): Setup\'s uninstall removes exactly these', '$PmInstallFiles = @(');
     for (const f of j.installRoot.files) L.push(`    ${psEsc(f)}`);
+    L.push(')', '# what travels with the installer (names.json ship: paths from scripts/, laid out flat in $PmShipFolder)', `$PmShipFolder = ${psEsc(j.ship.folder)}`, '$PmShipFiles = @(');
+    for (const f of j.ship.files) L.push(`    ${psEsc(f)}`);
     L.push(')');
     L.push('$PmEnvNames = @(');
     for (const n of j.env.names) L.push(`    ${psEsc(n)}`);
@@ -488,7 +494,7 @@ function genCatalogueH(c, store) {
         'struct Item { const char* id; Type type; Provision provision; const char* needs; const char* fact; const char* package; const char* unlocks; const char* source; bool community; const char* folder; const char* overrides; const char* name; };',
         'inline constexpr Item kCatalogue[] = {',
         ...c.components.map((r) => { const a = r.applies || {}; return `    { ${q(r.id)}, Type::${up(r.type)}, Provision::${up(prov(r))}, ${q(r.requires.join('|'))}, ${q(a.fact || '')}, ${q((a.package || []).join('|'))}, ${q((a.unlocks || []).join('|'))}, ${q(src(r))}, ${!!r.community}, ${q(r.folder || '')}, ${q(r.overrides || '')}, ${q(r.name)} },`; }),
-        '};', `inline constexpr const char* kPinsFolder = ${q(c.components.find((r) => r.id === c.pins).folder)};   // the pin files' folder (components.json pins)`,
+        '};', `inline constexpr const char* kPinsFolder = ${q(c.components.find((r) => r.id === c.pins).folder)}, * kPinsFile = ${q(path.posix.basename(OUT.pins))};   // the pin data's folder (components.json pins) and file (shipped: names.json ship)`,
         `// the install-state store's files (names.json installRoot.store; Setup's uninstall removes installRoot.files, which lists them)`,
         `inline constexpr const char* kStateFile = ${q(store + '.json')}, * kLockFile = ${q(store + '.lock')};`, '// family >= 0: that family\'s row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)',
         'struct Fact { int family; const char* chip; const char* key; const char* value; };', 'inline constexpr Fact kFacts[] = {', ...facts, '};', '',
@@ -496,6 +502,10 @@ function genCatalogueH(c, store) {
 }
 
 function generate(j, p = loadPlayers(), c = loadComponents()) {
+    // the pin data the updater reads (kPinsFolder/kPinsFile) ships: on the ship list, which lands in the pins row's folder
+    const pins = path.posix.relative('scripts', OUT.pins);
+    if (!j.ship.files.includes(pins)) throw new Error(`ship: ${pins} (the updater reads it) is not on ship.files`);
+    if (j.ship.folder !== c.components.find((r) => r.id === c.pins).folder) throw new Error(`ship: folder ${j.ship.folder} is not the pins row's folder`);
     return { [OUT.h]: genH(j), [OUT.ps1]: genPs1(j), [OUT.sh]: genSh(j), [OUT.ch]: genC(j), [OUT.cmake]: genCmake(j),
         [OUT.ph]: genPlayersH(p), [OUT.pps1]: genPlayersPs1(p), [OUT.psh]: genPlayersSh(p), [OUT.comp]: genComponentsH(c), [OUT.cat]: genCatalogueH(c, j.installRoot.store), [OUT.pins]: genPins(c), [OUT.js]: genJs(j) };
 }

@@ -1086,7 +1086,7 @@ struct WinFetch : pm::components::Fetch {
 };
 // --components run --op <op> --id <id> --json --install-dir <dir> [--with-dependants]: the operation engine's executor
 // (logic/components/operations.h) on --install-dir, by the user: one JSON line per file step, then the result line. The rows' pins:
-// the generated pin data <install-dir>/<kPinsFolder>/pins.json. Under the store's lock; a process holding a module in an acted
+// the generated pin data <install-dir>/<kPinsFolder>/<kPinsFile> (shipped there: names.json ship). Under the store's lock; a process holding a module in an acted
 // row's folder refuses it (Execute, WinFs::Holders). 64: bad arguments, 1: refused or failed, 2: in use.
 int ComponentsRun() {
     namespace pc = pm::components;
@@ -1097,7 +1097,7 @@ int ComponentsRun() {
         Out(L"--components run --op install|repair|uninstall|reinstall|fresh --id <id> --json --install-dir <dir> [--with-dependants]"); return 64;
     }
     std::string text;
-    const std::wstring pinsFile = g.installDir + L"\\" + Widen(pc::kPinsFolder) + L"\\pins.json";
+    const std::wstring pinsFile = g.installDir + L"\\" + Widen(pc::kPinsFolder) + L"\\" + Widen(pc::kPinsFile);
     if (!ReadFileBytes(pinsFile, text)) { Out(L"no pin data: " + pinsFile); return 1; }
     rq.op = pc::Op(op);
     const StoreLock lock(g.installDir);

@@ -1,5 +1,5 @@
 # PushMPC Setup's DirectShow part: MPC-HC, MPC-BE and PotPlayer (their settings, the filter's registration).
-# Loaded by pushmpc-install.ps1 (its $InstallerFiles); runs in its scope, reads its parameters.
+# Loaded by pushmpc-install.ps1 (pm_names.ps1 $PmShipFiles); runs in its scope, reads its parameters.
 
 # ------------------------------------------------------------------------------------------------ MPC-HC
 $MpcFiltersKey = 'HKCU:\Software\MPC-HC\MPC-HC\Filters\x64'

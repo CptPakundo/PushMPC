@@ -1,5 +1,5 @@
 # PushMPC Setup's shared part: what every player route uses (manifests, the runtime, stage and package, state, the Auto plan,
-# the one apply path). Loaded by pushmpc-install.ps1 (its $InstallerFiles); runs in its scope, reads its parameters.
+# the one apply path). Loaded by pushmpc-install.ps1 (pm_names.ps1 $PmShipFiles); runs in its scope, reads its parameters.
 
 # Every place a player can be, in the table's order (the rule is in schema/gen.js, DETECT_KEYS); the first is the one used
 function Find-PlayerFiles($row) {
@@ -1078,9 +1078,8 @@ function Invoke-Stage {
     $f = Join-Path $StageDir 'filter'; $c = Join-Path $StageDir 'core'; $r = Join-Path $StageDir 'runtime'
     New-Item -ItemType Directory -Force $f, $c, (Join-Path $c 'shaders'), $r | Out-Null
     Copy-Item (Join-Path $FilterBin 'PushMpcFilter.ax'), (Join-Path $FilterBin 'PushMpcExit.dll') $f
-    Copy-Item @($InstallerFiles | ForEach-Object { Join-Path $here $_ }) $f   # the installer travels with the filter (uninstall, update)
-    # its helpers for NVIDIA's wheel and AMD's FSR SDK 2.4.0 (fetched at install, pinned) travel with it
-    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'xess-fetch.ps1', 'xess-pin.json', 'dlssg-port-pin.json', 'pushmpc-capture.ps1', 'pmml-fetch.ps1', 'ml-runtime-pin.json', 'pushmpc-plex.ps1', 'vapoursynth-pin.json', 'pushmpc-libmpv.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
+    # the installer, its helpers and the pin data travel with the filter (uninstall, update, repair): the one ship list
+    Copy-Item @($PmShipFiles | ForEach-Object { Join-Path $here $_ }) (Join-Path $StageDir $PmShipFolder) -ErrorAction Stop
     # the anime upscalers: the pinned fetch and the graphs (no weights: Setup fetches those)
     foreach ($x in 'anime-models-fetch.ps1', 'anime-models-pin.json', 'content-model-pin.json') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
     $pg = $PmmlGraphs
@@ -1273,11 +1272,9 @@ function Invoke-Package {
     if ($DryRun) { Dry "would write $out (installer, filter\, core\), PushMPC-$fv.zip, the component zips and release.json"; return }
     if (Test-Path $out) { Remove-Item $out -Recurse -Force }
     New-Item -ItemType Directory -Force $out | Out-Null
-    Copy-Item @($InstallerFiles | ForEach-Object { Join-Path $here $_ }) $out   # the installer and the files it reads
+    Copy-Item @($PmShipFiles | ForEach-Object { Join-Path $here $_ }) $out -ErrorAction Stop   # the installer and what travels with it (the one ship list)
     # PushMPC's own mpv build (an optional release asset, not in Setup's payload)
-    foreach ($z in @(Get-ChildItem -LiteralPath $StageDir -Filter 'PushMPC-mpv-windows-*.zip' -ErrorAction SilentlyContinue)) { Copy-Item -LiteralPath $z.FullName $ReleaseDir -Force }
-    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'xess-fetch.ps1', 'xess-pin.json', 'dlssg-port-pin.json') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $out } }
-    $cmd = @('@echo off', 'rem PushMPC: installs for this Windows user (no administrator rights). Veyra''s runtime package is downloaded from Veyra''s GitHub release.',
+    foreach ($z in @(Get-ChildItem -LiteralPath $StageDir -Filter 'PushMPC-mpv-windows-*.zip' -ErrorAction SilentlyContinue)) { Copy-Item -LiteralPath $z.FullName $ReleaseDir -Force }    $cmd = @('@echo off', 'rem PushMPC: installs for this Windows user (no administrator rights). Veyra''s runtime package is downloaded from Veyra''s GitHub release.',
              'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0pushmpc-install.ps1" install %*', 'pause')
     [IO.File]::WriteAllText((Join-Path $out 'Install-PushMPC.cmd'), ($cmd -join "`r`n") + "`r`n")
     foreach ($n in $relNames) { & robocopy (Join-Path $StageDir $n) (Join-Path $out $n) /E /NFL /NDL /NJH /NJS /NP | Out-Null; if ($LASTEXITCODE -ge 8) { Fail "copy $n failed" } }

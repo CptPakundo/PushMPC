@@ -94,6 +94,30 @@ $PmInstallFiles = @(
     'components-state.json.bak'
     'components-state.lock'
 )
+# what travels with the installer (names.json ship: paths from scripts/, laid out flat in $PmShipFolder)
+$PmShipFolder = 'filter'
+$PmShipFiles = @(
+    'pushmpc-install.ps1'
+    'pm_names.ps1'
+    'pm_players.ps1'
+    'pm_gpu.ps1'
+    'pm_fetch.ps1'
+    'runtime-pins.json'
+    'pins.json'
+    'pm_install.ps1'
+    '../routes/dshow/install/pm_install_dshow.ps1'
+    'nvidia-vfx-fetch.ps1'
+    'nvidia-vfx-pin.json'
+    'xess-fetch.ps1'
+    'xess-pin.json'
+    'dlssg-port-pin.json'
+    'pushmpc-capture.ps1'
+    'pmml-fetch.ps1'
+    'ml-runtime-pin.json'
+    'pushmpc-plex.ps1'
+    'vapoursynth-pin.json'
+    'pushmpc-libmpv.ps1'
+)
 $PmEnvNames = @(
     'PUSHMPC_AB_SWAP'
     'PUSHMPC_ANIME_SR_STREAM'
