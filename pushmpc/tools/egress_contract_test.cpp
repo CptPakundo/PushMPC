@@ -1,5 +1,5 @@
 // egress_contract_test: the boundary contracts of the egress (engine/src/stages/egress.h) and the outflow (outflow.h) against a
-// fake graph view and recording Calls, a device only where a row needs one (WARP, no GPU): one row per promise a unit makes the
+// fake graph view and recording Calls, a device of its own only where a row needs one (WARP, no GPU): one row per promise a unit makes the
 // core, fresh units per row. Prints "<row> PASS|FAIL"; exit 1 on a FAIL, exit 2 ("standin FAIL") when the software device is not there.
 #include "engine/src/stages/outflow.h"
 #include "pushmpc/tools/warp_adapter.h"   // the one WARP pick (as pushcore_gpu_harness --adapter warp)
@@ -11,20 +11,19 @@
 using namespace pushmpc::core;
 
 namespace {
-// the software device stand-in, made once: D3D11 and D3D12 on Windows' WARP adapter (warp_adapter.h), D3D12 by its LUID; no
-// fences or ring (no row signals or flushes)
-GpuWork& warp() {
-    static GpuWork* g = nullptr;
-    if (g) return *g;
-    g = new GpuWork;   // kept to the end of the process (no teardown order against the engine's statics)
-    ComPtr<ID3D11Device> d11; const D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_1;
-    veyra::gfx::DeviceContextDesc dd; dd.commandSlotCount = 1; veyra::Status st = veyra::Status::Ok;
-    uint64_t luid = 0; const auto a = WarpAdapter(&luid);
-    const bool up = a && SUCCEEDED(D3D11CreateDevice(a.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &d11, nullptr, nullptr)) &&
-        SUCCEEDED(d11.As(&g->d11_1)) && (dd.requiredLuid = luid, g->ctx.initialize(dd, st));
-    if (!up) { std::printf("standin FAIL (no WARP D3D11 + D3D12 pair)\n"); std::exit(2); }
-    return *g;
-}
+// the software device stand-in, one per row that needs one: D3D11 and D3D12 on Windows' WARP adapter (warp_adapter.h), D3D12 by
+// its LUID; no fences or ring (no row signals or flushes). It goes with its row: D3D12 keeps one device per adapter while any
+// reference lives, so a row that removes its device leaves the next row a fresh one (the rows hold in any order: reverse_order)
+struct Warp final : GpuWork {
+    Warp() {
+        ComPtr<ID3D11Device> dev; const D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_1;
+        veyra::gfx::DeviceContextDesc dd; dd.commandSlotCount = 1; veyra::Status st = veyra::Status::Ok;
+        uint64_t luid = 0; const auto a = WarpAdapter(&luid);
+        const bool up = a && SUCCEEDED(D3D11CreateDevice(a.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, nullptr)) &&
+            SUCCEEDED(dev.As(&d11_1)) && (dd.requiredLuid = luid, ctx.initialize(dd, st));
+        if (!up) { std::printf("standin FAIL (no WARP D3D11 + D3D12 pair)\n"); std::exit(2); }
+    }
+};
 
 struct FakeGraph final : GraphView {
     DXGI_FORMAT fmt = DXGI_FORMAT_R8G8B8A8_UNORM; uint32_t w = 64;
@@ -102,8 +101,7 @@ const Row kRows[] = {
     // a curve ring that cannot be made (here a 0-wide graph output the device refuses) asks the core to re-read the HDR info
     // exactly once, the frames still go out, the curve stays off
     {"curve_fail", [] {
-         Rig r(&warp());
-         r.gpu->error.clear();
+         Warp dev; Rig r(&dev);
          r.view.w = 0; r.view.fmt = DXGI_FORMAT_R16G16B16A16_FLOAT; r.shape.hdrOut = true;
          pushmpc::hdrcurve::Constants k{}; k.on = true;
          auto* src = reinterpret_cast<ID3D12Resource*>(&k);   // never touched: the failed curve hands out without a copy
@@ -114,7 +112,7 @@ const Row kRows[] = {
     // a seek in COPY mode drops the graph frames the queued copies hold (between handOut and the flush); the host's output
     // stays out until presented, which frees its ring slot
     {"copy_seek", [] {
-         Rig r(&warp());
+         Warp dev; Rig r(&dev);
          if (r.e.build(false, false) != PUSHCORE_OK) { std::printf("standin FAIL (COPY ring not made on WARP: %s)\n", r.gpu->error.c_str()); std::exit(2); }
          auto g = std::make_shared<veyra::pipeline::FrameLease>();
          const std::weak_ptr<veyra::pipeline::FrameLease> held = g;
@@ -146,7 +144,7 @@ const Row kRows[] = {
     // the outflow's wait polls on (Again) while the COPY ring has room and stops (Stop) once the host holds the ring the next
     // frame goes into
     {"outflow_ring_full", [] {
-         Rig r(&warp());
+         Warp dev; Rig r(&dev);
          if (r.e.build(false, false) != PUSHCORE_OK) { std::printf("standin FAIL (COPY ring not made on WARP: %s)\n", r.gpu->error.c_str()); std::exit(2); }
          Flow f(r); f.o.push(Flow::one(veyra::pipeline::FrameKind::Real));
          if (f.o.wait(Clock::now()) != Outflow::Wait::Again) return false;
@@ -171,8 +169,7 @@ const Row kRows[] = {
          }
          return true;
      }},
-    // a frame whose fence belongs to a removed device: the outflow's wait reports the device lost. LAST row: removing the WARP
-    // device removes the one D3D12 device on that adapter (warp()'s too)
+    // a frame whose fence belongs to a removed device: the outflow's wait reports the device lost
     {"outflow_lost", [] {
          ComPtr<ID3D12Device> d; ComPtr<ID3D12Device5> d5; ComPtr<ID3D12Fence> fence;
          const auto a = WarpAdapter();
@@ -191,11 +188,11 @@ const Row kRows[] = {
 int main() {
     veyra::Logger::instance().setConsoleEnabled(false);
     int failed = 0;
-    for (const auto& row : kRows) {
-        const bool ok = row.run();
-        std::printf("%s %s\n", row.name, ok ? "PASS" : "FAIL");
-        failed += !ok;
-    }
-    std::printf("egress contract: %d of %zu rows failed\n", failed, std::size(kRows));
+    const auto report = [&](const char* name, bool ok) { std::printf("%s %s\n", name, ok ? "PASS" : "FAIL"); failed += !ok; };
+    for (const auto& row : kRows) report(row.name, row.run());
+    bool all = true;   // the rows again, last first: each row owns its device and units, so no order matters
+    for (auto r = std::rbegin(kRows); r != std::rend(kRows); ++r) all = r->run() && all;
+    report("reverse_order", all);
+    std::printf("egress contract: %d of %zu rows failed\n", failed, std::size(kRows) + 1);
     return failed ? 1 : 0;
 }
