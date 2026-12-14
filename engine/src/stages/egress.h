@@ -77,6 +77,7 @@ public:
     protected:
         ~Calls() = default;
     };
+    static constexpr int kHandoutFull = 1;   // handOut: the host holds the ring the frame goes into (return frames first)
     struct Reads { Calls* calls = nullptr; GpuWork* gpu = nullptr; const GraphView* graph = nullptr; const PlaybackShape* shape = nullptr;
                    PushCoreStats* stats = nullptr; pushmpc::stagecost::Set* stage = nullptr; FrameSpans* spans = nullptr;
                    const uint64_t* composeAfter11 = nullptr; };   // composeAfter11: the hold's D3D11 composes the copies wait for

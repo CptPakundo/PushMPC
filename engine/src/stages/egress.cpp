@@ -36,7 +36,7 @@ int Egress::handOut(PushCoreFrame* frames, uint32_t& count, PushCoreFrame o, Lea
         auto& r = mode >= 0 ? curveSlots : outSlots;
         auto& next = mode >= 0 ? curveNext : outNext;
         auto& slot = r[next % r.size()];
-        if (slot.held) return EgressState::kHandoutFull;
+        if (slot.held) return kHandoutFull;
         (mode >= 0 ? l.curveSlot : l.outSlot) = int(next++ % r.size());
         slot.held = true;
         o.texture = slot.tex.Get();

@@ -43,6 +43,7 @@
 #include "engine/src/stages/source_repair.h"
 #include "engine/src/stages/xefg_route.h"   // the XeFG route behind the graph (owns its state: XefgState)
 #include "engine/src/stages/egress.h"   // the one handout, the copy + curve rings, the host's leases (owns its state: EgressRings)
+#include "engine/src/stages/outflow.h"   // the finished batches and the poll's pass over them into the egress (owns them)
 #include "engine/src/warm_state.h"   // the process warm state: graph lock, NGX core cache, VideoSuperRes pool, fast start
 #include "veyra/gfx/FsrSrBackend.h"         // its provider override: XeSS SR in the graph's temporal upscaler slot
 #include "VfgFastModel.h"          // P477/P583: the per-pair VFG fast model rules (on by default; PUSHMPC_TEST_VFG_FAST=0 = off)
@@ -299,8 +300,9 @@ struct PushCore : OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBr
                   GraphState, PlaybackShape, AdmissionState, SourceCopies, IngressRing, DebandState,
                   GrainHoldState, GrainState, QuickVsrState, HeldRoute, HeldPumpState, TransientState, DeadlineClock, RepairState,
                   PlannerState, HoldState, StageTiming, SourceInterval,
-                  FrameInput, EgressState, EgressUnit, XefgRouteState, StreamCounters, CommunityState, BuiltGraph,
-                  DrainState, HeldReadsState, PumpLedger, RouteFeedState, LoadedState, HeldPump::Calls, XefgRoute::Calls, Egress::Calls {
+                  FrameInput, OutflowUnit, EgressUnit, XefgRouteState, StreamCounters, CommunityState, BuiltGraph,
+                  DrainState, HeldReadsState, PumpLedger, RouteFeedState, LoadedState, HeldPump::Calls, XefgRoute::Calls, Egress::Calls,
+                  Outflow::Calls {
     void setPhase(const char* p) {
         phase.store(p);
         phaseAt.store(Clock::now().time_since_epoch().count());
@@ -383,7 +385,6 @@ struct PushCore : OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBr
     }
     Reads routeReads() const { return pump.routeReads(); }   // the held pump owns what the route's gates read
     bool heldRoute() const { return haveSettings && settings.heldFrames != 0 && !flashOnly(); }
-    static double p419Ms(Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); }
     static double p419Threshold() { static const double t = [] { const char* e = std::getenv("PUSHMPC_TEST_STALL_LOG_MS"); return e && *e ? std::atof(e) : 20.0; }(); return t; }
     void lateDiag(uint64_t sourceIndex, double toGraphMs, Clock::time_point handoff, uint32_t subframe, int64_t pts100ns) {
         if (!haveClock) return;
@@ -512,6 +513,13 @@ struct PushCore : OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBr
         if (l.vplSlot >= 0) vpl.released(l.vplSlot, drawn ? value11 : 0);
     }
     void egressCurveOff() override { resolveHdrHint(); }
+    // the outflow's asks (Outflow::Calls, outflow.h): VPL failed (core_egress.inl: the FG state is the core's), a self-test passed,
+    // a generated frame out
+    void outflowSelfTest(CommunityTest& t, const std::string& why) override { testRecord(t, true, why); }
+    void outflowGenerated(const Batch& b, const PushCoreFrame& o, bool first) override {
+        if (first) noteHandout(b.handoff);
+        lateDiag(b.sourceIndex, b.toGraphMs, b.handoff, o.subframe, o.pts100ns);
+    }
     template <class Pass> void describeOff(const char* name, const Pass& p) { if (!p.ready() && !p.why().empty()) description += std::format("; {} off: {}", name, p.why()); }
 
 
@@ -1640,7 +1648,7 @@ struct PushCore : OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBr
             if (QueueNow(ring.queue(), tick, hz, at)) spans.clock(pushmpc::stagecost::Queue::Graph).calibrated(tick, hz, at);
             calibratedAt = now;
         }
-        spans.publish(std::min({ routeTimer.oldest(), deband.pass().oldest(), repair.oldest(), egress.oldest(), batches.empty() ? kNoFrame : batches.front().sourceIndex }));
+        spans.publish(std::min({ routeTimer.oldest(), deband.pass().oldest(), repair.oldest(), egress.oldest(), outflow.oldest() }));
     }
     void collectTimings() {
         if (!graph) return;
@@ -2118,7 +2126,7 @@ struct PushCore : OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBr
         slot.freeValue = value12;
         b.readyValue = value12;
         if (xroute.on()) { if (const int xr = xroute.submit(b, reset); xr != PUSHCORE_OK) return xr; }
-        else batches.push_back(std::move(b));
+        else outflow.push(std::move(b));
         needReset = false; haveReal = true;
         ++submittedCount;
         st.submitCpuMs += msSince(t0);
@@ -2439,7 +2447,7 @@ struct PushCore : OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBr
             ++frames;
         }
         const auto deadline = Clock::now() + std::chrono::seconds(3);
-        while (ok && !batches.empty() && Clock::now() < deadline) ok = drainSome(10);
+        while (ok && !outflow.empty() && Clock::now() < deadline) ok = drainSome(10);
         egress.presentAll();
         if (!gpuOnly) imm4->Flush();
         if (ring.initialized()) ring.drainQueue();
@@ -2585,6 +2593,7 @@ PushCore* pushcore_open(const PushCoreConfig* config, const PushCoreStreamInfo* 
         core->xroute.reads({ core, core, core });   // the XeFG route (xefg_route.h)
         core->egressGraph.g = core;
         core->egress.reads({ core, core, &core->egressGraph, core, &core->st, &core->stage, &core->spans, &core->hold.composeAfter11 });   // the egress (egress.h)
+        core->outflow.reads({ core, core, core, &core->hold, &core->egress, core, core, core });   // the poll's pass (outflow.h)
         core->stream = *stream; core->intervalMeter.Reset(); core->measuredIntervalMs = 0.0;
         core->dataDir = config->dataDir ? std::wstring(config->dataDir) : (veyra::runtime::userDataDirectory() / L"user-data-2.0.0").wstring();
         core->runtimeDir = config->runtimeDir && *config->runtimeDir ? std::wstring(config->runtimeDir) : veyra::runtime::localRuntimeDirectory().wstring();
