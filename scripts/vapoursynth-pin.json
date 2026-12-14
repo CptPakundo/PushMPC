@@ -44,6 +44,21 @@
       "how": "pip wheel (macOS 13+ arm64)",
       "url": "https://files.pythonhosted.org/packages/04/d7/c87d07e85746747a7ce4669b0d491b9dfea9a9c4f7295f43a4f2c5a5003f/vapoursynth-82-cp312-abi3-macosx_13_0_arm64.whl",
       "sha256": "E6F0854E7DE85B42426CB0889066C712455B6F1AFDE8D7328ADDFB2320BC3E80"
+    },
+    "macosX64": {
+      "how": "pip wheel (macOS 13+ x86_64): libvsscript and the SDK headers for mpv's official Intel build (apple.yml intel-probe)",
+      "url": "https://files.pythonhosted.org/packages/cb/e3/c674421e024e94b8db15aedd22ca66de3370a678829a824ec728c6667774/vapoursynth-82-cp312-abi3-macosx_13_0_x86_64.whl",
+      "sha256": "EF4429979F76BB136D61F815055A33E33335FF450D99138CDFBBD38FB76E4823"
+    }
+  },
+  "mpvMac": {
+    "what": "mpv's official macOS build (mpv.app in mpv.tar.gz inside the zip; built with VapourSynth, VSScript loaded at run time from VSSCRIPT_PATH), the Intel Mac's player candidate (ruling INTEL-C-1); SHA-256 measured 2026-12-14, equal to GitHub's asset digest",
+    "repository": "mpv-player/mpv",
+    "tag": "v0.42.0",
+    "macos15Intel": {
+      "url": "https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-macos-15-intel.zip",
+      "sha256": "2D2F34350FF844B6014C35F21CA142937275E19C0C673150A8564FCD2F3BFA14",
+      "size": 53343668
     }
   },
   "shinchiroMpv": {
@@ -62,6 +77,7 @@
     {"name": "Python embeddable", "pinned": "/python/version", "git": "https://github.com/python/cpython", "pattern": "v(?P<v>3\\.\\d+\\.\\d+(?:(?:a|b|rc)\\d+)?)", "note": "the minor follows VapourSynth's own portable installer (R82: 3.14); the patch is the newest of that minor", "hold": "3.15 is newer, but VapourSynth R82 names 3.12 to 3.14 only (installation doc, its portable installer targets 3.14); moves with the next VapourSynth release that targets it"},
     {"name": "VapourSynth", "pinned": "/vapoursynth/tag", "git": "https://github.com/vapoursynth/vapoursynth", "pattern": "(?P<v>R\\d+(?:-RC\\d+)?)"},
     {"name": "VapourSynth wheel (CI)", "pinned": "/portableCi/linux/url", "pinnedPattern": "vapoursynth-(?P<v>\\d+)-", "feed": "https://pypi.org/simple/vapoursynth/", "pattern": "vapoursynth-(?P<v>\\d+(?:\\.\\d+)*(?:(?:a|b|rc|\\.dev)\\d+)?)-"},
-    {"name": "shinchiro mpv (CI + Plex libmpv)", "pinned": "/shinchiroMpv/tag", "git": "https://github.com/shinchiro/mpv-winbuild-cmake", "pattern": "(?P<v>\\d{8})"}
+    {"name": "shinchiro mpv (CI + Plex libmpv)", "pinned": "/shinchiroMpv/tag", "git": "https://github.com/shinchiro/mpv-winbuild-cmake", "pattern": "(?P<v>\\d{8})"},
+    {"name": "mpv official macOS build", "pinned": "/mpvMac/tag", "git": "https://github.com/mpv-player/mpv", "pattern": "(?P<v>v\\d+\\.\\d+\\.\\d+)", "releasesOnly": true}
   ]
 }

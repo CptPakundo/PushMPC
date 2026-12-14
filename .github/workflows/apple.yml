@@ -23,6 +23,7 @@
 #   homebrew  (macos-15) the tap route (this repository as the tap, Formula/pushmpc.rb) with the checkout's archives:
 #                        brew install --build-from-source, brew test, then Homebrew's mpv in encode mode through the
 #                        installed filter on a short public clip (frame count x2), and pushmpc-setup's exact undo.
+#   intel-probe (macos-15-intel, named only) mpv's official Intel build with the VapourSynth wheel's VSScript (see the job).
 #   metal     (self-hosted runner labelled apple-metal: a Mac set up with scripts/apple-metal-runner.sh; only when jobs contains
 #             metal, never by all: nothing here runs on GitHub's hosted runners) the checks that need real Apple silicon (the
 #             Neural Engine and the scaler hosted VMs lack); metal_steps picks among probe | engine | recovery | mpv | iina | all:
@@ -36,7 +37,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: 'jobs to run: all (the hosted ones) | metal (self-hosted Mac) | iina | vt | homebrew | artcnn | iina-bridge | mac-runtime | vfgema | vt,homebrew ...'
+        description: 'jobs to run: all (the hosted ones) | metal (self-hosted Mac) | iina | vt | homebrew | artcnn | iina-bridge | mac-runtime | vfgema | intel-probe (named only) | vt,homebrew ...'
         required: false
         default: 'all'
       metal_steps:
@@ -55,6 +56,11 @@ on:
 concurrency:
   group: apple-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  # a public 10 s 720p H.264 clip (Big Buck Bunny, CC BY 3.0, Blender Foundation): homebrew's encode, intel-probe
+  CLIP_URL: https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/720/Big_Buck_Bunny_720_10s_1MB.mp4
+  CLIP_SHA256: 18b99ec25f32f6bd2223aa54e4b5632533328bf5cc81c283eba7604c42649f75
 
 jobs:
   iina:
@@ -524,23 +530,84 @@ jobs:
           brew install --dry-run $set
           brew deps --tree mpv
           tag=$(brew ruby -e 'puts Utils::Bottles.tag')
-          brew info --json=v2 --formula $(brew deps --union --include-build $set) $set | python3 -c '
-          import json, sys
-          tag, req, fs = sys.argv[1], sys.argv[2].split(), json.load(sys.stdin)["formulae"]
-          deps = {f["name"]: f.get("dependencies", []) + f.get("build_dependencies", []) for f in fs}
-          first = {}
-          for r in req:   # breadth-first: the first set member (then formula) that pulls each one
-              q = [r]
-              while q:
-                  n = q.pop(0)
-                  for d in deps.get(n, []):
-                      if d not in first and d not in req:
-                          first[d] = n; q.append(d)
-          src = sorted(f["name"] for f in fs if not f["installed"]
-                       and not set(f["bottle"].get("stable", {}).get("files", {})) & {tag, "all"})
-          print(f"from source on {tag}: {len(src)}")
-          for n in src: print("  " + n + "  <- " + first.get(n, "(set)"))' "$tag" "$set"
+          brew info --json=v2 --formula $(brew deps --union --include-build $set) $set | python3 -I packaging/homebrew/from-source.py "$tag" "$set"
           brew untap pushmpc-ci/formula
+
+  # ruling INTEL-C-1's proof (jobs=intel-probe only): an Intel Mac without Homebrew's mpv and vapoursynth. 1: what the formula
+  # would build from source without those two (pass: no llvm, rust, deno, ffmpeg, onnxruntime). 2: mpv's official build and
+  # the R82 x86_64 wheel (scripts/vapoursynth-pin.json mpvMac, portableCi.macosX64), the plugin built against the wheel's
+  # headers, one headless encode of the clip through pushmpc.vpy with VSSCRIPT_PATH (pass: frames in the plugin's log)
+  intel-probe:
+    if: contains(inputs.jobs, 'intel-probe')
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: The formula without mpv and vapoursynth, what builds from source
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew tap pushmpc-ci/formula "$GITHUB_WORKSPACE" && brew trust pushmpc-ci/formula
+          set=$(brew deps --direct --include-build pushmpc-ci/formula/pushmpc | grep -vx -e mpv -e vapoursynth | tr '\n' ' ')
+          echo "set without mpv, vapoursynth: $set"
+          brew install --dry-run $set
+          tag=$(brew ruby -e 'puts Utils::Bottles.tag')
+          brew info --json=v2 --formula $(brew deps --union --include-build $set) $set \
+            | python3 -I packaging/homebrew/from-source.py "$tag" "$set" | tee "$RUNNER_TEMP/src.txt"
+          brew untap pushmpc-ci/formula
+          bad=$(grep -E '^  (llvm|rust|deno|ffmpeg|onnxruntime)(@[0-9.]+)?  <-' "$RUNNER_TEMP/src.txt" || true)
+          [ -z "$bad" ] || { echo "::error::still built from source: $bad"; exit 1; }
+      - uses: actions/setup-python@v5
+        if: ${{ !cancelled() }}
+        with: { python-version: '3.12' }
+      - name: mpv's official Intel build + the R82 wheel's VSScript + the plugin, one encode
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin() { python3 -c 'import functools, json, sys; print(functools.reduce(lambda d, k: d[k], sys.argv[1:], json.load(open("scripts/vapoursynth-pin.json"))))' "$@"; }
+          fetch() {   # <file> <pin path...>: the pinned url, hash-checked
+            out=$1; shift; curl -fsSL --retry 3 --max-time 300 -o "$out" "$(pin "$@" url)"
+            got=$(shasum -a 256 "$out" | cut -d' ' -f1); want=$(pin "$@" sha256 | tr A-F a-f)
+            [ "$got" = "$want" ] || { echo "::error::$out: SHA-256 $got, pinned $want"; exit 1; }
+          }
+          d=$RUNNER_TEMP/p; mkdir -p "$d/mpv" "$d/logs" "$d/home/.config/pushmpc"
+          fetch "$d/mpv.zip" mpvMac macos15Intel
+          unzip -q "$d/mpv.zip" -d "$d/mpv"; for t in "$d"/mpv/*.tar.gz; do tar -xzf "$t" -C "$d/mpv"; done
+          mpv=$(find "$d/mpv" -path '*Contents/MacOS/mpv' -type f | head -n 1); echo "mpv: $mpv"
+          "$mpv" --version | head -n 2
+          # the pin's activation check: mpv --vf=help lists vapoursynth
+          "$mpv" --vf=help | grep -w vapoursynth
+          whl="$d/$(basename "$(pin portableCi macosX64 url)")"; fetch "$whl" portableCi macosX64
+          python -m venv "$d/venv"; "$d/venv/bin/python" -m pip install --disable-pip-version-check -q --no-deps "$whl"
+          pkg=$("$d/venv/bin/python" -c 'import os, vapoursynth; print(os.path.dirname(vapoursynth.__file__))')
+          vss=$(find "$pkg" -name 'libvsscript*.dylib' | head -n 1); echo "libvsscript: ${vss:-none}"
+          [ -n "$vss" ] || { ls -R "$pkg" | head -n 40; echo "::error::no libvsscript*.dylib in the wheel"; exit 1; }
+          otool -L "$vss"
+          mkdir -p routes/vapoursynth/third_party/vapoursynth "$pkg/plugins"
+          cp "$pkg"/include/VapourSynth4.h "$pkg"/include/VSHelper4.h routes/vapoursynth/third_party/vapoursynth/
+          cmake -S routes/vapoursynth -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target pushmpc_vs --parallel
+          cp routes/vapoursynth/bin/pushmpc_vs.dylib "$pkg/plugins/"   # VapourSynth autoloads <package>/plugins
+          curl -fsSL --retry 3 --max-time 120 -o "$d/clip.mp4" "$CLIP_URL"
+          [ "$(shasum -a 256 "$d/clip.mp4" | cut -d' ' -f1)" = "$CLIP_SHA256" ] || { echo "::error::clip SHA-256"; exit 1; }
+          printf 'Smoother=2\n' > "$d/home/.config/pushmpc/settings.ini"
+          export HOME="$d/home" VSSCRIPT_PATH="$vss" PUSHMPC_VS_LOG_DIR="$d/logs"
+          export PYTHONPATH=$("$d/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+          rc=0; "$mpv" --no-config "$d/clip.mp4" --vf="vapoursynth=$PWD/routes/vapoursynth/scripts/pushmpc.vpy" --no-audio \
+            --o="$d/out.mkv" --ovc=ffv1 --of=matroska --msg-level=all=info,vapoursynth=v > "$d/encode.txt" 2>&1 || rc=$?
+          echo "mpv exit $rc"; grep -i -E 'vapoursynth|vsscript|python' "$d/encode.txt" | head -n 30 || true; tail -n 15 "$d/encode.txt"
+          grep -h -E 'backend|instance closed after|error|failed' "$d"/logs/*.log 2>/dev/null | cut -c1-300 | tail -n 20 || true
+          frames=$(grep -h -o -E 'instance closed after [0-9]+' "$d"/logs/*.log 2>/dev/null | awk '{print $NF}' | sort -n | tail -n 1 || true)
+          echo "plugin frames: ${frames:-none}"
+          [ "${frames:-0}" -gt 0 ] || { echo "::error::no frames from the plugin through mpv's official build"; exit 1; }
+          echo "::notice title=Intel probe::official mpv $("$mpv" --version | head -n 1 | cut -d' ' -f2) + R82 wheel VSScript: plugin closed after $frames frames"
 
   homebrew:
     if: '!inputs.brew_dry && (inputs.jobs == ''all'' || contains(inputs.jobs, ''homebrew''))'
@@ -548,18 +615,19 @@ jobs:
       fail-fast: false
       matrix:
         runner: ${{ fromJSON(inputs.brew_runners) }}   # Apple silicon and Intel (MoltenVK on both; VideoToolbox interpolation needs Apple silicon)
-        # limits in minutes per runner: brew_min = the first install with bottles only (or all kegs back from the cache),
-        # job_min = the job. Intel Macs are Homebrew Tier 3 since Sept 2026 (docs.brew.sh/Support-Tiers: no new bottles),
-        # so what has no bottle there builds from source: kegs = the cache of those builds (the steps "Homebrew kegs"),
-        # brew_cold_min = that install without a complete cache. Run 48945807189 (12-12) hit the old 60 after 20 of mpv's 83
-        # dependencies (llvm, rust among the rest), so a cold build must fit in one run: 240 / 270 are provisional (ruling
-        # 12-12) until the first run at this limit measures the cold step; then measured x 1.25, rounded up to 10.
-        include:
-          - { runner: macos-15, brew_min: 10, job_min: 100 }
-          - { runner: macos-15-intel, brew_min: 10, job_min: 270, kegs: true, brew_cold_min: 240 }
+        # limits in minutes per runner (one table, read as matrix.limits[matrix.runner]: brew_runners alone picks the legs; an
+        # include keyed on runner re-added a leg left out, run 49230419549): brew_min = the first install with bottles only (or
+        # all kegs back from the cache), job_min = the job. Intel Macs are Homebrew Tier 3 since Sept 2026 (docs.brew.sh/
+        # Support-Tiers: no new bottles), so what has no bottle there builds from source: kegs = the cache of those builds (the
+        # steps "Homebrew kegs"), brew_cold_min = that install without a complete cache. Run 48945807189 (12-12) hit the old 60
+        # after 20 of mpv's 83 dependencies (llvm, rust among the rest), so a cold build must fit in one run: 240 / 270 are
+        # provisional (ruling 12-12) until the first run at this limit measures the cold step; then measured x 1.25, rounded up.
+        limits:
+          - macos-15: { brew_min: 10, job_min: 100 }
+            macos-15-intel: { brew_min: 10, job_min: 270, kegs: true, brew_cold_min: 240 }
     name: homebrew (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.job_min }}
+    timeout-minutes: ${{ matrix.limits[matrix.runner].job_min }}
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
@@ -569,9 +637,6 @@ jobs:
       # a bottle that fails to pour fails the run (no quiet source build); a formula with no bottle for the runner (Intel)
       # builds from source and its keg is cached (the steps "Homebrew kegs")
       HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK: '1'
-      # a public 10 s 720p H.264 clip (Big Buck Bunny, CC BY 3.0, Blender Foundation)
-      CLIP_URL: https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/720/Big_Buck_Bunny_720_10s_1MB.mp4
-      CLIP_SHA256: 18b99ec25f32f6bd2223aa54e4b5632533328bf5cc81c283eba7604c42649f75
       # brew info --json=v2 on stdin -> "name version[_revision] keg-only" per formula: the one resolver of the "Homebrew kegs" steps
       BREW_RESOLVE: |
         import json, sys
@@ -621,7 +686,7 @@ jobs:
           echo "set=$(brew deps --direct --include-build pushmpc-ci/formula/pushmpc | tr '\n' ' ')" | tee -a "$GITHUB_OUTPUT"
           brew untap pushmpc-ci/formula
 
-      # Homebrew kegs (matrix.kegs): the kegs brew builds from source are cached as tar files, keyed by the versions brew
+      # Homebrew kegs (the runner's limits.kegs): the kegs brew builds from source are cached as tar files, keyed by the versions brew
       # resolves (name, version, keg-only of the install set's closure, build dependencies included); a cached keg goes
       # back only at the version brew resolves now, so only changed formulae build again. Saved keys:
       # <key>-done-<content> after a green install, <key>-part-<content> after a failed or timed-out one; the newest save
@@ -631,7 +696,7 @@ jobs:
       # counts as warm for the limit
       - name: Homebrew kegs, the versions brew resolves
         id: kegkey
-        if: matrix.kegs
+        if: matrix.limits[matrix.runner].kegs
         shell: bash
         run: |
           set -euo pipefail
@@ -641,7 +706,7 @@ jobs:
           wc -l < "$RUNNER_TEMP/brew-versions.txt" | sed 's/^ */formulae in the closure: /'
       - name: Homebrew kegs, restored
         id: kegs
-        if: matrix.kegs
+        if: matrix.limits[matrix.runner].kegs
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/kegs
@@ -651,7 +716,7 @@ jobs:
             brew-kegs-${{ runner.os }}-${{ runner.arch }}-
       - name: Homebrew kegs, put back at the versions brew resolves
         id: putback
-        if: matrix.kegs
+        if: matrix.limits[matrix.runner].kegs
         shell: bash
         run: |
           set -euo pipefail
@@ -676,7 +741,7 @@ jobs:
 
       - name: Homebrew mpv (bottles) and its VapourSynth
         id: install
-        timeout-minutes: ${{ (!matrix.kegs || startsWith(steps.kegs.outputs.cache-matched-key, format('{0}-done-', steps.kegkey.outputs.key)) && !steps.putback.outputs.dropped) && matrix.brew_min || matrix.brew_cold_min }}
+        timeout-minutes: ${{ (!matrix.limits[matrix.runner].kegs || startsWith(steps.kegs.outputs.cache-matched-key, format('{0}-done-', steps.kegkey.outputs.key)) && !steps.putback.outputs.dropped) && matrix.limits[matrix.runner].brew_min || matrix.limits[matrix.runner].brew_cold_min }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1073,7 +1138,7 @@ jobs:
       # after any step, also a failed or timed-out one, so a later run resumes where this one stopped
       - name: Homebrew kegs, packed
         id: kegpack
-        if: always() && matrix.kegs && steps.kegkey.outcome == 'success'
+        if: always() && matrix.limits[matrix.runner].kegs && steps.kegkey.outcome == 'success'
         shell: bash
         env:
           DONE: ${{ steps.install.outcome == 'success' && 'done' || 'part' }}
