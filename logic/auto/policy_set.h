@@ -40,7 +40,7 @@ inline Set Build(const std::vector<File>& user)
         Policy head;   // a rejected file's header as far as the parser read it (its basedOn: the fallback); the order stays empty
         if (std::string why; !e.order.ok) parsePolicyRaw(bytes, e.order.types, head, why);
         const Policy& p = e.order.ok ? e.order.policy : head;
-        e.err = s.entries.size() >= kMaxEntries ? "PushMPC loads at most " + std::to_string(kMaxEntries) + " presets"   // S21 (F6): past a handle's index, per file
+        e.err = s.entries.size() >= kMaxEntries ? "Only " + std::to_string(kMaxEntries) + " presets can be loaded at once"   // S21 (F6): past a handle's index, per file
             : !e.order.ok ? e.order.err : !isUser ? "" : !SameId(p.id, what) ? "its id \"" + p.id + "\" is not its file name"
             : p.readOnly ? "a user policy is not read-only" : Find(s, p.id) ? "the id of a policy already loaded" : "";
         if (!e.err.empty()) s.report += (s.report.empty() ? "" : "; ") + std::string(what) + ": " + e.err;
@@ -134,6 +134,8 @@ inline std::vector<MenuItem> Menu()
     }
     return out;
 }
+// S21: the menu's one tooltip: every not-loaded entry's sentence, joined (both hosts tip the control, not an item)
+inline std::string MenuTip(const std::vector<MenuItem>& menu) { std::string t; for (const MenuItem& m : menu) if (!m.tip.empty()) t += (t.empty() ? "" : " ") + m.tip; return t; }
 
 } // namespace pm::policy
 

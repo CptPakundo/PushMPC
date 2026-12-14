@@ -48,11 +48,10 @@ public:
         FillCombo(m_Dlg, IDC_PM_BATTERY, { L"Light", L"Same as plugged in" });
         FillCombo(m_Dlg, IDC_PM_OSDCORNER, { L"Top left", L"Top right" });   // P873: pm::OsdCorner order
         // what Auto spends the GPU on first: the loaded policy set, by name, in its order (PushMpcPageRows.h PolicyRow)
-        FillCombo(m_Dlg, IDC_PM_PRESET, {}); m_shown = pm::LoadSettings(); m_presetTip.clear();
-        for (const pm::policy::MenuItem& m : pm::policy::Menu()) {   // a not-loaded preset's sentence goes to the combo's tooltip (policy_set.h Menu)
-            SendDlgItemMessageW(m_Dlg, IDC_PM_PRESET, CB_ADDSTRING, 0, (LPARAM)pm::stored::Wide(m.label).c_str());
-            if (!m.tip.empty()) m_presetTip += (m_presetTip.empty() ? L"" : L" ") + pm::stored::Wide(m.tip);
-        }
+        FillCombo(m_Dlg, IDC_PM_PRESET, {}); m_shown = pm::LoadSettings();
+        const std::vector<pm::policy::MenuItem> menu = pm::policy::Menu();   // labels in the set's order; the not-loaded sentences = MenuTip
+        for (const pm::policy::MenuItem& m : menu) SendDlgItemMessageW(m_Dlg, IDC_PM_PRESET, CB_ADDSTRING, 0, (LPARAM)pm::stored::Wide(m.label).c_str());
+        m_presetTip = pm::stored::Wide(pm::policy::MenuTip(menu));
         if (!m_presetTip.empty()) m_tips.Add(m_Dlg, IDC_PM_PRESET, m_presetTip.c_str());
         FillCombo(m_Dlg, IDC_PM_FGQ, { L"Auto", L"Low", L"Medium", L"High" });
         FillCombo(m_Dlg, IDC_PM_TARGET, { L"Screen", L"1440p", L"4K", L"5K" });

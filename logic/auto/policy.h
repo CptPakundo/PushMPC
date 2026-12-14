@@ -115,34 +115,36 @@ inline bool readJson(const std::string& text, JValue& v, std::string& err) {
     if (!JsonParse(text, v, e)) return fail(err, "syntax: " + e);
     return noDupKeys(v, err) && (v.type == JValue::Object || fail(err, "top level is not an object"));
 }
-// field access: every key of an object must be in `allowed`; missing required = error
+// field access: every key of an object must be in `allowed`; missing required = error. S21 (user card 12-14 01:2x): the reason is a
+// plain sentence that keeps the fact (which value, what it must be); a top-level value (where "") names no place, a nested one adds it
+inline std::string Value(const std::string& where, const std::string& k, const char* what = "value") { return std::string("The ") + what + " '" + k + "'" + (where.empty() ? "" : " (in " + where + ")"); }
 inline bool onlyKeys(const JValue& o, std::initializer_list<const char*> allowed, const std::string& where, std::string& err) {
     if (o.type != JValue::Object) return fail(err, where + ": object expected");
     for (auto& kv : o.o) if (std::none_of(allowed.begin(), allowed.end(), [&](const char* a) { return kv.first == a; }))
-        return fail(err, where + ": unknown field \"" + kv.first + "\"");
+        return fail(err, Value(where, kv.first) + " is not one this file can hold");
     return true;
 }
 inline bool getStr(const JValue& o, const char* k, std::string& out, const std::string& where, std::string& err, bool required = true) {
     const JValue* v = o.get(k);
-    if (!v) return !required || fail(err, where + ": \"" + k + "\" missing");
-    if (v->type != JValue::String || v->s.empty()) return fail(err, where + ": \"" + k + "\" must be a non-empty string");
+    if (!v) return !required || fail(err, Value(where, k) + " is missing");
+    if (v->type != JValue::String || v->s.empty()) return fail(err, Value(where, k) + " must be text, not empty");
     out = v->s; return true;
 }
 inline bool isInt(const JValue& v) { return v.type == JValue::Number && v.n >= 0 && v.n <= 1e6 && v.n == std::floor(v.n); }
 inline bool getInt(const JValue& o, const char* k, int& out, const std::string& where, std::string& err) {
     const JValue* v = o.get(k);
-    if (!v || !isInt(*v)) return fail(err, where + ": \"" + k + "\" must be a whole number >= 0");
+    if (!v || !isInt(*v)) return fail(err, Value(where, k) + " must be a whole number (0 or more)");
     out = int(v->n); return true;
 }
 inline bool getBool(const JValue& o, const char* k, bool& out, const std::string& where, std::string& err) {
     const JValue* v = o.get(k);
-    if (!v || v->type != JValue::Bool) return fail(err, where + ": \"" + k + "\" must be true or false");
+    if (!v || v->type != JValue::Bool) return fail(err, Value(where, k) + " must be true or false");
     out = v->b; return true;
 }
 inline bool getStrList(const JValue& o, const char* k, std::vector<std::string>& out, const std::string& where, std::string& err) {
     const JValue* v = o.get(k);
-    if (!v || v->type != JValue::Array) return fail(err, where + ": \"" + k + "\" must be a list");
-    for (auto& e : v->a) { if (e.type != JValue::String || e.s.empty()) return fail(err, where + ": \"" + k + "\" holds a non-string"); out.push_back(e.s); }
+    if (!v || v->type != JValue::Array) return fail(err, Value(where, k) + " must be a list");
+    for (auto& e : v->a) { if (e.type != JValue::String || e.s.empty()) return fail(err, Value(where, k, "list") + " holds something that is not text"); out.push_back(e.s); }
     return true;
 }
 inline bool getHold(const JValue& h, Hold& out, bool needSource, const std::string& where, std::string& err) {
@@ -151,7 +153,7 @@ inline bool getHold(const JValue& h, Hold& out, bool needSource, const std::stri
     const JValue* s = h.get("spareMs");
     if (s && s->type == JValue::String && s->s == "auto") { out.autoGap = true; return true; }
     if (s && s->type == JValue::Number && s->n >= 0 && std::isfinite(s->n)) { out.autoGap = false; out.ms = s->n; return true; }
-    return fail(err, where + ": \"spareMs\" must be \"auto\" or a number >= 0");
+    return fail(err, Value(where, "spareMs") + " must be \"auto\" or a number (0 or more)");
 }
 // limits and holds are one row per type: a second row for a type already listed is an error
 template <class Row> bool onePerType(const std::vector<Row>& rows, const Row& r, const std::string& where, std::string& err) {
@@ -352,7 +354,7 @@ inline bool checkSequence(const std::vector<Segment>& seq, bool down, const Type
 }
 inline bool getSequence(const JValue& r, const char* k, std::vector<Segment>& out, std::string& err) {
     const JValue* v = r.get(k);
-    if (!v || v->type != JValue::Array) return fail(err, std::string("policy: \"") + k + "\" must be a list");
+    if (!v || v->type != JValue::Array) return fail(err, Value("", k) + " must be a list");
     for (auto& sv : v->a) { Segment s; if (!getSegment(sv, s, false, std::string(k) + " #" + std::to_string(out.size()), err)) return false; out.push_back(s); }
     return true;
 }
@@ -362,12 +364,12 @@ inline bool parsePolicyRaw(const std::string& bytes, const Types& T, Policy& out
     using namespace detail;
     JValue r;
     if (!readJson(bytes, r, err)
-        || !onlyKeys(r, {"format", "id", "name", "basedOn", "readOnly", "avoidVisible", "listed", "knownTypes", "start", "down", "up", "limits", "holds"}, "policy", err)
-        || !getInt(r, "format", out.format, "policy", err)) return false;
+        || !onlyKeys(r, {"format", "id", "name", "basedOn", "readOnly", "avoidVisible", "listed", "knownTypes", "start", "down", "up", "limits", "holds"}, "", err)
+        || !getInt(r, "format", out.format, "", err)) return false;
     if (out.format != kFormat) return fail(err, "policy: format " + std::to_string(out.format) + " not supported");
-    if (!getStr(r, "id", out.id, "policy", err) || !getStr(r, "name", out.name, "policy", err) || !getStr(r, "basedOn", out.basedOn, "policy", err)
-        || !getBool(r, "readOnly", out.readOnly, "policy", err) || !getBool(r, "avoidVisible", out.avoidVisible, "policy", err)
-        || (r.get("listed") && !getBool(r, "listed", out.listed, "policy", err)) || !getStrList(r, "knownTypes", out.knownTypes, "policy", err) || !getSequence(r, "start", out.start, err)
+    if (!getStr(r, "id", out.id, "", err) || !getStr(r, "name", out.name, "", err) || !getStr(r, "basedOn", out.basedOn, "", err)
+        || !getBool(r, "readOnly", out.readOnly, "", err) || !getBool(r, "avoidVisible", out.avoidVisible, "", err)
+        || (r.get("listed") && !getBool(r, "listed", out.listed, "", err)) || !getStrList(r, "knownTypes", out.knownTypes, "", err) || !getSequence(r, "start", out.start, err)
         || !getSequence(r, "down", out.down, err)) return false;
     if (std::set<std::string>(out.knownTypes.begin(), out.knownTypes.end()).size() != out.knownTypes.size()) return fail(err, "policy: knownTypes lists a type twice");
     const JValue* up = r.get("up");
@@ -377,7 +379,7 @@ inline bool parsePolicyRaw(const std::string& bytes, const Types& T, Policy& out
     if (!checkSequence(out.start, false, T, "start", err) || !checkSequence(out.down, true, T, "down", err)
         || (!out.upMirror && !checkSequence(out.up, false, T, "up", err))) return false;
     const JValue* ls = r.get("limits");
-    if (!ls || ls->type != JValue::Array) return fail(err, "policy: \"limits\" must be a list");
+    if (!ls || ls->type != JValue::Array) return fail(err, Value("", "limits") + " must be a list");
     for (auto& lv : ls->a) {
         Limit L;
         if (!onlyKeys(lv, {"type", "ceiling", "floor"}, "limit", err) || !getStr(lv, "type", L.type, "limit", err)
@@ -390,7 +392,7 @@ inline bool parsePolicyRaw(const std::string& bytes, const Types& T, Policy& out
         out.limits.push_back(L);
     }
     const JValue* hs = r.get("holds");
-    if (!hs || hs->type != JValue::Array) return fail(err, "policy: \"holds\" must be a list");
+    if (!hs || hs->type != JValue::Array) return fail(err, Value("", "holds") + " must be a list");
     for (auto& hv : hs->a) {
         Hold h;
         if (!getHold(hv, h, false, "policy hold", err)) return false;

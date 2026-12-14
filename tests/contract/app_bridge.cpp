@@ -117,15 +117,15 @@ LOGIC_MODULE(app_bridge) {
         for (const auto& p : r.parts) ok &= got.find(p) != std::string::npos;
         logic_test::Report(lt_counts_, ok, r.args ? r.args : "read", __FILE__, __LINE__, "(reply " + got + ", asked " + std::to_string(F::asked) + ")");
     }
-    {   // S20 (F-b, user card 12-14): a rejected user policy file is listed as "<name> (not loaded)"; the row's tooltip says why and which preset Auto runs
+    {   // S20 (F-b, user card 12-14): a rejected user policy file is listed as "<name> (not loaded)"; the row's tooltip says why and which
+        // preset Auto runs; S21 (card 12-14 01:2x): why in plain words, the exact sentence both hosts tip (MenuTip = the page's text)
         policy::Install(policy::Build({ { "bad", "{}" } }));
-        const std::string list = Ask(R"([{"v":1,"name":"settings.read"}])");
+        const std::string list = Ask(R"([{"v":1,"name":"settings.read"}])"), tip = policy::MenuTip(policy::Menu());
         policy::Install(policy::Build({}));
-        const bool S20_shown = list.find("\"bad\":\"bad (not loaded)\"") != std::string::npos
-            && list.find("bad: this preset could not be loaded, so Auto uses Prefer visuals until it is fixed. What failed: ") != std::string::npos;
-        const size_t b = list.find("\"bad\":"), t = list.find("bad: this");
-        std::printf("  app_bridge: S20 rejected entry shown as %s; tip %s\n", b == std::string::npos ? "(absent)" : list.substr(b, 30).c_str(), t == std::string::npos ? "(absent)" : list.substr(t, 160).c_str());
-        CHECK(S20_shown);
+        const std::string want = "bad: this preset could not be loaded, so Auto uses Prefer visuals until it is fixed. What failed: The value 'format' must be a whole number (0 or more).";
+        const bool S21_tip = list.find("\"bad\":\"bad (not loaded)\"") != std::string::npos && tip == want && list.find(want) != std::string::npos;
+        std::printf("  app_bridge: S21 tip: %s\n", tip.c_str());
+        CHECK(S21_tip);
     }
     int bad = 0, n = 0;
     const std::string read = Ask(R"([{"v":1,"name":"settings.read"}])");
