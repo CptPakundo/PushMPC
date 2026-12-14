@@ -493,7 +493,7 @@ extern "C" int pm_engine_decide(pm_engine *e, int smoother, double src_fps, doub
     }
 #ifdef PMVS_GPU
     if (smoother != PM_SMOOTHER_OFF && e->gpu) {
-        const pmvs::gpu::GpuCalibration cal = pmvs::gpu::SeedGpu(*e->g, [e] { GpuForget(e); });   // the stream's slots go only before a measurement
+        const pmvs::gpu::GpuCalibration cal = pmvs::gpu::SeedGpu(*e->g);   // the trial runs in the engine's own reserve: the stream's slots stay
         ok = cal.ok; me = cal.meMs; gen = cal.genMs;
     }
 #endif

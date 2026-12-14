@@ -51,8 +51,9 @@ struct GpuCalibration { double meMs = 0, genMs = 0; bool ok = false; };
 inline GpuCalibration CalibrateGpu(Engine& e)
 {
     GpuCalibration cal;
-    // the trial pairs run HUD Lock as the stream will (its cost counts); the stream's rule and Auto gate start afresh
-    struct HudRestart { Engine& e; ~HudRestart() { e.HudReset(); } } hudRestart{ e };
+    // the trial runs in the engine's own reserve (an open stream's slots stay); its pairs run HUD Lock as the stream will
+    // (its cost counts), so the stream's rule and Auto gate start afresh after it
+    struct Trial { Engine& e; Trial(Engine& en) : e(en) { e.SetTrial(true); } ~Trial() { e.SetTrial(false); e.HudReset(); } } trial{ e };
     const Config& c = e.Cfg();
     const int bps = c.bits > 8 ? 2 : 1, cw = (c.width + 1) / 2, ch = (c.height + 1) / 2;
     std::vector<uint8_t> planes[2][3];
@@ -107,13 +108,11 @@ inline GpuCalibration CalibrateGpu(Engine& e)
 }
 
 // the one seed every GPU route plans its first frame with: CalibrateGpu once per process and key (SeedOnce; the key is
-// the device and the engine's whole Config). prepare() runs only before a measurement (VLC frees the stream's slots). A
-// failed trial is kept by no one: the next call tries again (SeedOnce).
-inline GpuCalibration SeedGpu(Engine& e, const std::function<void()>& prepare = {})
+// the device and the engine's whole Config). A failed trial waits kSeedRetryMs before the next (SeedOnce).
+inline GpuCalibration SeedGpu(Engine& e)
 {
     const DeviceInfo& d = e.Device();
     return pmvs::portable::SeedOnce<GpuCalibration>(std::make_tuple(d.name, d.vendorId, d.deviceId, e.Cfg()), [&] {
-        if (prepare) prepare();
         const GpuCalibration cal = CalibrateGpu(e);
         return cal.ok ? std::optional(cal) : std::nullopt;
     });
