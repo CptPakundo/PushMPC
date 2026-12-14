@@ -435,8 +435,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          url=$(python -c "import json; print(json.load(open('scripts/vapoursynth-pin.json'))['portableCi']['macos']['url'])")
-          sha=$(python -c "import json; print(json.load(open('scripts/vapoursynth-pin.json'))['portableCi']['macos']['sha256'])")
+          url=$(python -I scripts/vs-provision.py --pin scripts/vapoursynth-pin.json get portableCi macos url)
+          sha=$(python -I scripts/vs-provision.py --pin scripts/vapoursynth-pin.json get portableCi macos sha256)
           whl="$RUNNER_TEMP/$(basename "$url")"
           curl -fsSL --retry 3 --max-time 120 -o "$whl" "$url"
           got=$(python -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest().upper())" "$whl")
@@ -572,7 +572,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pin() { python3 -c 'import functools, json, sys; print(functools.reduce(lambda d, k: d[k], sys.argv[1:], json.load(open("scripts/vapoursynth-pin.json"))))' "$@"; }
+          pin() { python3 -I scripts/vs-provision.py --pin scripts/vapoursynth-pin.json get "$@"; }
           fetch() {   # <file> <pin path...>: the pinned url, hash-checked
             out=$1; shift; curl -fsSL --retry 3 --max-time 300 -o "$out" "$(pin "$@" url)"
             got=$(shasum -a 256 "$out" | cut -d' ' -f1); want=$(pin "$@" sha256 | tr A-F a-f)
@@ -592,7 +592,7 @@ jobs:
           [ -n "$vss" ] || { ls -R "$pkg" | head -n 40; echo "::error::no libvsscript*.dylib in the wheel"; exit 1; }
           otool -L "$vss"
           # the pin's activation.config, run by the runtime's Python with the player's HOME; it exits 0 on its own failures
-          args=(); while IFS= read -r a; do args+=("$a"); done < <(python3 -c 'import json; print("\n".join(json.load(open("scripts/vapoursynth-pin.json"))["activation"]["config"]["args"]))')
+          args=(); while IFS= read -r a; do args+=("$a"); done < <(pin activation config args)
           HOME="$d/home" "$d/venv/bin/python" "${args[@]}"
           toml="${XDG_CONFIG_HOME:-$d/home/.config}/vapoursynth/vapoursynth.toml"; cat "$toml" || true
           grep -qF "\"$vss\" =" "$toml" || { echo "::error::activation.config wrote no line for $vss"; exit 1; }
