@@ -22,6 +22,37 @@
       }
     ]
   },
+  "dlssg-port": {
+    "url": "https://github.com/sdli1995/dlssg_for_sm86/releases/download/0.4.3-bugfix2/dlssg-release-0.4.3-bugfix2-x64.zip",
+    "sha256": "032735C063D372D52961CA4583D449FA2F800BE74D5D6373DA3EE9B574BC0860",
+    "size": 145644848,
+    "files": [
+      {
+        "rel": "runtime/runtime/experimental/community/dlssg-sm75/dlssg_sm86/backend/sm86_backend.dll",
+        "from": "dlssg_sm86/backend/sm86_backend.dll",
+        "sha256": "2E73FF16DB16CF75BD9AECFDBE918520C112DB4595572602BAB0BE311E472FDB",
+        "size": 2794784
+      },
+      {
+        "rel": "runtime/runtime/experimental/community/dlssg-sm75/dlssg_sm86/kernels/fg_kernels.dll",
+        "from": "dlssg_sm86/kernels/fg_kernels.dll",
+        "sha256": "1B98A185873EDEFBFAC0FBC2874B1DA85289B84C963D340F87C7CC5E7EAFF7B3",
+        "size": 19995936
+      },
+      {
+        "rel": "runtime/runtime/experimental/community/dlssg-sm75/LICENSE.md",
+        "from": "LICENSE.md",
+        "sha256": "7537220F50C6430D953EDA8BFF01F0817014E604CB3607F3B62C786D070D8570",
+        "size": 1065
+      },
+      {
+        "rel": "runtime/runtime/experimental/community/dlssg-sm75/THIRD_PARTY_NOTICES.txt",
+        "from": "THIRD_PARTY_NOTICES.txt",
+        "sha256": "4963071AAD4988B4B2323A35EB36AE0FBB23FABA3D50BE03CF0D85313F5206B9",
+        "size": 11299
+      }
+    ]
+  },
   "helixsr-common": {
     "url": "https://github.com/lonewolf0622/HelixSR/releases/download/v3.4.1/HelixSR-3.4.1.zip",
     "sha256": "31AB3FCEE0AA385712C123C6717DC579C60AEAEFF40F705DBE91753F96AC46DA",

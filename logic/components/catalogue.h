@@ -20,7 +20,7 @@ inline constexpr Item kCatalogue[] = {
     { "vsplugin", Type::Route, Provision::Offer, "", "", "", "", "release", false, "vsplugin", "", "VapourSynth plugin" },
     { "xess", Type::Engine, Provision::Auto, "runtime", "xess", "", "XessFg|XessSr", "pin:xess-pin.json#files", false, "runtime/runtime_local/intel/experimental", "", "Intel XeSS" },
     { "zluda-vsr", Type::Engine, Provision::Auto, "runtime", "zludaVsr", "AMD", "ZludaVsr", "pin:nvidia-vfx-pin.json#wheels", false, "runtime/runtime/zluda-vsr", "", "RTX Video Super Resolution on AMD" },
-    { "dlssg-port", Type::Engine, Provision::Auto, "runtime", "dlssgPort", "NVIDIA", "@dlssgPort", "pin:dlssg-port-pin.json#zip", true, "runtime/runtime/experimental/community/dlssg-sm75", "", "DLSS frame generation port" },
+    { "dlssg-port", Type::Engine, Provision::Auto, "runtime", "dlssgPort", "NVIDIA", "@dlssgPort", "pin:dlssg-port-pin.json#zip.files", true, "runtime/runtime/experimental/community/dlssg-sm75", "", "DLSS frame generation port" },
     { "helixsr-common", Type::Engine, Provision::Dependency, "runtime", "", "", "", "pin:runtime-pins.json#HelixSR.parts.Common", true, "runtime/runtime_local/community/helixsr", "", "HelixSR common files" },
     { "helixsr-fg", Type::Engine, Provision::Auto, "runtime|helixsr-common", "hlxFg", "", "HelixFg", "pin:runtime-pins.json#HelixSR.parts.Fg", true, "runtime/runtime_local/community/helixsr", "", "HelixSR frame generation" },
     { "helixsr-fsr4lite", Type::Engine, Provision::Auto, "runtime|helixsr-common", "hlxFsr4=1", "", "HlxFsr4", "pin:runtime-pins.json#HelixSR.parts.Fsr4Lite", true, "runtime/runtime_local/community/helixsr", "", "HelixSR FSR 4 Lite" },

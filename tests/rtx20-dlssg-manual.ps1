@@ -48,7 +48,7 @@ $pins = foreach ($n in 'dlssg-port-pin.json', 'runtime-pins.json') {
 $pin = $pins[0]
 $rt = "$($pins[1].NVIDIA.('runtime/experimental/' + $pin.runtime.path))".Split(' ')[0]   # '<SHA-256> <size>'; no row = BAD below
 $exp = Split-Path -Parent (Split-Path -Parent $port)   # <runtime>\experimental: the port is in its community\dlssg-sm75
-foreach ($f in @(@{ P = Join-Path $exp $pin.runtime.path; Name = $pin.runtime.path; Sha = $rt }, @{ P = Join-Path $port $pin.backend.path; Name = $pin.backend.path; Sha = $pin.backend.sha256 }, @{ P = Join-Path $port $pin.kernels.path; Name = $pin.kernels.path; Sha = $pin.kernels.sha256 })) {
+foreach ($f in @(@{ P = Join-Path $exp $pin.runtime.path; Name = $pin.runtime.path; Sha = $rt }) + @($pin.zip.roles.PSObject.Properties.Value | ForEach-Object { @{ P = Join-Path $port $_; Name = $_; Sha = $pin.zip.files.$_[1].Split(' ')[0] } })) {
     $ok = $f.Sha -and (Test-Path -LiteralPath $f.P) -and (Get-FileHash -LiteralPath $f.P -Algorithm SHA256).Hash -eq $f.Sha
     Write-Host ("  {0} {1}" -f $(if ($ok) { 'ok  ' } else { 'BAD ' }), $f.Name)
 }

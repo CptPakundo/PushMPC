@@ -40,7 +40,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/../cmake/build-stamp.cmake")   # PUSHMPC_STAM
 configure_file(res/pushcore.rc.in ${CMAKE_CURRENT_BINARY_DIR}/pushcore.rc @ONLY)
 # the community DLSS-G port's pins -> dlssg_port_pin.h for src/PushCoreDlssgPort.h (paths with backslashes, SHA-256 in
 # lower-case hex as the core compares them). scripts/dlssg-port-pin.json (Setup reads it too): version, folder, the port's
-# own files. The DLSS-G runtime it runs on is the runtime package's file, so its pin is that file's NVIDIA row in
+# own files (zip.files) and which of them the core loads (zip.roles backend, kernels). The DLSS-G runtime it runs on is the runtime package's file, so its pin is that file's NVIDIA row in
 # scripts/runtime-pins.json (its one home; Setup checks the same row). A missing or malformed pin stops the configure.
 pm_read(_dp "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/dlssg-port-pin.json")
 pm_read(_rp "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/runtime-pins.json")
@@ -52,18 +52,20 @@ string(REPEAT "[0-9A-Fa-f]" 64 _hex)
 set(_dp_pins "")
 foreach(_f Runtime Backend Kernels)
   string(TOLOWER ${_f} _k)
-  string(JSON _rel GET "${_dp}" ${_k} path)
   set(_e "")
+  set(_row "")
   if(_k STREQUAL "runtime")
+    string(JSON _rel GET "${_dp}" runtime path)
     set(_where "scripts/runtime-pins.json, NVIDIA row runtime/experimental/${_rel}")
     string(JSON _row ERROR_VARIABLE _e GET "${_rp}" NVIDIA "runtime/experimental/${_rel}")
-    string(REGEX REPLACE "^NOTFOUND$" "" _e "${_e}")   # CMake's value when the lookup succeeded: no error to append
-  else()
-    set(_where "scripts/dlssg-port-pin.json, ${_k}")
-    string(JSON _sha GET "${_dp}" ${_k} sha256)
-    string(JSON _size GET "${_dp}" ${_k} size)
-    set(_row "${_sha} ${_size}")
+  else()   # the file in the role <_k> (zip.roles), its pin in zip.files
+    set(_where "scripts/dlssg-port-pin.json, zip role ${_k}")
+    string(JSON _rel ERROR_VARIABLE _e GET "${_dp}" zip roles ${_k})
+    if(_e STREQUAL "NOTFOUND")
+      string(JSON _row ERROR_VARIABLE _e GET "${_dp}" zip files "${_rel}" 1)
+    endif()
   endif()
+  string(REGEX REPLACE "^NOTFOUND$" "" _e "${_e}")   # CMake's value when the lookup succeeded: no error to append
   if(NOT "${_row}" MATCHES "^(${_hex}) ([0-9]+)$")
     message(FATAL_ERROR "DLSS-G port pin ${_where}: '${_row}' is not '<SHA-256> <size>' ${_e}")
   endif()

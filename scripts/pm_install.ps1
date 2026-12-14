@@ -739,9 +739,7 @@ function Add-DlssgPort([string]$dest) {
     if (-not (Test-Path -LiteralPath $rt)) { Warn "The $port is not installed: it needs the DLSS-G runtime $($pin.runtime.version) in $rt, which this runtime package lacks"; return }
     Step "DLSS frame generation for RTX 20 / GTX 16 / RTX 30 ($port), from its GitHub release, pinned"
     $cache = Join-Path $(if ($PackageCache) { $PackageCache } else { Join-Path $InstallDir 'download' }) "dlssg-port-$($pin.version)"
-    $row = @{ Url = $pin.zip.url; Pin = "$($pin.zip.sha256) $($pin.zip.size)"; Members = @{} }   # the port's own files (the pin's backend, kernels, texts)
-    foreach ($f in @($pin.backend, $pin.kernels) + @($pin.texts)) { $row.Members[$f.path] = "$($f.sha256) $($f.size)" }
-    $err = Save-PinnedMembers $row $target $cache
+    $err = Save-PinnedMembers (Get-PinnedRow $pin.zip @($pin.zip.files)) $target $cache   # the port's own files (zip.files)
     if ($err) { Warn "Community DLSS-G port not installed ($err): the other frame generation methods stay" }
     else {
         Info 'The community DLSS-G port turns on after a self-test on your card (during the first videos with DLSS-G)'
@@ -882,7 +880,7 @@ function Get-RuntimeAddons {
     @([pscustomobject]@{ Name = 'XeSS'; Want = $ids -contains 'xess'; Needs = @(); Has = @('runtime_local\intel\experimental\libxess.dll'); Add = 'Add-XessSdk' }
       [pscustomobject]@{ Name = 'ZLUDA VSR'; Want = $ids -contains 'zluda-vsr'; Needs = @(); Has = @('runtime\zluda-vsr\nvngx_vsr.dll'); Add = 'Add-ZludaVsrFile' }
       [pscustomobject]@{ Name = "DLSS-G port ($u)"; Want = [bool]$p; Needs = @(if ($p) { 'runtime\experimental\' + ($p.runtime.path -replace '/', '\') })
-                         Has = @(if ($p) { @($p.backend, $p.kernels) + @($p.texts) | ForEach-Object { "$pd\$($_.path -replace '/', '\')" } }); Add = 'Add-DlssgPort' }
+                         Has = @(if ($p) { $p.zip.files.PSObject.Properties.Name | ForEach-Object { "$pd\$($_ -replace '/', '\')" } }); Add = 'Add-DlssgPort' }
       [pscustomobject]@{ Name = "HelixSR $($hx -join ' ')"; Want = [bool]$hx.Count; Needs = @(if ($hx -match '^Fsr4') { 'runtime_local\amd\fidelityfx\amd_fidelityfx_loader_dx12.dll' })
                          Has = @(Get-WantedMaps 'helixsr-*' | ForEach-Object { $_.PSObject.Properties.Name } | ForEach-Object { "runtime_local\community\helixsr\$($_ -replace '/', '\')" }); Add = 'Add-HelixSr' })
 }

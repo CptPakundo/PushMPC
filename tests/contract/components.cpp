@@ -169,7 +169,7 @@ LOGIC_MODULE(components)
     // the plan Setup reads: a GTX 1660 (TU116) on the NVIDIA package wants the DLSS-G port under its chip's unlock; a malformed --gpu is refused
     const Facts gtx = Adapter(L"10DE:2184:NVIDIA GeForce GTX 1660", "NVIDIA", "");
     const std::string js = PlanJson(gtx, PlanProvision(gtx, {}));
-    CHECK(js.find("{\"id\": \"dlssg-port\", \"install\": true, \"source\": \"pin:dlssg-port-pin.json#zip\", \"unlock\": \"TuringDlssg\", \"community\": true, \"why\": \"applies here\", \"requiredBy\": \"\"}") != std::string::npos);
+    CHECK(js.find("{\"id\": \"dlssg-port\", \"install\": true, \"source\": \"pin:dlssg-port-pin.json#zip.files\", \"unlock\": \"TuringDlssg\", \"community\": true, \"why\": \"applies here\", \"requiredBy\": \"\"}") != std::string::npos);
     pm::JValue v; std::string err;
     CHECK(pm::JsonParse(js, v, err) && v.get("want") && v.get("skipped") && v.get("want")->a.size() + v.get("skipped")->a.size() == std::size(kCatalogue));
     State u;
