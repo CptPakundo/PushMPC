@@ -329,6 +329,8 @@ void* OpenFull(const pmeng_device* dev, const pmeng_stream* st, const char* opti
     if (!dev || !st || !out || st->width == 0 || st->height == 0) return fail("bad arguments");
     try {
         pme::Options o = pme::ParseOptions(options);
+        // Enable, decided once here for every backend: off = no backend, no seed, no probe (the filter passes the video through)
+        if (!pmvs::PortableSettingsWith([&](const char* n) { return pme::Opt(o, n); }).enable) return fail("PushMPC is off (Enable = 0)");
         // the player's file number (player_file.h): a file= option wins, else the side file PushMPC's mpv scripts write
         // before each file's filters start; a new number starts the held-frame route's gate from zero (d3d11_backend.cpp)
         if (pme::Opt(o, "file").empty()) {

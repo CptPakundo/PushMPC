@@ -93,7 +93,6 @@ public:
         m_w = int(st.width); m_h = int(st.height); m_bits = Ten(m_fmt) ? 10 : 8;
 
         Settings s = ToNvl(SettingsWith([&](const std::string& k) { return Opt(o, LowerAscii(k).c_str()); }));   // the hosts' one option list (mpv lower-cases keys)
-        if (!s.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
         if (m_bits == 8) s.sdrToHdr = -1;   // an HDR output needs 10 bits, and the filter keeps the CPU format
 
         m_colour.bits = m_bits;
