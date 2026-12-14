@@ -573,9 +573,8 @@ function genSettings(t) {
     const bits = (p, l) => l.forEach((x, i) => L.push(`inline constexpr unsigned ${p}_${x} = 1u << ${i};`));
     const mask = (p, l) => l.map((x) => `${p}_${x}`).join(' | ') || '0u';
     bits('kHost', hostsOfRoutes(t)); bits('kEngine', engines); bits('kStage', Object.keys(t.stages).filter((x) => x !== 'none')); bits('kHold', t.holds);
-    // the apply words, cheapest first (settings.json apply); a row not read yet (applyInferred) takes the last, the safe class
-    const ap = (w) => 'Apply::' + w[0].toUpperCase() + w.slice(1), last = t.apply[t.apply.length - 1];
-    for (const f of t.applyInferred) if ((R.find((x) => x.field === f) || fail(`applyInferred: row ${f} unknown`)).apply !== last) fail(`${f}: an inferred row is ${last}`);
+    // the apply words, cheapest first (settings.json apply)
+    const ap = (w) => 'Apply::' + w[0].toUpperCase() + w.slice(1);
     L.push(`enum class Apply { ${t.apply.map((w) => ap(w).slice(7)).join(', ')} };   // what a change takes mid-stream, cheapest first`);
     const lists = [...new Set(R.map((x) => x.list).filter(Boolean))], listName = (x) => 'List::' + (x.list ? x.list[0].toUpperCase() + x.list.slice(1) : 'None');
     L.push('', `enum class List { None, ${lists.map((x) => x[0].toUpperCase() + x.slice(1)).join(', ')} };   // where a text row's words come from, beside the table's own`);

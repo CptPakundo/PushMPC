@@ -337,11 +337,11 @@ public:
         if (m_file.empty() || !w.nrSeen || m_file != w.nrFile || !(s == w.nrSettings) || !(m_disp == w.nrDisp)) w.nrCut.NewFile();
         w.nrFile = m_file; w.nrSettings = s; w.nrDisp = m_disp; w.nrSeen = true;
         m_src.nrCut = w.nrCut.hold.state;
-        m_choice = pm::Decide(pm::ForRoute(s, pm::kRoutePcHost), m_src, m_disp, costs, g);   // pushcore tone-maps for an SDR display (displayHdr 0)
+        m_choice = pm::Decide(pm::ForRoute(s, pm::kRoutePcMpv), m_src, m_disp, costs, g);   // pushcore tone-maps for an SDR display (displayHdr 0)
         m_settings = s; m_costs = costs; m_gpu = g;
         m_limited = col[0] != 2;
         std::wstring note;
-        m_ps = pmvs::ToCore(s, m_choice, m_disp, m_src.w, m_src.h, m_src.hdr, m_disp.hdr, &note);
+        m_ps = pmvs::ToCore(s, m_choice, m_disp, m_src.w, m_src.h, m_src.hdr, m_disp.hdr, &note, pm::kRoutePcMpv);
         // tests: a fixed multiplier whatever Auto says
         m_forceK = std::clamp(std::atoi(Opt(o, "force_multiplier", "0").c_str()), 0, m_gpu.core.Max());
         // tests: every written output compared with pushcore's frame it came from (Verify; a CPU readback per frame)
@@ -358,7 +358,7 @@ public:
             // the assumed capabilities were wrong (files missing): play without frame generation rather than not at all
             Log("d3d11: open with the assumed frame generation failed (" + why + "): retrying without it");
             m_choice.multiplier = 1;
-            m_ps = pmvs::ToCore(s, m_choice, m_disp, m_src.w, m_src.h, m_src.hdr, m_disp.hdr, nullptr);
+            m_ps = pmvs::ToCore(s, m_choice, m_disp, m_src.w, m_src.h, m_src.hdr, m_disp.hdr, nullptr, pm::kRoutePcMpv);
             m_ps.multiplier = 1;
             why.clear();
             if (!Acquire(coreDir, why)) return false;
@@ -460,9 +460,9 @@ public:
             // next cut; released: off); at the release no frame generation raise rides it (pm::NrDueRouteMultiplier)
             m_src.nrCut = w.nrCut.Step(m_settings.cleanUp == pm::kNrAuto && m_gpu.has(pm::kCapNr), m_settings.nrPreset, m_src.contentClass, m_src.contentCg, m_ps.nr != 0);
             const bool nrDue = pm::NrCutDue(m_src.nrCut, m_ps.nr != 0);
-            pm::Choice c = pm::Decide(pm::ForRoute(m_settings, pm::kRoutePcHost), m_src, m_disp, m_costs, m_gpu);
+            pm::Choice c = pm::Decide(pm::ForRoute(m_settings, pm::kRoutePcMpv), m_src, m_disp, m_costs, m_gpu);
             if (nrDue) c.multiplier = int(pm::NrDueRouteMultiplier(true, uint32_t(m_choice.multiplier), uint32_t(c.multiplier)));
-            PushCoreSettings ps = pmvs::ToCore(m_settings, c, m_disp, m_src.w, m_src.h, m_src.hdr, m_disp.hdr, nullptr);
+            PushCoreSettings ps = pmvs::ToCore(m_settings, c, m_disp, m_src.w, m_src.h, m_src.hdr, m_disp.hdr, nullptr, pm::kRoutePcMpv);
             if (m_forceK) ps.multiplier = uint32_t(m_forceK);
             // round 12: for a grown term alone, only a lower multiplier changes anything (then the whole new choice)
             const bool change = std::memcmp(&ps, &m_ps, sizeof(ps)) != 0 && c.outW == m_choice.outW && c.outH == m_choice.outH
@@ -549,7 +549,7 @@ public:
             else {
                 Log(std::format("d3d11: colour {}/{}/{}/{} (mastering peak {} MaxCLL {} MaxFALL {}) differs from the guess: reopening", fc[0], fc[1], fc[2], fc[3], fm[0], fm[1], fm[2]));
                 m_col = fc; m_st.mastering_peak_nits = fm[0]; m_st.max_cll_nits = fm[1]; m_st.max_fall_nits = fm[2]; m_src.hdr = IsHdr(fc[3]);
-                m_ps = pmvs::ToCore(m_settings, m_choice, m_disp, m_src.w, m_src.h, m_src.hdr, m_disp.hdr, nullptr);
+                m_ps = pmvs::ToCore(m_settings, m_choice, m_disp, m_src.w, m_src.h, m_src.hdr, m_disp.hdr, nullptr, pm::kRoutePcMpv);
                 if (m_forceK) m_ps.multiplier = uint32_t(m_forceK);
                 std::string why;
                 if (!Acquire(W().dllPath.substr(0, W().dllPath.find_last_of(L'\\')), why)) { err = why; return PMENG_ERROR; }
