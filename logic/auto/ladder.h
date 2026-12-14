@@ -9,7 +9,8 @@
 #include "../settings/settings.h"   // Running's settings
 #include "policy.h"                 // the parser and the walk (nextDown / nextUp)
 #include "policy_builtin.h"         // the built-in policies
-#include "nr_cost.h"                // S11: NrSizeDeclared, the natives the planner reads
+#include "nr_size.h"                // S11: NrSizeDeclared, the natives the planner reads (the size rows only: no cost model here)
+#include "plan_types.h"             // Running
 
 namespace pm {
 

@@ -12,18 +12,9 @@
 #include <utility>
 #include "plan_costs.h"   // Costs; the settings (kNrSizeNative), the engine's size numbers
 #include "sizes.h"
+#include "nr_size.h"      // the engine's size rows (NrSizeOf) and the size parser
 
 namespace pm {
-
-// The engine's size policies (pipeline::NrSizePolicy), one row each
-struct NrSize { int policy, boxH; const wchar_t* label; };   // boxH: the height of the 16:9 box it fits the input into, 0 = none
-inline constexpr int kNrSizeRealtime = 0, kNrSize480 = 2, kNrSize720 = 3, kNrSize900 = 4, kNrSize1440 = 5, kNrSizeAuto = 6;   // the engine's numbers; kNrSizeNative: settings.h
-inline constexpr NrSize kNrSizes[] = { { kNrSizeRealtime, 1080, L"1080p" }, { kNrSizeNative, 0, L"native" }, { kNrSize480, 480, L"480p" }, { kNrSize720, 720, L"720p" },
-    { kNrSize900, 900, L"900p" }, { kNrSize1440, 1440, L"1440p" }, { kNrSizeAuto, 1080, L"1080p" } };
-constexpr bool NrSizesInOrder() { for (size_t i = 0; i < std::size(kNrSizes); ++i) if (kNrSizes[i].policy != int(i)) return false; return true; }
-static_assert(NrSizesInOrder() && kNrSizeRealtime == int(PUSHCORE_NR_SIZE_REALTIME) && kNrSizeAuto == int(PUSHCORE_NR_SIZE_AUTO), "kNrSizes: index = the engine's number");
-// the policy's row; null = a manual percent + 100 (125..200) or no policy
-inline constexpr const NrSize* NrSizeOf(int size) { return size >= 0 && size < int(std::size(kNrSizes)) ? &kNrSizes[size] : nullptr; }
 
 // W4c: Neural Rendering's learned cost by the size it works at and its temporal flag.
 // The engine's NR work size (veyra pipeline::ResolutionPlan, read in the PushFPS 4.5.4 headers): size Native = the NR input;
@@ -64,19 +55,7 @@ inline double NrSizeScale(double mpx)
     if (!(r > 1.0)) return 1.0;
     return r <= 4.0 ? std::pow(r, kNrSizeScaleK) : kNrScale4k * r / 4.0;
 }
-// NRS7 / S11: NR priority Performance's work-size steps are the policy data's nr.size levels, largest first (types.json, push.nr:
-// native, 5 = 1440p, realtime = the 1080p box). Auto lowers NR's work size along these before any frame generation multiplier step-down;
-// NR priority Visuals and a size the presets do not set (Custom / an older core: the engine's default) never move. The one size
-// parser: an engine number, or native / realtime (-1: none). The reader declares these natives (NrSizeDeclared, policy.h Declared),
-// so a level it cannot read fails the parse at start with its reason. The quiet-PC measurement may re-size the costs
-// (kNrFgMargin4kMs, the NR priors); the raise spare below is its only copy.
-inline int NrSizeParse(std::string_view v) { return v == "native" ? kNrSizeNative : v == "realtime" ? kNrSizeRealtime : v.size() == 1 && NrSizeOf(v[0] - '0') ? v[0] - '0' : -1; }
-inline std::pair<const std::string, std::set<std::string>> NrSizeDeclared()
-{
-    std::set<std::string> n{ "native", "realtime" };
-    for (size_t i = 0; i < std::size(kNrSizes); ++i) n.insert(std::to_string(i));
-    return { "nr.size/push.nr", n };
-}
+// The quiet-PC measurement may re-size the costs (kNrFgMargin4kMs, the NR priors); the raise spare below is its only copy.
 // NRS7: a size above the running one needs this much more room (the kTierHoldMs idiom: 1.5 ms covers twice the 12-06 row-to-row
 // drift of the learned terms), so a step down does not flip back on the next re-plan
 constexpr double kNrSizeUpSpareMs = 1.5;
