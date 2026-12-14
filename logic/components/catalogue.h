@@ -28,6 +28,8 @@ inline constexpr Item kCatalogue[] = {
     { "fsr-sdk", Type::Engine, Provision::Auto, "runtime", "", "AMD", "Fsr4Int8", "pin:runtime-pins.json#FidelityFX.files", false, "", "runtime", "AMD FSR SDK" },
 };
 inline constexpr const char* kPinsFolder = "filter";   // the pin files' folder (components.json pins)
+// the install-state store's files (components.json store): every <store>.* in the install root (.json, its .new and .bak, .lock); Setup's uninstall removes that set
+inline constexpr const char* kStateFile = "components-state.json", * kLockFile = "components-state.lock";
 // family >= 0: that family's row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)
 struct Fact { int family; const char* chip; const char* key; const char* value; };
 inline constexpr Fact kFacts[] = {

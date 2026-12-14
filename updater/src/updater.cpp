@@ -1036,8 +1036,8 @@ int RegisterTask(bool remove) {
     return rc;
 }
 
-// the component store's lock (logic/components: held from Load to Save by every writer): LockFileEx on <dir>\components-state.lock,
-// which is never deleted; it waits for another holder and is released when the handle closes or the process ends (never stale)
+// the component store's lock (logic/components: held from Load to Save by every writer): LockFileEx on <dir>\<kLockFile> (Setup's
+// uninstall removes it with the store); it waits for another holder and is released when the handle closes or the process ends (never stale)
 struct StoreLock {
     HANDLE h = INVALID_HANDLE_VALUE;
     explicit StoreLock(const std::wstring& dir) {
@@ -1059,14 +1059,14 @@ int ComponentsPlan() {
     pc::Facts f; f.package = Narrow(g.package);
     const bool args = g.arg1 == L"plan" && pc::AdapterFacts(g.gpu, f) && !(g.save && g.installDir.empty());
     std::optional<StoreLock> lock;
-    if (args && g.save && !lock.emplace(g.installDir)) { Out(L"components-state.lock in " + g.installDir + L" could not be locked"); return 1; }
+    if (args && g.save && !lock.emplace(g.installDir)) { Out(Widen(pc::kLockFile) + L" in " + g.installDir + L" could not be locked"); return 1; }
     pc::State s = g.installDir.empty() ? pc::State{} : pc::Load(g.installDir);
     if (!args || !pc::UserChoices(Narrow(g.user), s)) {
         Out(L"--components plan --json --gpu <vendor hex:device hex:name> [--package ...] [--unlocks-off a,b] [--install-dir <dir>] [--user id=removed|wanted,...] [--save]"); return 64;
     }
     const std::string off = Narrow(g.unlocksOff);
     for (std::string_view u : pm::ListArg(off)) f.unlocksOff.emplace_back(u);
-    if (g.save && !pc::Save(g.installDir, s)) { Out(L"components-state.json in " + g.installDir + L" could not be written"); return 1; }
+    if (g.save && !pc::Save(g.installDir, s)) { Out(Widen(pc::kStateFile) + L" in " + g.installDir + L" could not be written"); return 1; }
     Out(Widen(pc::PlanJson(f, pc::PlanProvision(f, s))));
     return 0;
 }
@@ -1096,7 +1096,7 @@ int ComponentsRun() {
     if (!ReadFileBytes(pinsFile, text)) { Out(L"no pin data: " + pinsFile); return 1; }
     rq.op = pc::Op(op);
     const StoreLock lock(g.installDir);
-    if (!lock) { Out(L"components-state.lock in " + g.installDir + L" could not be locked"); return 1; }
+    if (!lock) { Out(Widen(pc::kLockFile) + L" in " + g.installDir + L" could not be locked"); return 1; }
     std::wstring who;
     for (auto& h : FindHolders({ g.installDir })) who += (who.empty() ? L"" : L", ") + h.name + Format(L" (pid %lu)", h.pid);
     if (!who.empty()) { pc::Result in; in.why = "in use by " + Narrow(who); Out(Widen(pc::ResultJson(rq, in))); return 2; }

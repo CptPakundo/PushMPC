@@ -1319,7 +1319,8 @@ switch ($Action) {
             $p = Join-Path $InstallDir $d
             if (Test-Path $p) { if ($DryRun) { Dry "would remove $p" } else { Remove-Item $p -Recurse -Force } }
         }
-        foreach ($f in @('state.json', 'state.json.new', 'pending.json', 'pending.json.new', 'auto-plan.json', 'recheck-declined.txt')) { $p = Join-Path $InstallDir $f; if ((Test-Path $p) -and -not $DryRun) { Remove-Item $p -Force } }
+        # + the component store's files (pm_names.ps1 kComponentStore: every <store>.*)
+        foreach ($f in @('state.json', 'state.json.new', 'pending.json', 'pending.json.new', 'auto-plan.json', 'recheck-declined.txt') + @(Get-ChildItem -LiteralPath $InstallDir -Filter "$($PmNames.kComponentStore).*" -File -Name -ErrorAction SilentlyContinue)) { $p = Join-Path $InstallDir $f; if ((Test-Path $p) -and -not $DryRun) { Remove-Item $p -Force } }
         # the companion app's data (the browser part's folder; no setting is in it) and the folder above it once empty
         $appData = [Environment]::ExpandEnvironmentVariables($PmNames.kAppDataWin)
         if ($DryRun) { if (Test-Path -LiteralPath $appData) { Dry "would remove $appData" } }

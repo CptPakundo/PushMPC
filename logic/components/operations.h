@@ -124,7 +124,7 @@ inline Result Execute(const fs::path& root, const Request& rq, std::span<const I
                           : Record{ Status::Failed, by, "could not fetch " + bad };
         if (!bad.empty()) { r.ok = false; r.why = it.id + std::string(": could not fetch ") + bad; }
     }
-    if (!Save(root, s)) { r.ok = false; r.why = "components-state.json could not be written"; }
+    if (!Save(root, s)) { r.ok = false; r.why = std::string(kStateFile) + " could not be written"; }
     return r;
 }
 inline std::string ProgressJson(const char* step, const std::string& id, const std::string& rel) {

@@ -11,11 +11,11 @@
 //           dependency row is wanted only so); offer/dependency rows are otherwise skipped. install = no installed record yet. Every
 //           row carries its why. PlanJson =
 //           the plan Setup reads (the updater's --components plan --json; AdapterFacts reads its --gpu).
-//   Store   the one install-state file <root>/components-state.json, one record per id {status, by, why}; status wanted = the user
+//   Store   the one install-state file <root>/<kStateFile>, one record per id {status, by, why}; status wanted = the user
 //           added it, not fetched yet. Save is its one writer (the text goes to .new, the previous file is kept as .bak when it
 //           parses, .new is renamed over the file); Load reads it, a damaged file falls back to .bak's user records.
 //           UserChoices reads the host's "id=removed,id=wanted" list into by:user records. A host that writes holds its lock on
-//           <root>/components-state.lock (never deleted) from Load to Save.
+//           <root>/<kLockFile> from Load to Save. Its files are components.json's store.* (Setup's uninstall removes them).
 #pragma once
 #include "catalogue.h"
 #include "../auto/caps.h"
@@ -149,9 +149,7 @@ inline std::string PlanJson(const Facts& f, const Plan& p) {
     return t + "]}";
 }
 
-// ------------------------------------------------------------------ Store
-inline constexpr const char* kStateFile = "components-state.json";
-inline constexpr const char* kLockFile = "components-state.lock";
+// ------------------------------------------------------------------ Store (its file names: catalogue.h kStateFile, kLockFile)
 inline constexpr const char* kStatus[] = { "installed", "removed", "failed", "wanted" };
 inline constexpr const char* kBy[] = { "auto", "user" };
 // the records of a state text (through the one JSON reader, json.h); false = not a state file (damaged)

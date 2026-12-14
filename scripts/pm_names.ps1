@@ -78,6 +78,7 @@ $PmNames = [ordered]@{
     kTaskName = 'Apply pending update'
     kPublisher = 'PushMPC (community)'
     kProductName = 'PushMPC'
+    kComponentStore = 'components-state'   # schema/components.json store: the component store's files are <this>.* in the install root
     kEnvPrefix = 'PUSHMPC_'
 }
 $PmEnvNames = @(
