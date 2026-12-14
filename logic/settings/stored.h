@@ -132,6 +132,10 @@ template <class Load, class Get> Settings WithOptions(Load&& load, Get&& get, Ro
     Over(s, get, route, given);
     return s;
 }
+// a route whose player's own options make its configuration, no store (Kodi, VLC): each row at the route's own word (settings.json
+// routes[].defaults, else the row's), opt(name) over it ("" = not given)
+template <class Get> Settings OfRoute(RouteId route, Get&& opt) { return WithOptions([](RouteId r) { return Read([](const char*) { return Value{}; }, settings::kTable, kIni, r); }, opt, route); }
+inline Settings OfRoute(RouteId route) { return OfRoute(route, [](const char*) { return std::string(); }); }
 // put(value name, Value), del(value name); a row whose default is no value (an empty word, a pin) is deleted at its default
 template <class Put, class Del> void Write(const Settings& s, Put&& put, Del&& del, const Desc* table = settings::kTable)
 {

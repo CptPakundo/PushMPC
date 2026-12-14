@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 #include "gpu_backend.h"
+#include "../../logic/settings/stored.h"   // OfRoute
 #include "portable_engine.h"
 #include "veyra/portable/Motion.h"
 #include "../../pushmpc/include/pushmpc/content_detect.h"   // PackedCellsRef / PackedClipRef: the reference for Engine::Tap
@@ -915,6 +916,14 @@ static void TestTrialReserve()
     CHECK(upd[0] == 0 && upd[1] > 0 && mode[1] == pushmpc::hud::kAuto && upd[2] > 0 && mode[2] == pushmpc::hud::kOn,
           "trial: HUD Lock's passes are in the seed (inside the trial: off %llu updates, Auto %llu mode %d, on %llu mode %d)",
           (unsigned long long)upd[0], (unsigned long long)upd[1], mode[1], (unsigned long long)upd[2], mode[2]);
+    // the routes without a motion setting (Kodi, VLC) take it from their route's data, an option over it; the row's words in any case
+    Config kc = c, vc = c, ac = c;
+    const auto nvof = [](const char* n) { return std::string(std::string(n) == "motion" ? "nvof" : ""); };
+    ApplySettings(kc, -1, pm::stored::OfRoute(pm::kRouteKodiPortable, nvof).portableMotion, -1);
+    ApplySettings(vc, -1, pm::stored::OfRoute(pm::kRouteVlcPortable, nvof).portableMotion, -1);
+    ApplySettings(ac, -1, "Auto", -1);
+    CHECK(!kc.nvofHybrid && !kc.blockMatcherOnly && !vc.nvofHybrid && !vc.blockMatcherOnly && ac.nvofHybrid, "motion from the route data (Kodi %d%d, VLC %d%d, Auto %d)",
+          kc.nvofHybrid, kc.blockMatcherOnly, vc.nvofHybrid, vc.blockMatcherOnly, ac.nvofHybrid);
 }
 
 static void Timings()

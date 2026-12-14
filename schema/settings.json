@@ -27,9 +27,9 @@
     { "id": "mpv_ml", "label": "mpv, machine-learning frame generation", "engine": "portable", "hosts": ["mpv"], "byOption": ["mlFlowOnce"], "rows": ["enable", "smoother", "fgMethod", "hudLock", "mlRuntime"] },
     { "id": "mpv_ml_module", "label": "mpv on Windows on Arm or a Mac, machine-learning frame generation", "engine": "portable", "hosts": ["mpv"], "byOption": ["enable", "smoother", "mlFlowOnce", "mlVfgOnly"], "rows": ["fgMethod", "hudLock", "mlRuntime", "mlModels"] },
     { "id": "mpv_apple", "label": "mpv on a Mac", "engine": "portable", "hosts": ["mpv"], "byOption": ["smoother"], "rows": ["hudLock", "noiseFilter", "noiseStrength"] },
-    { "id": "vlc_portable", "label": "VLC, Vulkan or CPU", "engine": "portable", "hosts": ["vlc"], "rows": [] },
+    { "id": "vlc_portable", "label": "VLC, Vulkan or CPU", "engine": "portable", "hosts": ["vlc"], "byOption": ["portableMotion"], "rows": [] },
     { "id": "capture", "label": "PushMPC Capture", "engine": "portable", "hosts": ["capture"], "rows": ["smoother", "upscaler", "hudLock", "mlRuntime"] },
-    { "id": "kodi_portable", "label": "Kodi add-on, Vulkan or CPU", "engine": "portable", "hosts": ["kodi"], "rows": ["enable", "smoother", "hudLock", "portableQuality", "portableThreads", "kodiHdr", "kodiHdr21Sdr", "kodiUpscale", "kodiEngine", "kodiDisplayHz"] }
+    { "id": "kodi_portable", "label": "Kodi add-on, Vulkan or CPU", "engine": "portable", "hosts": ["kodi"], "defaults": { "portableMotion": "Blocks" }, "byOption": ["portableMotion"], "rows": ["enable", "smoother", "hudLock", "portableQuality", "portableThreads", "kodiHdr", "kodiHdr21Sdr", "kodiUpscale", "kodiEngine", "kodiDisplayHz"] }
   ],
   "hosts": { "dshow": "MPC-HC and MPC-BE", "mpv": "mpv", "vapoursynth": "VapourSynth", "vlc": "VLC", "kodi": "Kodi", "capture": "PushMPC Capture" },
   "kodi": { "file": "kodiaddon/inputstream.pushmpc/resources/settings.xml", "section": "inputstream.pushmpc", "category": ["main", 30000], "groups": [[1, null, ["enable", "smoother", "portableQuality", "hudLock", "kodiHdr21Sdr", "kodiHdr"]], [2, 30005, ["kodiUpscale", "kodiEngine", "kodiDisplayHz", "portableThreads"]]] },

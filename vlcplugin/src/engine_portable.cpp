@@ -31,6 +31,7 @@
 #include <vector>
 #ifdef PMVS_GPU
 #include "gpu_backend.h"   // DecideCut, SeedGpu, RegionRepair (region_repair.h)
+#include "../../logic/settings/stored.h"   // OfRoute: the motion of the route's data: the motion word of the route's data
 #endif
 #if __has_include("../../pushmpc/src/HeldRepair.h")
 #include "../../pushmpc/src/HeldRepair.h"   // the repair's scheduler, the CPU cell grid and composite
@@ -134,7 +135,7 @@ static bool OpenGpu(pm_engine *e, const pm_engine_cfg *cfg, std::string &why, bo
     auto g = std::make_unique<pmvs::gpu::Engine>();
     pmvs::gpu::Config c;
     c.width = cfg->width; c.height = cfg->height; c.bits = cfg->bits;
-    pmvs::gpu::ApplySettings(c, cfg->quality, "auto", HudTri(cfg->hud_lock));   // as every GPU route; motion Auto (VLC has no motion option)
+    pmvs::gpu::ApplySettings(c, cfg->quality, pm::stored::OfRoute(pm::kRouteVlcPortable).portableMotion, HudTri(cfg->hud_lock));   // as every GPU route; motion: the VLC route's own word (settings.json)
     c.outWidth = 0; c.outHeight = 0;       // VLC keeps the source size
     c.upscaler = pmvs::gpu::Upscaler::None;
     c.sourceSlots = 6; c.outSlots = 4;

@@ -23,7 +23,8 @@
 #include <vector>
 #include "../portable/hud_planes.h"   // hudlock::FromTri (first path to hud_lock.h: it sets how the rule compiles)
 #include "../../../logic/picture/cut.h"
-#include "../../../logic/settings/core_wire.h"   // wire::MotionLevel
+#include "../../../logic/settings/core_wire.h"   // wire::MotionLevel, wire::Parse
+#include "../../../logic/settings/settings.h"    // pm::PortableMotion
 #include "cadence.h"
 #include "gpu_engine.h"
 #include "region_repair.h"
@@ -39,13 +40,20 @@ inline int DecideCut(const PairStats& st) { return pm::cut::Decide(pm::cut::kPor
 // the user's settings in a GPU route's Config, the one mapping of every route (VapourSynth, mpv Vulkan and Vulkan-host,
 // Kodi, VLC), before Engine::Configure so the seed's trial runs with them: PortableQuality's motion level; PortableMotion
 // (auto = hybrid where the device has NVIDIA optical flow, the release test matrix's best; blocks / nvof / hybrid by
-// hand); HudLock (-1 Auto, 0 off, 1 on) as hud::Mode. The stream's size, slots and upscaling stay the route's.
-inline void ApplySettings(Config& c, int quality, std::string_view motion, int hudLock)
+// hand; the word by the row's own table, any case; "" = Auto, a word it does not take = the block matcher); HudLock (-1 Auto,
+// 0 off, 1 on) as hud::Mode. The stream's size, slots and upscaling stay the route's.
+inline void ApplySettings(Config& c, int quality, pm::PortableMotion motion, int hudLock)
 {
     c.quality = pm::wire::MotionLevel(quality);
-    c.nvofHybrid = motion.empty() || motion == "auto" || motion == "hybrid";
-    c.blockMatcherOnly = motion != "nvof" && !c.nvofHybrid;
+    c.nvofHybrid = motion == pm::PortableMotion::Auto || motion == pm::PortableMotion::Hybrid;
+    c.blockMatcherOnly = motion != pm::PortableMotion::Nvof && !c.nvofHybrid;
     c.hudLock = hudlock::FromTri(hudLock);
+}
+inline void ApplySettings(Config& c, int quality, std::string_view motion, int hudLock)
+{
+    int m = int(pm::PortableMotion::Auto);
+    if (!motion.empty() && !pm::wire::Parse(pm::settings::kTable[pm::settings::kRow_portableMotion], motion, m)) m = int(pm::PortableMotion::Blocks);
+    ApplySettings(c, quality, pm::PortableMotion(m), hudLock);
 }
 
 // the decision for a pair of real frames (d0, d1), with the thumbnails of d0 - 1, d0, d1, d1 + 1 (any may be null):
