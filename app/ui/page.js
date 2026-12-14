@@ -57,7 +57,7 @@
       const fam = base(S()); H = nh; const s = S(), p = cur(s);
       KEYS.forEach(k => { m[k] = p[k]; });
       if (redraw) { if (base(s) !== fam) delete list._rows; Rows.render(list, m); }   // open rows stay within one family
-      dd.set(s.presets.filter(q => q.listed !== false || q.id === s.sel).map(q => [q.id, q.name]), s.sel);   // the menus' rule (data) dd.dataset.tip = (p.readOnly ? 'Built-in preset; an edit saves a copy. ' : 'Your preset. ') + 'Pick another preset here.';
+      dd.set(s.presets.filter(q => q.listed !== false || q.id === s.sel).map(q => [q.id, q.name]), s.sel); dd.dataset.tip = (p.readOnly ? 'Built-in preset; an edit saves a copy. ' : 'Your preset. ') + 'Pick another preset here.';   // listed: the menus' rule (data)
       note.textContent = s.note;
       const dis = (b, off) => b.setAttribute('aria-disabled', String(off));
       dis(rst, p.readOnly || same(p, base(s))); dis(undo, H.i === 0); dis(redo, H.i === H.list.length - 1);
