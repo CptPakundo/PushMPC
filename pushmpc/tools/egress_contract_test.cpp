@@ -2,28 +2,26 @@
 // Calls, a device only where a row needs one (WARP, no GPU): one row per promise the egress makes the core, a fresh Egress per
 // row. Prints "<row> PASS|FAIL"; exit 1 on a FAIL, exit 2 ("standin FAIL") when the software device is not there.
 #include "engine/src/stages/egress.h"
+#include "pushmpc/tools/warp_adapter.h"   // the one WARP pick (as pushcore_gpu_harness --adapter warp)
 #include "veyra/Log.h"
 #include <cstdio>
 #include <cstdlib>
-#include <dxgi1_4.h>
 #include <functional>
 
 using namespace pushmpc::core;
 
 namespace {
-// the software device stand-in, made once: D3D11 and D3D12 on Windows' WARP adapter, D3D12 by its LUID under the engine's
-// PUSHMPC_TEST_WARP=1 (as pushcore_gpu_harness --adapter warp); no fences or ring (no row signals or flushes)
+// the software device stand-in, made once: D3D11 and D3D12 on Windows' WARP adapter (warp_adapter.h), D3D12 by its LUID; no
+// fences or ring (no row signals or flushes)
 GpuWork& warp() {
     static GpuWork* g = nullptr;
     if (g) return *g;
     g = new GpuWork;   // kept to the end of the process (no teardown order against the engine's statics)
-    ComPtr<IDXGIFactory4> f; ComPtr<IDXGIAdapter1> a; DXGI_ADAPTER_DESC1 d{}; ComPtr<ID3D11Device> d11;
-    const D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_1;
+    ComPtr<ID3D11Device> d11; const D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_1;
     veyra::gfx::DeviceContextDesc dd; dd.commandSlotCount = 1; veyra::Status st = veyra::Status::Ok;
-    SetEnvironmentVariableW(L"PUSHMPC_TEST_WARP", L"1");
-    const bool up = SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&f))) && SUCCEEDED(f->EnumWarpAdapter(IID_PPV_ARGS(&a))) && SUCCEEDED(a->GetDesc1(&d)) &&
-        SUCCEEDED(D3D11CreateDevice(a.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &d11, nullptr, nullptr)) && SUCCEEDED(d11.As(&g->d11_1)) &&
-        (dd.requiredLuid = (uint64_t(uint32_t(d.AdapterLuid.HighPart)) << 32) | d.AdapterLuid.LowPart, g->ctx.initialize(dd, st));
+    uint64_t luid = 0; const auto a = WarpAdapter(&luid);
+    const bool up = a && SUCCEEDED(D3D11CreateDevice(a.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &d11, nullptr, nullptr)) &&
+        SUCCEEDED(d11.As(&g->d11_1)) && (dd.requiredLuid = luid, g->ctx.initialize(dd, st));
     if (!up) { std::printf("standin FAIL (no WARP D3D11 + D3D12 pair)\n"); std::exit(2); }
     return *g;
 }

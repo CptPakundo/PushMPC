@@ -62,6 +62,7 @@
 #include "pushmpc/pushcore_abi.h"
 #include "pushmpc/hud_scene.h"
 #include "engine/src/frame_spans.h"   // the span block's rule (SpanFault)
+#include "pushmpc/tools/warp_adapter.h"   // --adapter warp: the one WARP pick
 
 #define NOMINMAX
 #include <windows.h>
@@ -605,12 +606,11 @@ int wmain(int argc, wchar_t** argv) {
     // --- D3D11 device on the NVIDIA adapter (or --adapter's), as LAV/MPC-VR would have it ---
     const bool warpAdapter = adapterPick == L"warp";
     const bool synthetic = input.rfind(L"synthetic:", 0) == 0;
-    if (warpAdapter) SetEnvironmentVariableW(L"PUSHMPC_TEST_WARP", L"1");   // pushcore's D3D12 side may then take WARP (by LUID)
     ComPtr<IDXGIFactory1> factory;
     CreateDXGIFactory1(IID_PPV_ARGS(&factory));
     ComPtr<IDXGIAdapter1> adapter, best;
     SIZE_T bestMem = 0;
-    if (warpAdapter) { ComPtr<IDXGIFactory4> f4; if (SUCCEEDED(factory.As(&f4))) f4->EnumWarpAdapter(IID_PPV_ARGS(&best)); }
+    if (warpAdapter) best = WarpAdapter();   // warp_adapter.h: pushcore's D3D12 side may then take WARP (by LUID)
     else for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
         DXGI_ADAPTER_DESC1 d{}; adapter->GetDesc1(&d);
         const uint32_t want = adapterPick == L"intel" ? 0x8086u : adapterPick == L"amd" ? 0x1002u : adapterPick == L"any" ? 0u : 0x10DEu;
