@@ -68,8 +68,6 @@ int Outflow::pass(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
         if (f.kind == FrameKind::Generated && f.validity != GenerationValidity::Valid) {
             ++st.skippedGenerated; f.lease.reset(); ++b.next; continue;
         }
-        if (f.kind == FrameKind::Generated)
-            c.countGenerated([&](CommunityState::CommunityTest& t, const std::string& why) { on_.calls->outflowSelfTest(t, why); });
         // a deferred hold compose: its own D3D11 fence value (the GPU had the batch before it was issued); a copied
         // frame's value is the copy's (flushCopies)
         const bool composed = egress.mode() == PUSHCORE_EGRESS_DIRECT && b.hold.done11;
@@ -81,6 +79,8 @@ int Outflow::pass(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
         if (rh == Egress::kHandoutFull) break;   // caller holds the whole ring: return frames first
         if (rh != PUSHCORE_OK) return PUSHCORE_ERROR;
         ++b.next;
+        if (f.kind == FrameKind::Generated)   // counted once handed out (a full ring hands it out on a later poll)
+            c.countGenerated([&](CommunityState::CommunityTest& t, const std::string& why) { on_.calls->outflowSelfTest(t, why); });
         if (!real) {
             on_.calls->outflowGenerated(b, o, !b.handoutSampled);
             b.handoutSampled = true;

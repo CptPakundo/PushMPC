@@ -149,17 +149,19 @@ const Row kRows[] = {
          return true;
      }},
     // the outflow's wait polls on (Again) while the COPY ring has room and stops (Stop) once the host holds the ring the next
-    // frame goes into
+    // frame goes into; its pass then hands out nothing, keeps the frame, and counts toward a self-test only frames handed out
     {"outflow_ring_full", [] {
          Warp dev; Rig r(&dev);
          if (r.e.build(false, false) != PUSHCORE_OK) { std::printf("standin FAIL (COPY ring not made on WARP: %s)\n", r.gpu->error.c_str()); std::exit(2); }
-         Flow f(r); f.o.push(Flow::one(veyra::pipeline::FrameKind::Real));
+         Flow f(r); f.community.portGraph = true; f.o.push(Flow::one(veyra::pipeline::FrameKind::Generated));
          if (f.o.wait(Clock::now()) != Outflow::Wait::Again) return false;
          for (int i = 0; i < 64; ++i) {
              auto g = std::make_shared<veyra::pipeline::FrameLease>();
              if (r.out(Lease{}, nullptr, nullptr, &g) == Egress::kHandoutFull) break;
          }
-         return f.o.wait(Clock::now()) == Outflow::Wait::Stop;
+         if (f.o.wait(Clock::now()) != Outflow::Wait::Stop) return false;
+         for (int i = 0; i < 2; ++i) { uint32_t n = 0; if (f.o.pass(r.frames, 4, n) != PUSHCORE_OK || n != 0) return false; }
+         return f.o.pending() == 1 && f.community.portTest.count == r.stats.generated;
      }},
     // Intel VPL failing mid-stream (its start or its finish, with words): the core is told once with VPL's words, each real frame
     // still goes out, and VPL is not asked again once the core turned it off
