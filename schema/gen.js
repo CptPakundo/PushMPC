@@ -411,7 +411,7 @@ function switchProviders(id) {
     const type = rd('schema/auto/types.json').types.find((x) => x.id === sw.choice) || fail(`impl ${id}: no type ${sw.choice}`);
     return { type: sw.choice, impls: type.impls.filter((m) => mine.has(m.provider)) };
 }
-const GATES = ['fg', 'vfg', 'sr', 'nr', 'flow'], REACH = ['live', 'graph'], SLICE = 32;
+const GATES = ['fg', 'vfg', 'sr', 'nr', 'flow'], SLICE = 32;
 function coreTargets(r, val, words) {   // the core column: names are checked by the compiler (macro, offsetof), numbers here
     if (r.ctype !== 'int' || val.get(r.default) !== '-1') fail(`${r.field}: a core row is int, its default the Auto word = -1`);
     const vals = words.filter(([w]) => w !== r.default).map(([, v]) => Number(v));
@@ -419,7 +419,7 @@ function coreTargets(r, val, words) {   // the core column: names are checked by
     return r.core.map((x) => {
         const shift = Number(x.shift), width = Number(x.width);
         if (!/^[A-Z_]+$/.test(x.bit) || !/^\w+$/.test(x.field) || !(shift >= 0 && width >= 1 && shift + width <= SLICE)) fail(`${r.field}: target ${x.bit}`);
-        if (!(x.gate === null || GATES.includes(x.gate)) || !REACH.includes(x.reach)) fail(`${r.field}: gate or reach of ${x.bit}`);
+        if (!(x.gate === null || GATES.includes(x.gate))) fail(`${r.field}: gate of ${x.bit}`);
         if (vals.some((v) => !Number.isInteger(v) || v < 0 || v >= 2 ** width)) fail(`${r.field}: a value does not fit ${x.field} [${shift}, ${width}]`);
         // a part slice shares its bit with siblings: it states the core default, so an unpinned sibling is sent and compared as unset
         const def = x.def === undefined ? undefined : Number(x.def);
@@ -437,6 +437,7 @@ function rows(t) {
         }
         const f = r.field;
         if (seenF.has(f)) fail(`${f}: field twice`);
+        if (!t.apply.includes(r.apply)) fail(`${f}: apply is one of ${t.apply.join(', ')}`);   // what a change of the row alone takes mid-stream
         seenF.add(f);
         if (!CTYPES.has(r.ctype) || !STORES.has(r.store)) fail(`${f}: ctype or store unknown`);
         if ((r.store === 'none') !== (r.key === '')) fail(`${f}: a key exactly when stored`);
@@ -549,8 +550,8 @@ function needs(x, t, R, P, tabs) {
 }
 function genSettingsJs(t, l = layoutJson()) {
     const all = rows(t).filter((x) => x.key && x.store !== 'ini'), R = all.filter((x) => !x.page), P = routes(t), tabs = layout(l, R, all);
-    for (const x of hostsOfRoutes(t)) if (!t.hosts[x]) fail(`host ${x} has no name`);
-    const of = (x) => { const n = needs(x, t, R, P, tabs); return { notIn: hostsOfRoutes(t).filter((o) => !P.some((r) => r.hosts.includes(o) && !r.state(x))).map((o) => t.hosts[o]),
+    for (const x of hostsOfRoutes(t)) if (!t.hosts[x] || !t.hosts[x].name) fail(`host ${x} has no name`);
+    const of = (x) => { const n = needs(x, t, R, P, tabs); return { notIn: hostsOfRoutes(t).filter((o) => !P.some((r) => r.hosts.includes(o) && !r.state(x))).map((o) => t.hosts[o].name),
         ...(x.say ? { say: x.say } : {}), ...(x.unit ? { unit: x.unit } : {}), ...(x.rng ? { step: Number(x.step || 1) } : {}), ...(n.length ? { needs: n } : {}) }; };
     const texts = R.map((x) => `    ${JSON.stringify(x.key)}:${JSON.stringify(of(x))}`);
     const lines = P.map((r) => {
@@ -570,6 +571,11 @@ function genSettings(t) {
     const bits = (p, l) => l.forEach((x, i) => L.push(`inline constexpr unsigned ${p}_${x} = 1u << ${i};`));
     const mask = (p, l) => l.map((x) => `${p}_${x}`).join(' | ') || '0u';
     bits('kHost', hostsOfRoutes(t)); bits('kEngine', engines); bits('kStage', Object.keys(t.stages).filter((x) => x !== 'none')); bits('kHold', t.holds);
+    // the apply words, cheapest first (settings.json apply); a host states the highest it takes mid-stream, an unknown host the last
+    const ap = (w) => 'Apply::' + w[0].toUpperCase() + w.slice(1), hostAp = hostsOfRoutes(t).map((h) => t.hosts[h]);
+    if (hostAp.some((h) => !t.apply.includes(h.apply) || (h.unknown && h.apply !== t.apply[t.apply.length - 1]))) fail('hosts: apply is a word of apply, an unknown host the last');
+    L.push(`enum class Apply { ${t.apply.map((w) => ap(w).slice(7)).join(', ')} };   // what a change takes mid-stream, cheapest first`,
+        `inline constexpr Apply kHostApply[] = { ${hostAp.map((h) => ap(h.apply)).join(', ')} };   // per kHost bit: the most that host takes mid-stream`);
     const lists = [...new Set(R.map((x) => x.list).filter(Boolean))], listName = (x) => 'List::' + (x.list ? x.list[0].toUpperCase() + x.list.slice(1) : 'None');
     L.push('', `enum class List { None, ${lists.map((x) => x[0].toUpperCase() + x.slice(1)).join(', ')} };   // where a text row's words come from, beside the table's own`);
     L.push('struct Word { const char* word; double v; const char* means; };   // means = the canonical word an alias stands for',
@@ -611,7 +617,7 @@ function genSettings(t) {
             + `${x.before ? '&kBefore_' + x.field : 'nullptr'}, ${x.mirror ? '&kMirror_' + x.field : 'nullptr'}, "${c(x.default)}", `
             + `${mask('kHost', x.reach)}, "${c(x.label)}", "${c(x.tip)}", ${mask('kEngine', on)}, 0x${takes.reduce((m, v, i) => m + (v ? 2 ** i : 0), 0).toString(16)}u, ${listName(x)}, ${!x.page}},`);
     }
-    L.push('};', `inline constexpr int kCount = ${R.length};`, '',
+    L.push('};', `inline constexpr int kCount = ${R.length};`, `inline constexpr Apply kApply[kCount] = { ${R.map((x) => ap(x.apply)).join(', ')} };   // per row (its apply column)`, '',
         '// each field\'s row in kTable (kRow_<field>): the one handle from a field to its row, for single-row callers and the Kodi table',
         ...R.reduce((l, x, i) => (i % 8 ? l[l.length - 1].push(`kRow_${x.field}`) : l.push([`kRow_${x.field}`]), l), []).map((g, i, all) => `${i ? '    ' : 'enum : int { '}${g.join(', ')}${i < all.length - 1 ? ',' : ', kRowEnd };'}`),
         'static_assert(kRowEnd == kCount);', '');
@@ -666,7 +672,7 @@ function genSettings(t) {
 
 // ---- the settings -> core wire table (the rows with a `core` column, WIRE-A1 design s2): logic/settings/core_wire_table.h.
 // Pure data for logic/settings/core_wire.h: each row's settings descriptor index, member and targets (E-ABI bit, field
-// offset, slice, gate, reach); an impl row also names its switch type and providers (checked against the core's kImplSlots).
+// offset, slice, gate; live = the row's apply is live); an impl row also names its switch type and providers (checked against the core's kImplSlots).
 const WHEAD = head('schema/settings.json (core column)', 'the JSON');
 function genCoreWire(t) {
     const R = rows(t), C = R.map((x, i) => ({ ...x, desc: i })).filter((x) => x.core.length);
@@ -678,7 +684,7 @@ function genCoreWire(t) {
     const gate = (g) => 'Gate::' + (g ? g[0].toUpperCase() + g.slice(1) : 'None');
     for (const x of C) {
         L.push(`inline constexpr Target kTargets_${x.field}[] = { ${x.core.map((g) => `{PUSHCORE_EXT_${g.bit}, offsetof(PushCoreSettings, ${g.field}), ${g.shift}, `
-            + `0x${(((2 ** g.width) - 1) * 2 ** g.shift).toString(16)}u, ${gate(g.gate)}, ${g.reach === 'live'}, ${g.def ?? -1}}`).join(', ')} };`);
+            + `0x${(((2 ** g.width) - 1) * 2 ** g.shift).toString(16)}u, ${gate(g.gate)}, ${x.apply === 'live'}, ${g.def ?? -1}}`).join(', ')} };`);
         if (x.providers) L.push(`inline constexpr const char* kProviders_${x.field}[] = { ${x.providers.map((p) => `"${c(p)}"`).join(', ')} };`);
     }
     L.push('', 'inline constexpr Row kRows[] = {', ...C.map((x) => `    {${x.desc}, kTargets_${x.field}, ${x.core.length}, `

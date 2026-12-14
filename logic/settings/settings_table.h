@@ -19,6 +19,8 @@ inline constexpr unsigned kStage_present = 1u << 3;
 inline constexpr unsigned kStage_core = 1u << 4;
 inline constexpr unsigned kHold_liteFg = 1u << 0;
 inline constexpr unsigned kHold_builtMult = 1u << 1;
+enum class Apply { Live, Graph, Rate, Format, Stream };   // what a change takes mid-stream, cheapest first
+inline constexpr Apply kHostApply[] = { Apply::Format, Apply::Stream, Apply::Graph, Apply::Rate, Apply::Rate, Apply::Stream };   // per kHost bit: the most that host takes mid-stream
 
 enum class List { None, HdrCurve, AnimeModel };   // where a text row's words come from, beside the table's own
 struct Word { const char* word; double v; const char* means; };   // means = the canonical word an alias stands for
@@ -219,6 +221,7 @@ inline constexpr Desc kTable[] = {
     {"kodiDisplayHz", "", "int", "none", "", kWords_kodiDisplayHz, 1, true, 1, 500, nullptr, 0, false, 0, nullptr, nullptr, "Auto", 0u, "", "", kEngine_portable, 0x20000u, List::None, true},
 };
 inline constexpr int kCount = 81;
+inline constexpr Apply kApply[kCount] = { Apply::Stream, Apply::Rate, Apply::Rate, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Live, Apply::Format, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Format, Apply::Graph, Apply::Live, Apply::Live, Apply::Live, Apply::Live, Apply::Live, Apply::Live, Apply::Graph, Apply::Live, Apply::Graph, Apply::Live, Apply::Graph, Apply::Graph, Apply::Format, Apply::Graph, Apply::Graph, Apply::Live, Apply::Live, Apply::Live, Apply::Live, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Live, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Rate, Apply::Graph, Apply::Stream, Apply::Graph, Apply::Stream, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Graph, Apply::Stream, Apply::Stream, Apply::Stream, Apply::Stream, Apply::Stream, Apply::Stream, Apply::Stream };   // per row (its apply column)
 
 // each field's row in kTable (kRow_<field>): the one handle from a field to its row, for single-row callers and the Kodi table
 enum : int { kRow_enable, kRow_smoother, kRow_autoCap, kRow_sharper, kRow_cleanUp, kRow_nrTone, kRow_nrStructure, kRow_nrPreset,
