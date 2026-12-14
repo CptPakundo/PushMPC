@@ -188,6 +188,12 @@ LOGIC_MODULE(app_bridge) {
             const bool landed = fs::exists(stray, ec); if (landed) fs::remove(stray, ec);
             logic_test::Report(lt_counts_, s == policy_files::kNoRoot && rm == policy_files::kNoRoot && !landed, "save: no data folder", __FILE__, __LINE__, "(reply " + s + " | " + rm + ", landed " + std::to_string(landed) + ")");
         }
+        {   // S33: a reader that already bound the folder sees a saved preset at its next load (Bind's signature moved), no restart
+            std::error_code ec; fs::remove_all(root, ec); fs::create_directories(user, ec);
+            const auto has = [&] { return Ask(R"([{"v":1,"name":"policy.read"}])").find("{\"id\":\"s33-live\"") != std::string::npos; };
+            const bool before = has(); const std::string got = Ask(save(copy("s33-live"))); const bool after = has();
+            logic_test::Report(lt_counts_, !before && got == done("s33-live", nullptr) && after, "save: live pick-up", __FILE__, __LINE__, "(reply " + got.substr(0, 160) + ", before " + std::to_string(before) + " after " + std::to_string(after) + ")");
+        }
         _wputenv_s(L"PUSHMPC_DATA_DIR", dataWas.c_str());
         std::error_code ec; fs::remove_all(root, ec);
     }

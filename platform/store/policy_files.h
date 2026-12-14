@@ -71,16 +71,28 @@ inline std::string Remove(const std::wstring& root, const std::string& id)
     for (const policy::File& f : Scan(root)) if (policy::SameId(f.name, id)) n += fs::remove(fs::path(root) / "user" / (f.name + ".json"), ec);
     return n ? "" : "there is no user preset \"" + id + "\"";
 }
-// the settings loader's step: the files are read once per data root (a player's root never changes: once per process; P4 adds the
-// reload). The stored id is kept as stored (a save of another row never rewrites it); readers resolve it in the installed set (an
+// S33: the user folder's signature: each file's name, size and write time, sorted (a listing, no file is read)
+inline std::string Signature(const std::wstring& root)
+{
+    namespace fs = std::filesystem;
+    std::vector<std::string> v; std::error_code ec;
+    if (!root.empty()) for (const fs::directory_entry& f : fs::directory_iterator(fs::path(root) / "user", ec))
+        v.push_back(f.path().filename().string() + "|" + std::to_string(f.file_size(ec)) + "|" + std::to_string(f.last_write_time(ec).time_since_epoch().count()));
+    std::sort(v.begin(), v.end()); std::string s; for (const std::string& x : v) s += x + ";";
+    return s;
+}
+// the settings loader's step: the files are read again only when the data root or the user folder's signature moved (S33: a saved
+// preset reaches the next settings load, no restart). The signature is taken before the load, so a write racing it is read next
+// time. The stored id is kept as stored (a save of another row never rewrites it); readers resolve it in the installed set (an
 // unknown or broken id -> its basedOn or Prefer visuals)
 inline void Bind()
 {
     const std::wstring root = DataPath(L"policy");
     static std::mutex m;
-    static std::optional<std::wstring> bound;
+    static std::optional<std::pair<std::wstring, std::string>> bound;
     const std::lock_guard<std::mutex> l(m);
-    if (bound != root) { Load(root); bound = root; }
+    const std::pair<std::wstring, std::string> now{ root, Signature(root) };
+    if (bound != now) { Load(root); bound = now; }
 }
 
 } // namespace pm::policy_files

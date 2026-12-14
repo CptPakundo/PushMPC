@@ -30,7 +30,7 @@ inline std::wstring RegReadStr(HKEY k, const wchar_t* name) { return RegRead(k, 
 // preset id resolves in the policy set this load binds
 inline Settings LoadSettings(stored::Store store = stored::kRegistry, RouteId route = kRouteCount)
 {
-    policy_files::Bind();   // the user's Auto policy files, once per data root
+    policy_files::Bind();   // the user's Auto policy files, again when their folder moved
     HKEY k = nullptr;   // no key: every value absent (RegRead)
     RegOpenKeyExW(HKEY_CURRENT_USER, SettingsKey().c_str(), 0, KEY_READ, &k);
     const Settings s = stored::Read([&](const char* name) { return RegRead(k, stored::Wide(name).c_str()); }, settings::kTable, store, route);
