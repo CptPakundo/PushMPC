@@ -507,7 +507,7 @@ extern "C" int pm_engine_decide(pm_engine *e, int smoother, double src_fps, doub
                 it = cache.emplace(key, pmvs::portable::Calibrate(e->width, e->height, e->bits, e->threads, pm::wire::CpuLevel(e->quality))).first;
         }
         return pm::PortableCosts{ pmvs::portable::PairMs(it->second, HudMode(e->hudLock) != 0), it->second.genMs };
-    }, pmvs::VrrActive), pm::policy::PortableLimitsOf(pm::policy::Default()));
+    }, pmvs::VrrActive));
     std::string pre = ok ? "" : "GPU trial run failed; ";
 #ifdef PM_APPLE_MODULE
     if (!appleWhy.empty()) pre += "VideoToolbox not used (" + appleWhy + "); ";

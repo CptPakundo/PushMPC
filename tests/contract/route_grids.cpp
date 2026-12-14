@@ -82,7 +82,7 @@ LOGIC_MODULE(portable) {
     const Cost kCosts[] = { { "c2+1", 2, 1 }, { "c6+3", 6, 3 }, { "c15+8", 15, 8 } };   // motion ms + ms per generated frame
     const pm::policy::PortableLimits& lim = pm::policy::PortableLimitsOf(pm::policy::Default());   // the default preset's data
     auto row = [&](int smoother, double fps, double hz, int h, const Cost& c, int vrr, bool gpu) {
-        const pm::PortablePlan r = pm::DecidePortable({ smoother, fps, hz, h, vrr, gpu, -1, false, c.me, c.gen }, lim);
+        const pm::PortablePlan r = pm::DecidePortable({ smoother, fps, hz, h, vrr, gpu, -1, false, c.me, c.gen });   // the routes' entry
         t += "s" + std::to_string(smoother) + "/" + Num(fps) + "/" + Num(hz) + "/" + std::to_string(h) + "/" + c.id + "/vrr" + std::to_string(vrr) +
              (gpu ? "/gpu," : "/cpu,") + std::to_string(r.k) + "\n";
     };
@@ -102,7 +102,7 @@ LOGIC_MODULE(portable) {
     // runs once; Smoother Off: no calibration
     struct Probe { int calls = 0; int operator()(int) { ++calls; return 1; } } off, on;
     struct Costs { int calls = 0; pm::PortableCosts operator()() { ++calls; return { 2, 1 }; } } offC, onC, smOffC;
-    const pm::PortablePlan p = pm::DecidePortable(pm::PortableFactsFor(false, 0, 23.976, 240, 2160, 1, true, 0, offC, off), lim);
+    const pm::PortablePlan p = pm::DecidePortable(pm::PortableFactsFor(false, 0, 23.976, 240, 2160, 1, true, 0, offC, off));
     pm::PortableFactsFor(true, 0, 23.976, 240, 2160, 1, true, 0, onC, on);
     pm::PortableFactsFor(true, PM_SMOOTHER_OFF, 23.976, 240, 2160, 1, true, 0, smOffC, Probe{});
     CHECK_EQ(offC.calls, 0); CHECK_EQ(onC.calls, 1); CHECK_EQ(smOffC.calls, 0);

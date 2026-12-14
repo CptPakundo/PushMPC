@@ -52,7 +52,7 @@ public:
         const auto cal = pmvs::portable::Calibrate(r.w, r.h, r.bits, m_e.Threads(), c.quality);
         // capture renders any timestep per refresh; the display's rate, else 60 Hz
         const auto pk = pm::DecidePortable({ r.smoother, r.srcFps, r.displayHz > 0 ? r.displayHz : 60, r.h, -1, false, -1, true,
-                                             pmvs::portable::PairMs(cal, c.hudLock != 0), cal.genMs }, pm::policy::PortableLimitsOf(pm::policy::Default()));
+                                             pmvs::portable::PairMs(cal, c.hudLock != 0), cal.genMs });
         m_steps = pk.mode == pm::PortablePlan::EveryRefresh || r.smoother != PM_SMOOTHER_AUTO ? 0 : pk.k;
         m_desc = "PushFPS portable engine on the CPU (" + std::to_string(m_e.Threads()) + " threads)" + (pk.mode == pm::PortablePlan::EveryRefresh ? ", " : ": ") +
                  pk.why + "; HUD Lock " + pmvs::hudlock::ModeName(c.hudLock);

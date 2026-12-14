@@ -64,7 +64,7 @@ public:
         const double displayHz = std::atof(Opt(o, "display_fps", "0").c_str());
 
         const portable::Calibration cal = CalibrateCached(m_w, m_h, m_bits, s.threads, s.quality);
-        const pm::PortablePlan pk = pm::DecidePortable(DecideFacts(s, o, srcFps, displayHz, m_h, false, portable::PairMs(cal, s.hudLock != 0), cal.genMs), pm::policy::PortableLimitsOf(pm::policy::Default()));
+        const pm::PortablePlan pk = pm::DecidePortable(DecideFacts(s, o, srcFps, displayHz, m_h, false, portable::PairMs(cal, s.hudLock != 0), cal.genMs));
         m_k = std::clamp(pk.k, 1, kPortableMaxK);
         m_dedup = m_k > 1 && s.dedup != 0;
         portable::Config c; c.width = m_w; c.height = m_h; c.bits = m_bits; c.threads = s.threads; c.quality = s.quality;

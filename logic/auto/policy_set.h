@@ -13,6 +13,7 @@
 #include <tuple>
 #include <vector>
 #include "ladder.h"   // LadderOrder, LadderOrderParse: the parser and the walk's view of one policy
+#include "portable_k.h"   // DecidePortable: the portable engines' plan, read here with a preset's limits
 
 namespace pm::policy {
 
@@ -152,4 +153,6 @@ namespace pm {
 // the start report: "ok", or each rejected policy with its reason (without a policy the ladder has no cost step and no half); a
 // refused reload (policy_set Install) adds its report until a set installs
 inline std::string LadderOrderReport() { const policy::Set* x = policy::Reg().refused.load(); return policy::Current().report + (x ? "; " + x->report : ""); }
+// K5: the portable plan of a route with no preset row: the default preset's limits (data); a route with one passes its own
+inline PortablePlan DecidePortable(const PortableFacts& f) { return DecidePortable(f, policy::PortableLimitsOf(policy::Default())); }
 } // namespace pm

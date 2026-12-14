@@ -114,7 +114,7 @@ public:
         if (!MakePipesOnce(why)) return false;
 
         const GpuCalibration cal = s.smoother == PM_SMOOTHER_AUTO ? CalibrateGpu(m_eng) : GpuCalibration{};
-        const pm::PortablePlan pk = pm::DecidePortable(DecideFacts(s, o, srcFps, displayHz, m_h, true, cal.ok ? cal.meMs : 1.0, cal.ok ? cal.genMs : 1.0), pm::policy::PortableLimitsOf(pm::policy::Default()));
+        const pm::PortablePlan pk = pm::DecidePortable(DecideFacts(s, o, srcFps, displayHz, m_h, true, cal.ok ? cal.meMs : 1.0, cal.ok ? cal.genMs : 1.0));
         m_k = std::clamp(pk.k, 1, kPortableMaxK);
         m_dedup = m_k > 1 && s.dedup != 0;
         m_holdOn = m_k > 1 && s.subtitleHold == 1;

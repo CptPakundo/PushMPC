@@ -97,7 +97,7 @@ extern "C" int pm_engine_decide_k(int enable, int smoother, double src_fps, doub
         if (it == cache.end())
             it = cache.emplace(key, pmvs::portable::Calibrate(width, height, bits, threads, quality)).first;
         return pm::PortableCosts{ pmvs::portable::PairMs(it->second, hud_lock_runs != 0), it->second.genMs };
-    }, pmvs::VrrActive), pm::policy::PortableLimitsOf(pm::policy::Default()));
+    }, pmvs::VrrActive));
     SetErr(why, whysize, k.why);
     return k.k;
 }

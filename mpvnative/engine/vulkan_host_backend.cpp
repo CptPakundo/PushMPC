@@ -65,7 +65,7 @@ public:
         const double srcFps = st.fps_num > 0 && st.fps_den > 0 ? double(st.fps_num) / st.fps_den : 0;
         const double displayHz = std::atof(Opt(o, "display_fps", "0").c_str());
         const GpuCalibration cal = s.smoother == PM_SMOOTHER_AUTO ? CalibrateGpu(m_eng) : GpuCalibration{};
-        const pm::PortablePlan pk = pm::DecidePortable(DecideFacts(s, o, srcFps, displayHz, m_h, true, cal.ok ? cal.meMs : 1.0, cal.ok ? cal.genMs : 1.0), pm::policy::PortableLimitsOf(pm::policy::Default()));
+        const pm::PortablePlan pk = pm::DecidePortable(DecideFacts(s, o, srcFps, displayHz, m_h, true, cal.ok ? cal.meMs : 1.0, cal.ok ? cal.genMs : 1.0));
         m_k = std::clamp(pk.k, 1, kPortableMaxK);
         m_dedup = m_k > 1 && s.dedup != 0;
         m_cadence.Configure(m_k, m_dedup ? kDedupLookahead : 0, 0);
