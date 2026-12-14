@@ -109,6 +109,7 @@
     {"name": "VapourSynth wheel (CI)", "pinned": "/portableCi/linux/url", "pinnedPattern": "vapoursynth-(?P<v>\\d+)-", "feed": "https://pypi.org/simple/vapoursynth/", "pattern": "vapoursynth-(?P<v>\\d+(?:\\.\\d+)*(?:(?:a|b|rc|\\.dev)\\d+)?)-"},
     {"name": "shinchiro mpv (CI + Plex libmpv)", "pinned": "/shinchiroMpv/tag", "git": "https://github.com/shinchiro/mpv-winbuild-cmake", "pattern": "(?P<v>\\d{8})"},
     {"name": "mpv official macOS build", "pinned": "/providers/osx-x64/player/tag", "git": "https://github.com/mpv-player/mpv", "pattern": "(?P<v>v\\d+\\.\\d+\\.\\d+)", "releasesOnly": true},
-    {"name": "Python shared build (Intel Mac)", "pinned": "/providers/osx-x64/python/release", "git": "https://github.com/astral-sh/python-build-standalone", "pattern": "(?P<v>\\d{8})", "releasesOnly": true}
+    {"name": "Python shared build (Intel Mac)", "pinned": "/providers/osx-x64/python/release", "git": "https://github.com/astral-sh/python-build-standalone", "pattern": "(?P<v>\\d{8})", "releasesOnly": true},
+    {"name": "VapourSynth wheel (Intel Mac)", "pinned": "/providers/osx-x64/runtime/url", "pinnedPattern": "vapoursynth-(?P<v>\\d+)-", "feed": "https://pypi.org/simple/vapoursynth/", "pattern": "vapoursynth-(?P<v>\\d+(?:\\.\\d+)*(?:(?:a|b|rc|\\.dev)\\d+)?)-"}
   ]
 }
