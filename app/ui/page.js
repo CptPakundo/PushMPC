@@ -28,7 +28,7 @@
 
   // ---- DOM: built once; edits update it in place (Rows re-renders its own list and keeps focus) ----
   function render(el, d) {
-    let H = { list: [{ presets: d.presets, sel: d.presets[0].id, note: '' }], i: 0 };
+    let H = { list: [{ presets: d.presets, sel: d.sel || d.presets[0].id, note: d.note || '' }], i: 0 };
     const S = () => H.list[H.i];
     const m = { types: d.types, state: d.state || {}, everyStep: d.view === 'every', select: d.select, onChange: ch => go(push(H, edit(S(), ch)), false) };
     el.textContent = '';
@@ -57,7 +57,7 @@
       const fam = base(S()); H = nh; const s = S(), p = cur(s);
       KEYS.forEach(k => { m[k] = p[k]; });
       if (redraw) { if (base(s) !== fam) delete list._rows; Rows.render(list, m); }   // open rows stay within one family
-      dd.set(s.presets.map(q => [q.id, q.name]), s.sel); dd.dataset.tip = (p.readOnly ? 'Built-in preset; an edit saves a copy. ' : 'Your preset. ') + 'Pick another preset here.';
+      dd.set(s.presets.filter(q => q.listed !== false || q.id === s.sel).map(q => [q.id, q.name]), s.sel);   // the menus' rule (data) dd.dataset.tip = (p.readOnly ? 'Built-in preset; an edit saves a copy. ' : 'Your preset. ') + 'Pick another preset here.';
       note.textContent = s.note;
       const dis = (b, off) => b.setAttribute('aria-disabled', String(off));
       dis(rst, p.readOnly || same(p, base(s))); dis(undo, H.i === 0); dis(redo, H.i === H.list.length - 1);
@@ -70,16 +70,21 @@
     }
     go(H, true);
   }
-  // ---- boot (the app host's data hand-off is a later round): types + built-in presets + evaluator facts. ----
+  // ---- load: the presets as the host has them loaded (bridge "policy.read": built-ins and the user's own, in the menus' order;
+  // a rejected one brings its sentence for the note line). ask = Bridge.ask, or a fake host in node. ----
+  async function load(ask) {
+    const r = await ask('policy.read');
+    return { types: r.types.types, presets: r.presets.filter(e => e.policy).map(e => e.policy), sel: r.default, note: r.presets.map(e => e.tip).filter(Boolean).join(' ') };
+  }
+  // ---- boot: load + evaluator facts. Without the app (a browser) the bridge refuses: one line, no list.
   // #why = opened from the status line's "why?" (selects the row Auto just changed); #every = the Every step view.
   async function boot() {
     const root = document.getElementById('page'); if (!root) return;
-    const get = u => fetch(u).then(r => r.json()), dir = '../../schema/auto/', facts = new URLSearchParams(location.search).get('facts');
-    const [{ types }, ...presets] = await Promise.all(['types.json', 'policy/visuals.json', 'policy/smoothness.json', 'policy/auto-all.json'].map(f => get(dir + f)));
-    const state = facts ? await get(facts) : {}, tags = location.hash.slice(1).split(',');
-    render(root, { types, presets, state, view: tags.includes('every') ? 'every' : 'settings',
+    let d; try { d = await load(window.Bridge.ask); } catch (e) { root.textContent = 'No presets: the app did not answer (' + e.message + ').'; return; }
+    const facts = new URLSearchParams(location.search).get('facts'), state = facts ? await fetch(facts).then(r => r.json()) : {}, tags = location.hash.slice(1).split(',');
+    render(root, { ...d, state, view: tags.includes('every') ? 'every' : 'settings',
       select: tags.includes('why') && state.marks ? state.marks.justChanged : undefined });
   }
-  const api = { render, edit, pick, reset, push, walk, cur, base };
+  const api = { render, edit, pick, reset, push, walk, cur, base, load };
   if (typeof module !== 'undefined') module.exports = api; else { window.Page = api; boot(); }
 })();
