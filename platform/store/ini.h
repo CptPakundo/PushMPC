@@ -143,22 +143,9 @@ inline bool Replace(const std::string& path, const std::string& text)
     return !e;
 }
 
-// the file's keys, read again whenever its modification time or size changed since the last read: a player sees the app's change
-// on its next read (settings mirror live 1:1); no file = no keys
-inline std::map<std::string, std::string> Current(const std::string& path)
-{
-    struct Seen { bool read = false; std::filesystem::file_time_type t{}; std::uintmax_t n{}; std::map<std::string, std::string> keys; };
-    static std::mutex lock;
-    static std::map<std::string, Seen> seen;
-    std::error_code e1, e2;
-    const auto t = std::filesystem::last_write_time(path, e1);
-    const auto n = std::filesystem::file_size(path, e2);
-    const std::lock_guard<std::mutex> g(lock);
-    Seen& s = seen[path];
-    if (e1 || e2) s = Seen{};
-    else if (!s.read || t != s.t || n != s.n) s = Seen{ true, t, n, ParseIni(Text(path)) };
-    return s.keys;
-}
+// the file's keys as it is now, read on every call (a load reads once: Load): the content is the change key, so a player sees every
+// change of the app on its next read (settings mirror live 1:1), a same-size save within one clock tick too; no file = no keys
+inline std::map<std::string, std::string> Current(const std::string& path) { return ParseIni(Text(path)); }
 inline std::string Get(const std::string& path, const char* name)
 {
     const auto m = Current(path);
