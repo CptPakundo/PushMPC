@@ -80,6 +80,12 @@ LOGIC_MODULE(components)
     CHECK_EQ(plan("own") == "base" ? std::string() : "user removal beats the pull: got " + plan("own"), std::string());
     std::string whyNeed; for (const Action& a : PlanProvision({}, { { "own", { Status::Removed, By::User, "" } } }, pf).skipped) if (a.row == 3) whyNeed = a.why;
     CHECK_EQ(whyNeed == "needs Own, which the user removed" ? std::string() : "plain-words why for a blocked row: got " + whyNeed, std::string());
+    // AUDIT-27 F6: a skipped row installed by Auto is uninstalled by Auto (need, and dep it no longer pulls); one the user installed stays
+    const auto drop = [&](By depBy) { std::string t;
+        for (const Action& a : PlanProvision({}, { { "own", { Status::Removed, By::User, "" } }, { "need", { Status::Installed, By::Auto, "" } }, { "dep", { Status::Installed, depBy, "" } } }, pf).skipped)
+            if (a.act) t += (t.empty() ? "" : " ") + std::string(pf[a.row].id);
+        return t; };
+    CHECK_EQ(drop(By::Auto) == "dep need" && drop(By::User) == "need" ? std::string() : "skipped + installed by Auto -> uninstall: got " + drop(By::Auto) + " / " + drop(By::User), std::string());
 
     // the operations (operations.h) on the temp root, files from a file:// fixture; Hash = the file's text (the fixture's "sha256")
     struct DiskFs : pm::update::Fs {

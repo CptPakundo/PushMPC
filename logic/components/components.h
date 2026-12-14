@@ -8,7 +8,7 @@
 //           auto and offer rows (by:user holds against Auto both ways: removed = skipped, and so is every row that requires it - the
 //           user's removal wins over a pull; any other status = wanted where the row does not apply too); else auto rows where they
 //           apply; else a row a wanted row requires, transitively (requiredBy names the puller ONLY for a row wanted solely so; a
-//           dependency row is wanted only so); offer/dependency rows are otherwise skipped. install = no installed record yet. Every
+//           dependency row is wanted only so); offer/dependency rows are otherwise skipped. act = install / uninstall (Action). Every
 //           row carries its why. PlanJson =
 //           the plan Setup reads (the updater's --components plan --json; AdapterFacts reads its --gpu).
 //   Store   the one install-state file <root>/<kStateFile>, one record per id {status, by, why}; status wanted = the user
@@ -99,7 +99,9 @@ inline bool Applies(const Item& it, const Facts& f, std::string& why) {
     return true;
 }
 
-struct Action { int row; bool install; std::string why; std::string requiredBy; };   // install: no installed record yet; requiredBy: the wanted row that pulled it ("" = wanted on its own)
+// act: a wanted row = install (no installed record yet); a skipped row = uninstall by Auto (installed by:auto: a row the user
+// installed stays; hosts run these in reverse apply order, dependants first). requiredBy: the wanted row that pulled it ("" = on its own)
+struct Action { int row; bool act; std::string why; std::string requiredBy; };
 struct Plan { std::vector<Action> want, skipped; };
 inline Plan PlanProvision(const Facts& f, const State& s, std::span<const Item> cat = kCatalogue) {
     const size_t n = cat.size();
@@ -126,7 +128,8 @@ inline Plan PlanProvision(const Facts& f, const State& s, std::span<const Item> 
         else if (!by[i].empty()) { pull = by[i]; why = "required by " + pull; }   // wanted solely by the pull
         else if (it.provision != Provision::Auto) { want = false; why = it.provision == Provision::Offer ? "offered" : "only with a row that requires it"; }
         else want = false;   // Applies' why
-        rows[i] = { int(i), want && !(rec != s.end() && rec->second.status == Status::Installed), why, pull };
+        const bool installed = rec != s.end() && rec->second.status == Status::Installed;
+        rows[i] = { int(i), want ? !installed : installed && rec->second.by == By::Auto, why, pull };
         wanted[i] = want;
         if (want) for (std::string_view q : ListArg(it.needs, '|')) if (const int j = index(q); j >= 0) by[j] = it.id;
     }
@@ -135,14 +138,14 @@ inline Plan PlanProvision(const Facts& f, const State& s, std::span<const Item> 
     return p;
 }
 // the plan as JSON (the updater's --components plan --json, Setup reads it): {"want": [...], "skipped": [...]}, each row in apply
-// order {id, install, source, unlock (UnlockNames), community, why, requiredBy}
+// order {id, install (want) | uninstall (skipped), source, unlock (UnlockNames), community, why, requiredBy}
 inline std::string PlanJson(const Facts& f, const Plan& p) {
     std::string t = "{";
     for (const auto* list : { &p.want, &p.skipped }) {
         t += list == &p.want ? "\"want\": [" : "], \"skipped\": [";
         for (const Action& a : *list) {
             const Item& it = kCatalogue[a.row];
-            t += std::string(&a == list->data() ? "" : ", ") + "{\"id\": \"" + JsonEscape(it.id) + "\", \"install\": " + (a.install ? "true" : "false") +
+            t += std::string(&a == list->data() ? "" : ", ") + "{\"id\": \"" + JsonEscape(it.id) + (list == &p.want ? "\", \"install\": " : "\", \"uninstall\": ") + (a.act ? "true" : "false") +
                  ", \"source\": \"" + JsonEscape(it.source) + "\", \"unlock\": \"" + JsonEscape(UnlockNames(it, f)) + "\", \"community\": " + (it.community ? "true" : "false") + ", \"why\": \"" + JsonEscape(a.why) + "\", \"requiredBy\": \"" + JsonEscape(a.requiredBy) + "\"}";
         }
     }
