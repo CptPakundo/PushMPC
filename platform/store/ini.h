@@ -7,7 +7,9 @@
 #pragma once
 #include <cctype>
 #include <fstream>
+#include <cstdint>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -136,6 +138,29 @@ inline bool Replace(const std::string& path, const std::string& text)
     }
     std::filesystem::rename(tmp, p, e);
     return !e;
+}
+
+// the file's keys, read again whenever its modification time or size changed since the last read: a player sees the app's change
+// on its next read (settings mirror live 1:1); no file = no keys
+inline std::map<std::string, std::string> Current(const std::string& path)
+{
+    struct Seen { bool read = false; std::filesystem::file_time_type t{}; std::uintmax_t n{}; std::map<std::string, std::string> keys; };
+    static std::mutex lock;
+    static std::map<std::string, Seen> seen;
+    std::error_code e1, e2;
+    const auto t = std::filesystem::last_write_time(path, e1);
+    const auto n = std::filesystem::file_size(path, e2);
+    const std::lock_guard<std::mutex> g(lock);
+    Seen& s = seen[path];
+    if (e1 || e2) s = Seen{};
+    else if (!s.read || t != s.t || n != s.n) s = Seen{ true, t, n, ParseIni(Text(path)) };
+    return s.keys;
+}
+inline std::string Get(const std::string& path, const char* name)
+{
+    const auto m = Current(path);
+    const auto it = m.find(LowerAscii(name));
+    return it == m.end() ? std::string() : it->second;
 }
 
 } }  // namespace pm::ini

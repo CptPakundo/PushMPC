@@ -45,14 +45,7 @@ inline std::string ReadSetting(const char* name)
     RegCloseKey(k);
     return v;
 #else
-    static const std::map<std::string, std::string> ini = [] {
-        const std::string path = ResolveSettingsIni(EnvA("XDG_CONFIG_HOME"), EnvA("HOME"));
-        std::ifstream f(path, std::ios::binary);
-        std::stringstream ss; ss << f.rdbuf();
-        return ParseIni(ss.str());
-    }();
-    auto it = ini.find(LowerAscii(name));
-    return it == ini.end() ? std::string() : it->second;
+    return pm::ini::Get(ResolveSettingsIni(EnvA("XDG_CONFIG_HOME"), EnvA("HOME")), name);   // read again when the file changed
 #endif
 }
 

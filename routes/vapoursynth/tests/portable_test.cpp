@@ -282,6 +282,12 @@ static void TestPlatform()
     pm::Settings six = pm::ini::Read("# mine\nCustomKey=1\nSmoother=x4 ; hand\n"); six.smoother = 6;
     const std::string saved = pm::ini::Patched("# mine\nCustomKey=1\nSmoother=x4 ; hand\n", six);
     CHECK(pm::ini::Read(saved) == six && saved.rfind("# mine\nCustomKey=1\nSmoother=6 ; hand\n", 0) == 0, "ini patch of settings reads back: [%s]", saved.c_str());
+    // players read settings.ini again when it changed (live 1:1 with the app): write, read, write a newer value, read again
+    const std::string live = (std::filesystem::temp_directory_path() / "pm-ini-reread.ini").string();
+    pm::ini::Replace(live, "Smoother=4\n"); const std::string first = pm::ini::Get(live, "Smoother");
+    pm::ini::Replace(live, "Smoother=16\n"); const std::string second = pm::ini::Get(live, "Smoother");
+    std::filesystem::remove(live);
+    CHECK(first == "4" && second == "16", "ini re-read: %s then %s", first.c_str(), second.c_str());
     CHECK(ResolveSettingsIni("", "/home/u") == "/home/u/.config/pushmpc/settings.ini", "ini home");
     CHECK(ResolveSettingsIni("/x/cfg", "/home/u") == "/x/cfg/pushmpc/settings.ini", "ini xdg");
     CHECK(ResolveSettingsIni("relative", "/home/u") == "/home/u/.config/pushmpc/settings.ini", "relative XDG ignored (spec)");
