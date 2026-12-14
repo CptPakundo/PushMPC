@@ -71,17 +71,19 @@ LOGIC_MODULE(policy) {
         const Set& user = Install(Build({ { "mine", Rep(Rep(vis, "\"id\": \"visuals\"", "\"id\": \"mine\""), "\"readOnly\": true", "\"readOnly\": false") } }));
         InstallDefault();
         const bool kept = &Current() == &user && Find(Current(), "mine") && Find(Current(), "mine")->err.empty();
-        // S18: a set past a handle's 64 policies is refused and reported; the set in effect stays
-        std::vector<File> many; for (int i = 0; i < int(kMaxEntries); ++i) many.push_back({ "m" + std::to_string(i), Rep(Rep(vis, "\"id\": \"visuals\"", "\"id\": \"m" + std::to_string(i) + "\""), "\"readOnly\": true", "\"readOnly\": false") });
+        // S21 (AUDIT-26 F6): past a handle's 64 policies each extra file is rejected on its own, never the whole set: the set
+        // installs, the last file that fits loads, the next is "(not loaded)" and resolves to an entry a handle can hold
+        std::vector<File> many; for (int i = 0; i <= int(kMaxEntries); ++i) many.push_back({ "m" + std::to_string(i), Rep(Rep(vis, "\"id\": \"visuals\"", "\"id\": \"m" + std::to_string(i) + "\""), "\"readOnly\": true", "\"readOnly\": false") });
         const Set& over = Install(Build(many));
-        const bool refused = over.report.rfind("REFUSED", 0) == 0 && &Current() == &user;
-        std::printf("  policy: S18 over the handle: %s\n", over.report.substr(0, 60).c_str());
-        CHECK(refused);
-        // S20: the refusal reaches the start report, where a load failure is read, until the next set installs
-        const std::string S20_rep = pm::LadderOrderReport();
-        const bool S20_refused = S20_rep.find("REFUSED reload") != std::string::npos;
-        std::printf("  policy: S20 report after a refusal: %s\n", S20_rep.substr(0, 60).c_str());
-        CHECK(S20_refused);
+        const size_t fit = kMaxEntries - (over.entries.size() - many.size()) - 1;   // the last file whose entry index is kMaxEntries - 1
+        const Entry* last = Find(over, "m" + std::to_string(fit)), *next = Find(over, "m" + std::to_string(fit + 1));
+        std::string nextLabel; for (const MenuItem& m : Menu()) if (m.e == next) nextLabel = m.label;
+        const Entry* ran = EntryOf(Resolve(next ? next->id : ""));
+        const bool S21_perFile = &Current() == &over && last && last->err.empty() && next && !next->err.empty() && nextLabel == next->name + " (not loaded)"
+            && ran && size_t(ran - over.entries.data()) < kMaxEntries && ran->err.empty();
+        std::printf("  policy: S21 65 files: set in effect %d, %s %s, %s label \"%s\" -> runs %s\n", int(&Current() == &over), last ? last->id.c_str() : "-",
+            last && last->err.empty() ? "loads" : "NOT LOADED", next ? next->id.c_str() : "-", nextLabel.c_str(), ran ? ran->id.c_str() : "-");
+        CHECK(S21_perFile);
         // S19 (F-c): an id neither loaded nor based on a loaded one resolves to the set's declared default, not to a name in code
         { Set d = Build({}); d.def = "smoothness"; Install(std::move(d)); }
         const std::string S19_default = IdOf(Resolve("no-such-policy"));

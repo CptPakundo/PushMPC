@@ -40,7 +40,8 @@ inline Set Build(const std::vector<File>& user)
         Policy head;   // a rejected file's header as far as the parser read it (its basedOn: the fallback); the order stays empty
         if (std::string why; !e.order.ok) parsePolicyRaw(bytes, e.order.types, head, why);
         const Policy& p = e.order.ok ? e.order.policy : head;
-        e.err = !e.order.ok ? e.order.err : !isUser ? "" : !SameId(p.id, what) ? "its id \"" + p.id + "\" is not its file name"
+        e.err = s.entries.size() >= kMaxEntries ? "PushMPC loads at most " + std::to_string(kMaxEntries) + " presets"   // S21 (F6): past a handle's index, per file
+            : !e.order.ok ? e.order.err : !isUser ? "" : !SameId(p.id, what) ? "its id \"" + p.id + "\" is not its file name"
             : p.readOnly ? "a user policy is not read-only" : Find(s, p.id) ? "the id of a policy already loaded" : "";
         if (!e.err.empty()) s.report += (s.report.empty() ? "" : "; ") + std::string(what) + ": " + e.err;
         e.name = p.name.empty() ? e.id : p.name; e.basedOn = p.basedOn; e.listed = p.listed;
@@ -54,8 +55,9 @@ inline Set Build(const std::vector<File>& user)
     return s;
 }
 // the installed sets: grow-only (a set is never freed while the process lives; a reload is a user action, KBs each)
-// S18: a set's slot is its generation (a handle's high bits); past kMaxSets sets or with more than kMaxEntries entries a reload is
-// refused: the set in effect stays and the returned report names the refusal (never a wrapped handle)
+// S18: a set's slot is its generation (a handle's high bits); past kMaxSets sets a reload is refused: the set in effect stays and the
+// returned report names the refusal (never a wrapped handle). S21: an entry past kMaxEntries is never readable (Build), so its
+// index never reaches a handle
 // S20: refused = the last refused set until the next set installs (its report joins the start report, LadderOrderReport)
 struct Registry { std::mutex m; std::vector<std::unique_ptr<const Set>> keep; std::atomic<const Set*> gens[kMaxSets] = {}; uint32_t n = 0; std::atomic<const Set*> now{ nullptr }, refused{ nullptr }; };
 inline Registry& Reg() { static Registry r; return r; }
@@ -63,8 +65,8 @@ inline const Set& Install(Set s)
 {
     Registry& r = Reg();
     std::lock_guard l(r.m);
-    if (r.n >= kMaxSets || s.entries.size() > kMaxEntries) {   // kept for its report only: never in effect, no generation
-        s.report = "REFUSED reload: " + std::to_string(s.entries.size()) + " policies, set " + std::to_string(r.n) + " (a handle holds " + std::to_string(kMaxEntries) + " policies and " + std::to_string(kMaxSets) + " sets per process); the set in effect stays";
+    if (r.n >= kMaxSets) {   // kept for its report only: never in effect, no generation
+        s.report = "REFUSED reload: set " + std::to_string(r.n) + " (a handle holds " + std::to_string(kMaxSets) + " sets per process); the set in effect stays";
         r.keep.push_back(std::make_unique<const Set>(std::move(s)));
         r.refused = r.keep.back().get();
         return *r.keep.back();
@@ -127,7 +129,7 @@ inline std::vector<MenuItem> Menu()
     std::vector<MenuItem> out;
     for (const Entry* e : Listed()) {
         const Entry* run = e->err.empty() ? nullptr : EntryOf(Resolve(e->id));
-        out.push_back(!run ? MenuItem{ e, e->name, {} } : MenuItem{ e, e->name + " (not loaded)", e->name + ": this preset file has an error, so Auto uses "
+        out.push_back(!run ? MenuItem{ e, e->name, {} } : MenuItem{ e, e->name + " (not loaded)", e->name + ": this preset could not be loaded, so Auto uses "
             + run->name + " until it is fixed. What failed: " + e->err + "." });
     }
     return out;

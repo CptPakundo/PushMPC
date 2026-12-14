@@ -122,7 +122,7 @@ LOGIC_MODULE(app_bridge) {
         const std::string list = Ask(R"([{"v":1,"name":"settings.read"}])");
         policy::Install(policy::Build({}));
         const bool S20_shown = list.find("\"bad\":\"bad (not loaded)\"") != std::string::npos
-            && list.find("bad: this preset file has an error, so Auto uses Prefer visuals until it is fixed. What failed: ") != std::string::npos;
+            && list.find("bad: this preset could not be loaded, so Auto uses Prefer visuals until it is fixed. What failed: ") != std::string::npos;
         const size_t b = list.find("\"bad\":"), t = list.find("bad: this");
         std::printf("  app_bridge: S20 rejected entry shown as %s; tip %s\n", b == std::string::npos ? "(absent)" : list.substr(b, 30).c_str(), t == std::string::npos ? "(absent)" : list.substr(t, 160).c_str());
         CHECK(S20_shown);
