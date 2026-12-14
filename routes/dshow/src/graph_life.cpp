@@ -135,14 +135,13 @@ void CPushMpcFilter::MarkTeardown(const char* what)
 // Opening at once on the type's rate would close the warm core for a graph that the timestamps then replace, and the
 // right graph would open cold (fix round 1: 3.3 s to active). The first file of a process and a type whose choice
 // keeps the warm key open at once, as before.
-bool CPushMpcFilter::ShouldDeferOpen()
+bool CPushMpcFilter::ShouldDeferOpen(const pm::Settings& u)
 {
     if (m_openDeferred || LegacyMode() || !m_cfg.warmCache || m_baseStepMs.load() > 0) return false;
     NgxKey last;
     { std::lock_guard<std::mutex> lk(g_ngxLock); if (!g_haveNgx) return false; last = g_lastNgx; }
     EnsureGpu(m_gpuLuid);
     const pm::Display d = DisplayForPlan();
-    const pm::Settings u = m_appliedSettings.Now();
     const NgxKey want = NgxKeyOf(ToCore(u, DecideNow(u, d), d));
     if (want == last) return false;
     m_openDeferred = true;
@@ -161,7 +160,10 @@ static const std::wstring& EngineLogFile()
 void CPushMpcFilter::StartOpen(IMediaSample* first)
 {
     if (m_openStarted) return;
-    if (ShouldDeferOpen()) return;
+    // S37: ONE snapshot per open, the fresh store read, stored in the owner first: the plan, the deferral key and every reader of the owner
+    // below (DisplayForPlan, SetItm, ConfigureMpcVr) see the same values (callers run before Active: the Auto tick exits NotSteady meanwhile)
+    const pm::Settings u = LegacyMode() ? m_appliedSettings.Now() : m_appliedSettings.Take(UserSettings());
+    if (ShouldDeferOpen(u)) return;
     m_openStarted = true;
     ShowChoiceOnce();
     PushCoreStreamInfo si = {};
@@ -228,7 +230,6 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
         EnsureGpu(m_gpuLuid);
         m_display = DisplayForPlan();
         m_leadHz = m_display.refreshHz;
-        const pm::Settings u = UserSettings();   // S36: an open (a re-open in this instance too) plans from a fresh store read (the Auto tick's reader)
         const pm::Choice c = DecideNow(u, m_display);
         ps = ToCore(u, c, m_display);
         { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !hdr); m_itmK = -1.0f;
@@ -245,7 +246,7 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
         }
         {
             std::lock_guard<std::mutex> lk(m_autoLock);
-            m_choice = c; m_applied = ps; m_appliedSettings.Take(u); LadPubEdit([&](pm::LadderPub& p) { p.walk = pm::policy::Resolve(u.preset).h; }); m_appliedDisplay = m_display; { const pm::Source si = SourceInfo(); m_appliedSrc = { si.fps, si.nCad }; }
+            m_choice = c; m_applied = ps; LadPubEdit([&](pm::LadderPub& p) { p.walk = pm::policy::Resolve(u.preset).h; }); m_appliedDisplay = m_display; { const pm::Source si = SourceInfo(); m_appliedSrc = { si.fps, si.nCad }; }
             m_planContent = m_contentClass.load() * 2 + (m_contentCg.load() ? 1 : 0); m_holdsDeferredLogged = false; m_holdsSwapRefused = false;
             m_haveChoice = true;
             m_openFps = m_appliedSrc.fps;

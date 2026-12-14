@@ -241,7 +241,7 @@ private:
     void SetComputeConstants(ID3D11DeviceContext* def, CD3D11Sample* s, bool sdrIn, bool srcSdr, bool graph = true);   // P905: false = the ITM statistics pass (no OsdApply)
     // --- pushcore
     void StartOpen(IMediaSample* first);
-    bool ShouldDeferOpen();
+    bool ShouldDeferOpen(const pm::Settings& u);   // S37: the open's one snapshot
     bool m_openDeferred = false;    // F8 (round 2): the open waits for the measured frame rate
     int64_t m_deferQpc = 0;
     void DrainCore(bool flush);

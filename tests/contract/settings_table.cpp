@@ -19,10 +19,11 @@ LOGIC_MODULE(settings_table) {
     CHECK_EQ(st::Diffs(s, def), st::kMemberCount);
     st::ApplyDefaults(s);
     CHECK_EQ(st::Diffs(s, def), 0);
-    {   // S36 in play: the create read, then a change: every reader (an open's plan, the OSD) gets the change, never the create-time copy
+    {   // S36 in play: the create read, then a change: every reader (an open's plan, the OSD) gets the change, never the create-time copy;
+        // S37: the open's snapshot is the value Take stored (the owner and the store differed at the open)
         pm::Settings created{}, changed{}; changed.osd = pm::OsdMode::Always;
-        pm::InPlay p; p.Take(created); p.Take(changed);
-        CHECK(p.Now() == changed && p.Read([](const pm::Settings& x) { return x.osd; }) == pm::OsdMode::Always && "S36 in play");
+        pm::InPlay p; p.Take(created); const pm::Settings u = p.Take(changed);
+        CHECK(u == changed && p.Now() == changed && p.Read([](const pm::Settings& x) { return x.osd; }) == pm::OsdMode::Always && "S37 open snapshot");
     }
     CHECK(s == def);
     pm::Settings one{};
