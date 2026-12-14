@@ -31,6 +31,7 @@
 #include <vector>
 #ifdef PMVS_GPU
 #include "gpu_backend.h"   // DecideCut, SeedGpu, RegionRepair (region_repair.h)
+#include "../../../logic/settings/stored.h"   // OfRoute: the motion of the route's data: the motion word of the route's data
 #endif
 #if __has_include("../../../engine/src/HeldRepair.h")
 #include "../../../engine/src/HeldRepair.h"   // the repair's scheduler, the CPU cell grid and composite
@@ -115,7 +116,8 @@ static void SetErr(char *err, size_t n, const std::string &s)
     if (err && n) { std::snprintf(err, n, "%s", s.c_str()); }
 }
 // HUD Lock: pm_engine_cfg::hud_lock -> pushmpc::hud::Mode (0 off, 1 on, 2 Auto), and its name
-static int HudMode(int pm) { int v = pm::wire::kUnset; pm::wire::FromAbi(pm::settings::kAbi_hudLock, pm, v); return pmvs::hudlock::FromTri(v); }   // pm_engine_open refused a code it does not hold
+static int HudTri(int pm) { int v = pm::wire::kUnset; pm::wire::FromAbi(pm::settings::kAbi_hudLock, pm, v); return v; }   // pm_engine_open refused a code it does not hold
+static int HudMode(int pm) { return pmvs::hudlock::FromTri(HudTri(pm)); }
 static const char *HudName(int pm) { return pmvs::hudlock::ModeName(HudMode(pm)); }
 extern "C" int pm_hud_lock_word(const char *word, char *note, size_t notesize)
 {
@@ -133,7 +135,7 @@ static bool OpenGpu(pm_engine *e, const pm_engine_cfg *cfg, std::string &why, bo
     auto g = std::make_unique<pmvs::gpu::Engine>();
     pmvs::gpu::Config c;
     c.width = cfg->width; c.height = cfg->height; c.bits = cfg->bits;
-    c.quality = pm::wire::MotionLevel(cfg->quality);   // the quality option's motion level, as every host
+    pmvs::gpu::ApplySettings(c, cfg->quality, pm::stored::OfRoute(pm::kRouteVlcPortable).portableMotion, HudTri(cfg->hud_lock));   // as every GPU route; motion: the VLC route's own word (settings.json)
     c.outWidth = 0; c.outHeight = 0;       // VLC keeps the source size
     c.upscaler = pmvs::gpu::Upscaler::None;
     c.sourceSlots = 6; c.outSlots = 4;
@@ -141,9 +143,6 @@ static bool OpenGpu(pm_engine *e, const pm_engine_cfg *cfg, std::string &why, bo
     // behind) and end at (kLookahead ahead), as the other portable routes
     c.regionRepair = repair;
     if (repair) c.sourceSlots = 14;
-    c.blockMatcherOnly = false; c.nvofHybrid = true;   // Auto: NVIDIA optical flow as one more block-matcher candidate where
-                                                     // the device has it (the release test matrix's best), else the block matcher
-    c.hudLock = HudMode(cfg->hud_lock);   // HUD Lock inside the GPU engine (every generated frame, after its generation path)
     pmvs::gpu::DeviceRequest req;
     if (const char *d = std::getenv("PUSHMPC_VK_DEVICE")) req.device = d;
     if (const char *a = std::getenv("PUSHMPC_VK_ALLOW_CPU")) req.allowCpu = a[0] == '1';

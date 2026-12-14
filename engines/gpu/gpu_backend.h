@@ -18,9 +18,13 @@
 #include <future>
 #include <map>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
+#include "../portable/hud_planes.h"   // hudlock::FromTri (first path to hud_lock.h: it sets how the rule compiles)
 #include "../../logic/picture/cut.h"
+#include "../../logic/settings/core_wire.h"   // wire::MotionLevel, wire::Parse
+#include "../../logic/settings/settings.h"    // pm::PortableMotion
 #include "cadence.h"
 #include "gpu_engine.h"
 #include "region_repair.h"
@@ -32,6 +36,25 @@ namespace pmvs::gpu {
 
 // pm::cut::Verdict: 0 no cut, 1 PushFPS's rule, 2 the guard
 inline int DecideCut(const PairStats& st) { return pm::cut::Decide(pm::cut::kPortable, st.cutRule, st.consistent, st.zeroCost); }
+
+// the user's settings in a GPU route's Config, the one mapping of every route (VapourSynth, mpv Vulkan and Vulkan-host,
+// Kodi, VLC), before Engine::Configure so the seed's trial runs with them: PortableQuality's motion level; PortableMotion
+// (auto = hybrid where the device has NVIDIA optical flow, the release test matrix's best; blocks / nvof / hybrid by
+// hand; the word by the row's own table, any case; "" = Auto, a word it does not take = the block matcher); HudLock (-1 Auto,
+// 0 off, 1 on) as hud::Mode. The stream's size, slots and upscaling stay the route's.
+inline void ApplySettings(Config& c, int quality, pm::PortableMotion motion, int hudLock)
+{
+    c.quality = pm::wire::MotionLevel(quality);
+    c.nvofHybrid = motion == pm::PortableMotion::Auto || motion == pm::PortableMotion::Hybrid;
+    c.blockMatcherOnly = motion != pm::PortableMotion::Nvof && !c.nvofHybrid;
+    c.hudLock = hudlock::FromTri(hudLock);
+}
+inline void ApplySettings(Config& c, int quality, std::string_view motion, int hudLock)
+{
+    int m = int(pm::PortableMotion::Auto);
+    if (!motion.empty() && !pm::wire::Parse(pm::settings::kTable[pm::settings::kRow_portableMotion], motion, m)) m = int(pm::PortableMotion::Blocks);
+    ApplySettings(c, quality, pm::PortableMotion(m), hudLock);
+}
 
 // the decision for a pair of real frames (d0, d1), with the thumbnails of d0 - 1, d0, d1, d1 + 1 (any may be null):
 // 0 interpolate, 1 cut by PushFPS's rule, 2 cut by the guard, 3 a flash on either side (hold; only with r.holdFlashes), 4 a dissolve or fade that
@@ -47,13 +70,15 @@ inline int DecidePair(const PairStats& st, const TransitionRules& r, const Thumb
 // Auto's budget on the GPU: one source frame's cost (upload, the duplicate test, motion both ways) and one output's
 // (generation, upscaling, the wait and the copy out), measured on a synthetic moving picture at the real size with a
 // configured engine (left empty afterwards). The seed's method: pm::measure::WarmMedian of kSeedSamples runs.
+// E: Engine (gpu_test passes an Engine whose Wait fails on demand).
 struct GpuCalibration { double meMs = 0, genMs = 0; bool ok = false; };
-inline GpuCalibration CalibrateGpu(Engine& e)
+template <class E> GpuCalibration CalibrateGpu(E& e)
 {
     GpuCalibration cal;
-    // the trial runs in the engine's own reserve (an open stream's slots stay); its pairs run HUD Lock as the stream will
-    // (its cost counts), so the stream's rule and Auto gate start afresh after it
-    struct Trial { Engine& e; Trial(Engine& en) : e(en) { e.SetTrial(true); } ~Trial() { e.SetTrial(false); e.HudReset(); } } trial{ e };
+    // the trial runs in the engine's own reserve (an open stream's slots stay) and with HUD Lock as configured, in a state
+    // of its own (the stream's stays; the seed counts HUD Lock's passes)
+    struct Trial { E& e; bool ok; Trial(E& en) : e(en), ok(e.SetTrial(true)) {} ~Trial() { e.SetTrial(false); } } trial{ e };
+    if (!trial.ok) return cal;
     const Config& c = e.Cfg();
     const int bps = c.bits > 8 ? 2 : 1, cw = (c.width + 1) / 2, ch = (c.height + 1) / 2;
     std::vector<uint8_t> planes[2][3];
@@ -97,6 +122,7 @@ inline GpuCalibration CalibrateGpu(Engine& e)
         const bool ok = p >= 0 && e.Generate(p, 0.5f, 0, out, ticket, err) && e.Wait(ticket, err);
         if (ok) e.Read(out, o);
         const double t2 = now();
+        e.ReleaseOut(out);   // every path frees the reserve (a failed Wait's output too; after Read a no-op)
         if (p >= 0) e.ReleasePair(p);
         if (a >= 0) e.ReleaseSlot(a);
         if (b >= 0) e.ReleaseSlot(b);
@@ -132,9 +158,6 @@ public:
     Cadence cadence;
     Grid grid;
     bool dedup = true, subtitleHold = true;
-    // HUD Lock (pushmpc::hud::Mode: 0 off, 1 on, 2 Auto): applied to the engine before the first frame (Engine::SetHudLock)
-    // when it differs from the engine's Config::hudLock; Engine::Hud() has its state
-    int hudLock = 2;
     // The held-drawing repair (engine/src/HeldFrames.h, as on pushcore): the parts of a frame that are held between two
     // of their drawings (a character on twos over a pan) are laid in from their own pair at their own phase before the
     // frame's pairs are estimated. Needs Dedup (the cadence lookahead 3) and Engine::RepairAvailable(); set by the caller.
@@ -169,7 +192,6 @@ public:
         m_last = s;
         m_kept[s] = { keep, v };
         if (transitionRules) m_thumbs[s] = Thumb::Of(v);
-        if (engine.Cfg().hudLock != hudLock && !engine.SetHudLock(hudLock, err)) { Unkeep(keep); m_kept.erase(s); return false; }
         const int slot = engine.Upload(v, err);
         if (slot < 0) return false;
         bool dup = false;

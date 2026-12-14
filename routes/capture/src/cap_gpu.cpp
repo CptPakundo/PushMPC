@@ -53,17 +53,11 @@ bool GpuPipeline::Open(Vk& vk, const GpuRequest& r, std::string& desc, std::stri
         c.upscaler = uc.kind == pmvs::GpuUpscaler::Nis ? pmvs::gpu::Upscaler::Nis : pmvs::gpu::Upscaler::Fsr;
         c.sharpness = float(uc.kind == pmvs::GpuUpscaler::Nis ? pmvs::kDefaultSharpnessNis : pmvs::kDefaultSharpnessFsr);
     }
-    c.quality = pm::wire::MotionLevel(s.quality);
     c.deviceReadback = !r.hostOut;
     c.sourceSlots = 8; c.outSlots = 6;
-    // motion: the plugin's rule (portable_vs.cpp): Auto = hybrid where the device has NVIDIA optical flow (the flow is one
-    // more block-matcher candidate and the block matcher's SAD picks: measured per block, every pair), else the block
-    // matcher; PortableMotion blocks / nvof / hybrid choose by hand
-    const bool hybrid = s.motion == "hybrid" || s.motion == "auto" || s.motion.empty();
-    c.blockMatcherOnly = s.motion != "nvof" && !hybrid;
-    c.nvofHybrid = hybrid;
-    // HUD Lock inside the engine (every generated frame): --hud-lock, else the setting HudLock (Auto by default)
-    c.hudLock = r.hudLock >= 0 ? r.hudLock : pmvs::hudlock::FromTri(s.hudLock);
+    // quality, motion and HUD Lock as every GPU route (ApplySettings); --hud-lock (a mode) over the setting
+    pmvs::gpu::ApplySettings(c, s.quality, s.motion, s.hudLock);
+    if (r.hudLock >= 0) c.hudLock = r.hudLock;
     m_eng = std::make_shared<pmvs::gpu::Engine>();
     if (!m_eng->Configure(c, ctx, err)) { err = "GPU engine: " + err; m_eng.reset(); return false; }
     m_outW = m_eng->OutWidth(); m_outH = m_eng->OutHeight();

@@ -668,6 +668,8 @@ inline constexpr RouteRow kRouteRows[] = {
     {kRouteMpvMlModule, 71, nullptr, true, nullptr},
     {kRouteMpvMlModule, 73, nullptr, true, nullptr},
     {kRouteMpvApple, 1, nullptr, true, nullptr},
+    {kRouteVlcPortable, 66, nullptr, true, nullptr},
+    {kRouteKodiPortable, 66, "Blocks", true, nullptr},
 };
 
 }  // namespace pm

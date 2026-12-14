@@ -11,6 +11,7 @@
 
 #ifdef PMVS_GPU
 #include "gpu_backend.h"
+#include "../../../../logic/settings/stored.h"   // OfRoute: the motion of the route's data: the motion word of the route's data
 #endif
 #ifdef PMK_PMML
 #include "anime_sr_engine.h"
@@ -84,14 +85,15 @@ public:
         if (const char* d = std::getenv("PUSHMPC_VK_DEVICE")) req.device = d;
         pmvs::gpu::Config c;
         c.width = m_cfg.width; c.height = m_cfg.height; c.bits = m_cfg.bits;
-        c.quality = pm::wire::MotionLevel(m_cfg.quality);
+        // the user's settings as every GPU route; motion: the Kodi route's own word (settings.json, Kodi has no motion setting)
+        pmvs::gpu::ApplySettings(c, m_cfg.quality, pm::stored::OfRoute(pm::kRouteKodiPortable).portableMotion, m_cfg.hudLock);
         c.upscaler = m_cfg.upscaler == 1 ? pmvs::gpu::Upscaler::Nis : m_cfg.upscaler == 2 ? pmvs::gpu::Upscaler::Fsr : pmvs::gpu::Upscaler::None;
         if (c.upscaler != pmvs::gpu::Upscaler::None) { c.outWidth = m_cfg.outWidth; c.outHeight = m_cfg.outHeight; }
         c.sharpness = c.upscaler == pmvs::gpu::Upscaler::Nis ? 0.1f : 0.5f;   // the mpv route's defaults
         c.sourceSlots = 6; c.outSlots = 4;
         c.semiPlanarOut = m_cfg.semiPlanar; c.msbOut = m_cfg.semiPlanar;
         c.importable = m_cfg.external;
-        c.hudLock = pmvs::hudlock::FromTri(m_cfg.hudLock); c.hudFullRange = m_cfg.fullRange;   // HUD Lock inside the engine (every generated frame)
+        c.hudFullRange = m_cfg.fullRange;
         return m_e.Configure(c, req, why);
     }
     std::string Describe() const override

@@ -158,21 +158,32 @@ HudStats Engine::Hud() const
     s.samples = h.samples; s.updates = h.updates; s.composed = h.composed; s.stale = h.stale;
     return s;
 }
-bool Engine::SetHudLock(int mode, std::string& err)
+// the trial (gpu_engine.h): the stream's HUD Lock is parked, the trial's own is set up as configured and freed after it
+bool Engine::SetTrial(bool on)
 {
     Impl& I = *m;
-    if (!I.ctx) { err = "GPU engine: not configured"; return false; }
-    if (I.cfg.hudLock == mode && (I.hud.on || mode == ph::kOff || I.hud.mode == mode)) return true;
-    if (!I.WaitValue(I.value, err)) return false;   // nothing in flight reads the lock's images
-    I.cfg.hudLock = mode;
-    if (!I.HudSetup(err)) return false;
-    if (!I.hud.on) return true;
-    bool ok = true;
-    Impl::Job& j = I.Begin(err, ok);
-    if (!ok) return false;
-    I.ToGeneral(j.cb, I.hud.state.img); I.ToGeneral(j.cb, I.hud.weight.img);
-    const uint64_t v = I.Submit(j, err);
-    return v && I.WaitValue(v, err);
+    if (on == I.trial) return true;
+    I.trial = on;
+    std::string err;
+    if (on) {
+        if (!I.hud.on) return true;
+        I.streamHud = std::move(I.hud);
+        I.hud = Impl::Hud{};
+        if (!I.HudSetup(err)) return false;
+        if (!I.hud.on) return true;
+        bool ok = true;   // the trial's images to the general layout (waits)
+        Impl::Job& j = I.Begin(err, ok);
+        if (!ok) return false;
+        I.ToGeneral(j.cb, I.hud.state.img); I.ToGeneral(j.cb, I.hud.weight.img);
+        const uint64_t v = I.Submit(j, err);
+        return v && I.WaitValue(v, err);
+    }
+    if (!I.streamHud.on) return true;
+    const bool idle = I.WaitValue(I.value, err);   // nothing in flight reads the trial's images
+    I.HudFree();
+    I.hud = std::move(I.streamHud);
+    I.streamHud = Impl::Hud{};
+    return idle;
 }
 std::string Engine::HudLine() const
 {
@@ -180,16 +191,6 @@ std::string Engine::HudLine() const
     std::string s = std::string("HUD Lock: ") + HudModeName(h.mode);
     if (h.mode != ph::kOff && !h.on) s += " (not running: this build has no HUD Lock shaders)";
     return s;
-}
-void Engine::HudReset()
-{
-    Impl::Hud& h = m->hud;
-    h.queue.clear();
-    h.lastA = h.lastB = 0;
-    h.updates = h.samples = h.composed = h.stale = 0;
-    h.countPending = h.movesKnown = false;
-    h.locked = h.moving = h.maxLocked = 0;
-    h.gate.Reset();
 }
 bool Engine::HudRead(std::vector<float>& weights, std::vector<uint16_t>& state, std::string& err)
 {

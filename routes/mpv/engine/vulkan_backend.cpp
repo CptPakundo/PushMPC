@@ -22,7 +22,6 @@
 #include "engine.h"
 #include "gpu_backend.h"
 #include "gpu_engine.h"
-#include "hud_planes.h"   // pmvs::hudlock: HUD Lock's option values (the rule itself runs in the GPU engine)
 #include "platform.h"
 #include "cadence.h"
 #include "subtitle_hold.h"
@@ -101,14 +100,7 @@ public:
         c.deviceReadback = true;
         c.upscaler = uc.kind == GpuUpscaler::Nis ? Upscaler::Nis : uc.kind == GpuUpscaler::Fsr ? Upscaler::Fsr : Upscaler::None;
         if (c.upscaler != Upscaler::None) { c.outWidth = uc.w; c.outHeight = uc.h; }
-        c.quality = pm::wire::MotionLevel(s.quality);
-        // motion: Auto = hybrid (NVIDIA optical flow as one more block-matcher candidate) where the device has the flow
-        // hardware, as the VapourSynth route; blocks / nvof / hybrid by hand (PortableMotion)
-        const std::string mo = s.motion;
-        c.nvofHybrid = mo.empty() || mo == "auto" || mo == "hybrid";
-        c.blockMatcherOnly = mo != "nvof" && !c.nvofHybrid;
-        // HUD Lock (steady logos): option hud_lock (auto / on / off), else the HudLock setting; Auto by default
-        c.hudLock = pmvs::hudlock::FromTri(s.hudLock);
+        ApplySettings(c, s.quality, s.motion, s.hudLock);   // quality, motion, HUD Lock (options over the settings), as every GPU route
         c.hudFullRange = !m_limited;
         if (!m_eng.Configure(c, m_ctx, why)) return false;
         if (!MakePipesOnce(why)) return false;

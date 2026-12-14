@@ -21,7 +21,6 @@
 #include "engine.h"
 #include "gpu_backend.h"
 #include "gpu_engine.h"
-#include "hud_planes.h"   // pmvs::hudlock: HUD Lock's option values (the rule itself runs in the GPU engine)
 #include "platform.h"
 #include "vk_context.h"
 
@@ -48,14 +47,7 @@ public:
         m_w = int(st.width); m_h = int(st.height); m_bits = Ten(m_fmt) ? 10 : 8;
         PortableSettings s = PortableSettingsWith([&](const char* n) { return Opt(o, n); });
         Config c; c.width = m_w; c.height = m_h; c.bits = m_bits;
-        // the zero-copy backend's settings (vulkan_backend.cpp): the quality word's motion level (MotionLevel); motion Auto =
-        // hybrid where the device has NVIDIA's optical flow
-        c.quality = pm::wire::MotionLevel(s.quality);
-        const std::string mo = s.motion;
-        c.nvofHybrid = mo.empty() || mo == "auto" || mo == "hybrid";
-        c.blockMatcherOnly = mo != "nvof" && !c.nvofHybrid;
-        // HUD Lock (steady logos): option hud_lock (auto / on / off), else the HudLock setting; Auto by default
-        c.hudLock = pmvs::hudlock::FromTri(s.hudLock);
+        ApplySettings(c, s.quality, s.motion, s.hudLock);   // quality, motion, HUD Lock (options over the settings), as every GPU route
         c.hudFullRange = st.range == 2;
         DeviceRequest req; req.device = Opt(o, "vulkan_device", "auto"); req.allowCpu = Opt(o, "vulkan_allow_cpu") == "1";
         // the held-drawing repair (region_repair.h, with Dedup on, which is the default): storage source slots, 14 of them

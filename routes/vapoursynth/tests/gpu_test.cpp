@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 #include "gpu_backend.h"
+#include "../../../logic/settings/stored.h"   // OfRoute
 #include "portable_engine.h"
 #include "veyra/portable/Motion.h"
 #include "../../../engine/include/pushmpc/content_detect.h"   // PackedCellsRef / PackedClipRef: the reference for Engine::Tap
@@ -817,7 +818,6 @@ static void TestHudBackend()
     Config c; c.width = W; c.height = H; c.bits = 8; c.hudLock = ph::kOn; c.hudWaitCount = true;
     std::string err;
     if (!hs.Init(K, true, false, c, err)) { CHECK(false, "HUD Lock backend: init: %s", err.c_str()); return; }
-    hs.be.hudLock = ph::kOn;
     for (int64_t n = 0; n < int64_t(N - 4) * K; ++n) {
         Pic o; int kind = 0;
         if (!hs.Get(n, o, kind, err)) { CHECK(false, "HUD Lock backend: frame %lld: %s", (long long)n, err.c_str()); return; }
@@ -846,12 +846,17 @@ static void TestHudBackend()
 }
 
 // the seed's trial during an open stream: the stream holds every slot of its budget and an output; the trial runs in the
-// engine's reserve: it measures, and the stream's slots and output stay (counts, the last slot's pixels)
+// engine's reserve: it measures, and the stream's slots and output stay (counts, the last slot's pixels); a trial whose
+// Wait fails frees its reserve (the next trial measures)
+struct WaitFails : Engine {
+    mutable int fails = 0;
+    bool Wait(uint64_t t, std::string& err) const { const bool ok = Engine::Wait(t, err); if (fails <= 0) return ok; --fails; err = "planted Wait failure"; return false; }
+};
 static void TestTrialReserve()
 {
     Config c; c.width = 320; c.height = 180; c.bits = 8; c.sourceSlots = 4; c.outSlots = 2;
     c.deviceReadback = true;   // ReadRect copies out of source slots (as the mpv route, which seeds during a stream, configures)
-    Engine e;
+    WaitFails e;
     std::string err;
     if (!MakeEngine(e, c, err)) { CHECK(false, "trial: engine: %s", err.c_str()); return; }
     std::vector<uint8_t> pl[3];
@@ -872,24 +877,69 @@ static void TestTrialReserve()
     std::vector<uint8_t> before[3], after[3];
     const bool rb = !held.empty() && e.ReadRect(held.back(), 0, 0, c.width, c.height, before, err);
     const int slots0 = e.FreeSlots(), outs0 = e.FreeOuts();
+    auto hud = [&e](std::vector<float>& w, std::vector<uint16_t>& s) {   // the stream's HUD Lock: counters, gate, weight and state bytes
+        std::string x; const HudStats h = e.Hud(); const bool r = e.HudRead(w, s, x);
+        return std::make_tuple(r && h.available, h.state, h.locked, h.moving, h.samples, h.updates, h.composed, h.stale);
+    };
+    std::vector<float> w0, w1; std::vector<uint16_t> s0, s1;
+    const auto h0 = hud(w0, s0);
     const GpuCalibration cal = CalibrateGpu(e);
+    const auto h1 = hud(w1, s1);
+    CHECK(std::get<0>(h0) && std::get<5>(h0) > 0 && h1 == h0 && w1 == w0 && s1 == s0, "trial: the stream's HUD state stays (updates %llu -> %llu, state bytes %s)",
+          (unsigned long long)std::get<5>(h0), (unsigned long long)std::get<5>(h1), s1 == s0 && w1 == w0 ? "equal" : "differ");
     const bool ra = rb && e.ReadRect(held.back(), 0, 0, c.width, c.height, after, err);
     const bool same = ra && before[0] == after[0] && before[1] == after[1] && before[2] == after[2];
     CHECK(gen && slots0 == 0 && cal.ok && e.FreeSlots() == slots0 && e.FreeOuts() == outs0 && same,
           "trial: an open stream's slots stay (%zu held, trial %s, free slots %d -> %d, outs %d -> %d, pixels %s) %s", held.size(), cal.ok ? "ok" : "failed",
           slots0, e.FreeSlots(), outs0, e.FreeOuts(), same ? "equal" : "differ", err.c_str());
+    e.fails = 1;
+    const bool failed = !CalibrateGpu(e).ok, next = CalibrateGpu(e).ok;
+    CHECK(failed && next, "trial: a failed Wait frees its output (planted failure %s, next trial %s)", failed ? "failed" : "ok", next ? "ok" : "failed");
+    // HUD Lock's passes are in the seed, with the user's setting as every GPU route puts it into Config (ApplySettings):
+    // inside the trial's Generate (after the learn step) its HUD state runs in the setting's mode, with updates unless Off
+    // (a Synthesizer, the engine's own interface, reads it there)
+    struct Probe : Synthesizer {
+        const Engine* e = nullptr; uint64_t updates = 0; int mode = -1;
+        const char* Name() const override { return "probe"; }
+        bool Record(VkCommandBuffer, const PairGpu&, float, const SynthTarget&, std::string&) override { updates = std::max(updates, e->Hud().updates); mode = e->Hud().mode; return true; }
+    };
+    uint64_t upd[3] = {}; int mode[3] = { -1, -1, -1 };   // [0] off, [1] Auto, [2] on
+    for (int tri : { 0, -1, 1 }) {   // the setting: 0 off, -1 Auto, 1 on
+        const int i = tri < 0 ? 1 : tri * 2;
+        Engine he;
+        Config hc = c;
+        ApplySettings(hc, -1, "blocks", tri);
+        auto probe = std::make_shared<Probe>();
+        probe->e = &he;
+        if (MakeEngine(he, hc, err)) { he.SetSynthesizer(probe); CalibrateGpu(he); }
+        upd[i] = probe->updates; mode[i] = probe->mode;
+    }
+    CHECK(upd[0] == 0 && upd[1] > 0 && mode[1] == pushmpc::hud::kAuto && upd[2] > 0 && mode[2] == pushmpc::hud::kOn,
+          "trial: HUD Lock's passes are in the seed (inside the trial: off %llu updates, Auto %llu mode %d, on %llu mode %d)",
+          (unsigned long long)upd[0], (unsigned long long)upd[1], mode[1], (unsigned long long)upd[2], mode[2]);
+    // the routes without a motion setting (Kodi, VLC) take it from their route's data, an option over it; the row's words in any case
+    Config kc = c, vc = c, ac = c;
+    const auto nvof = [](const char* n) { return std::string(std::string(n) == "motion" ? "nvof" : ""); };
+    ApplySettings(kc, -1, pm::stored::OfRoute(pm::kRouteKodiPortable, nvof).portableMotion, -1);
+    ApplySettings(vc, -1, pm::stored::OfRoute(pm::kRouteVlcPortable, nvof).portableMotion, -1);
+    ApplySettings(ac, -1, "Auto", -1);
+    CHECK(!kc.nvofHybrid && !kc.blockMatcherOnly && !vc.nvofHybrid && !vc.blockMatcherOnly && ac.nvofHybrid, "motion from the route data (Kodi %d%d, VLC %d%d, Auto %d)",
+          kc.nvofHybrid, kc.blockMatcherOnly, vc.nvofHybrid, vc.blockMatcherOnly, ac.nvofHybrid);
 }
 
 static void Timings()
 {
-    for (auto [w, h, bits, up, blocks] : { std::tuple{ 1920, 1080, 8, 0, 0 }, std::tuple{ 1920, 1080, 10, 1, 0 }, std::tuple{ 3840, 2160, 10, 0, 0 }, std::tuple{ 3840, 2160, 10, 0, 1 } }) {
-        Config c; c.width = w; c.height = h; c.bits = bits; c.blockMatcherOnly = blocks != 0;
+    // hud: Config::hudLock (0 off, 1 on, 2 Auto): the seed with HUD Lock's passes (an instrument fact, decides nothing)
+    for (auto [w, h, bits, up, blocks, hud] : { std::tuple{ 1920, 1080, 8, 0, 0, 2 }, std::tuple{ 1920, 1080, 8, 0, 0, 0 }, std::tuple{ 1920, 1080, 10, 1, 0, 2 },
+                                               std::tuple{ 3840, 2160, 10, 0, 0, 2 }, std::tuple{ 3840, 2160, 10, 0, 0, 0 }, std::tuple{ 3840, 2160, 10, 0, 0, 1 }, std::tuple{ 3840, 2160, 10, 0, 1, 2 } }) {
+        Config c; c.width = w; c.height = h; c.bits = bits; c.blockMatcherOnly = blocks != 0; c.hudLock = hud;
         if (up) { c.outWidth = 3840; c.outHeight = 2160; c.upscaler = Upscaler::Fsr; }
         Engine e;
         std::string err;
         if (!MakeEngine(e, c, err)) { std::printf("  timing %dx%d: %s\n", w, h, err.c_str()); continue; }
         const GpuCalibration cal = SeedGpu(e);
-        std::printf("  timing %dx%d %d-bit%s: source frame (upload, dedup, motion) %.1f ms, one output %.1f ms%s\n", w, h, bits, up ? " -> 4K FSR1" : "", cal.meMs, cal.genMs,
+        std::printf("  timing %dx%d %d-bit%s, HUD Lock %s: source frame (upload, dedup, motion) %.1f ms, one output %.1f ms%s\n", w, h, bits, up ? " -> 4K FSR1" : "",
+                    hud == 0 ? "off" : hud == 1 ? "on" : "Auto", cal.meMs, cal.genMs,
                     e.OpticalFlowActive() ? " (optical flow)" : " (block matcher)");
         const auto& tm = e.Times();
         if (tm.uploads && tm.pairs) std::printf("    of which: upload %.1f ms, motion %.1f ms (means)\n", tm.uploadMs / double(tm.uploads), tm.meMs / double(tm.pairs));
