@@ -75,8 +75,9 @@ for (const list of Object.values(j.groups)) for (const e of list) {
 
 // literal grep
 const TEXT = /\.(c|cc|cpp|cxx|h|hpp|hxx|inl|m|mm|js|mjs|ts|html|css|json|ps1|psm1|sh|bash|lua|py|xml|in|txt|md|yml|yaml|cmake|rb|nsi|iss|rc|cmd|bat|desktop|plist|toml|ini)$/i;
-// build and bin: local build trees and outputs (configured .rc, CMake caches), never tracked
-const SKIP_DIRS = new Set(['.git', 'node_modules', 'build', 'bin']);
+// build, bin and stage: local build trees and outputs (configured .rc, CMake caches; "pushmpc-install.ps1 stage" writes its
+// default <repo>\stage\PushMPC, copies of the shipped scripts), never tracked
+const SKIP_DIRS = new Set(['.git', 'node_modules', 'build', 'bin', 'stage']);
 const EXEMPT = new Set(['schema/names.json', 'schema/gen.js', 'tests/names_test.js', 'logic/settings/settings_table.h', ...Object.values(gen.OUT)]);
 function literals(tab, strict) {
     const out = [];
