@@ -535,8 +535,9 @@ jobs:
 
   # ruling INTEL-C-1's proof (jobs=intel-probe only): an Intel Mac without Homebrew's mpv and vapoursynth. 1: what the formula
   # would build from source without those two (pass: no llvm, rust, deno, ffmpeg, onnxruntime). 2: mpv's official build and
-  # the R82 x86_64 wheel (scripts/vapoursynth-pin.json mpvMac, portableCi.macosX64), the plugin built against the wheel's
-  # headers, one headless encode of the clip through pushmpc.vpy with VSSCRIPT_PATH (pass: frames in the plugin's log)
+  # the R82 x86_64 wheel (scripts/vapoursynth-pin.json mpvMac, portableCi.macosX64) activated by the pin's activation.config,
+  # the plugin built against the wheel's headers, one headless encode of the clip through pushmpc.vpy with VSSCRIPT_PATH
+  # (pass: frames in the plugin's log)
   intel-probe:
     if: contains(inputs.jobs, 'intel-probe')
     runs-on: macos-15-intel
@@ -590,6 +591,11 @@ jobs:
           vss=$(find "$pkg" -name 'libvsscript*.dylib' | head -n 1); echo "libvsscript: ${vss:-none}"
           [ -n "$vss" ] || { ls -R "$pkg" | head -n 40; echo "::error::no libvsscript*.dylib in the wheel"; exit 1; }
           otool -L "$vss"
+          # the pin's activation.config, run by the runtime's Python with the player's HOME; it exits 0 on its own failures
+          args=(); while IFS= read -r a; do args+=("$a"); done < <(python3 -c 'import json; print("\n".join(json.load(open("scripts/vapoursynth-pin.json"))["activation"]["config"]["args"]))')
+          HOME="$d/home" "$d/venv/bin/python" "${args[@]}"
+          toml="${XDG_CONFIG_HOME:-$d/home/.config}/vapoursynth/vapoursynth.toml"; cat "$toml" || true
+          grep -qF "\"$vss\" =" "$toml" || { echo "::error::activation.config wrote no line for $vss"; exit 1; }
           mkdir -p routes/vapoursynth/third_party/vapoursynth "$pkg/plugins"
           cp "$pkg"/include/VapourSynth4.h "$pkg"/include/VSHelper4.h routes/vapoursynth/third_party/vapoursynth/
           cmake -S routes/vapoursynth -B build -DCMAKE_BUILD_TYPE=Release

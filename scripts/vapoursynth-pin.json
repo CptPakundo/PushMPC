@@ -26,7 +26,11 @@
   },
   "activation": {
     "how": "mpv (shinchiro builds) loads VSScript.dll from the DLL search path, so the folder holding VSScript.dll (R82: lib\\site-packages\\vapoursynth in the install folder) goes on the user's PATH (integrations/mpv/mpv-integration.ps1 -RuntimeOnPath, undone on uninstall). An existing VapourSynth install of the user's is used instead when one is found.",
-    "check": "mpv --vf=help lists 'vapoursynth' (the build has the filter) and VSScript.dll exists in the runtime folder"
+    "check": "mpv --vf=help lists 'vapoursynth' (the build has the filter) and VSScript.dll exists in the runtime folder",
+    "config": {
+      "what": "tells VSScript which Python runs it (R82 installation doc step 3, `vapoursynth config`): the runtime's own Python with these arguments writes vapoursynth.toml in $XDG_CONFIG_HOME or $HOME/.config/vapoursynth (Windows: %APPDATA%\\vapoursynth), one line per libvsscript path, with the Python's path and its file time (src/vsscript/vsscript.cpp readEnvConfig). Every OS: on the Windows portable layout it prints 'No configuration needed!'. Per user, so it runs with the player's HOME; again after the Python or the runtime moves or updates. It exits 0 on its own failures: the check is the toml line for the libvsscript path.",
+      "args": ["-m", "vapoursynth", "config"]
+    }
   },
   "portableCi": {
     "what": "VapourSynth R82 wheels from PyPI (self-contained: libvapoursynth, vspipe, the SDK headers) for the vsplugin-portable CI workflow on Linux and macOS (R3); never installed on a user's machine. Python 3.12+.",
