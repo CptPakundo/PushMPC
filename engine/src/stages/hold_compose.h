@@ -6,8 +6,8 @@
 #include "engine/src/stages/held_state.h"
 #include "engine/src/stages/planner.h"
 #include "engine/src/stages/stage.h"
-#include "pushmpc/src/PushCoreHold.h"   // the compose pass
-#include "pushmpc/src/HoldDefer.h"   // round 6b: the hold compose without a GPU wait on the host's D3D11 context
+#include "engine/src/PushCoreHold.h"   // the compose pass
+#include "engine/src/HoldDefer.h"   // round 6b: the hold compose without a GPU wait on the host's D3D11 context
 #include <atomic>
 #include <map>
 #include <utility>

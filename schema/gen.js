@@ -16,15 +16,15 @@ const path = require('path');
 
 const root = path.resolve(__dirname, '..');
 const OUT = {
-    h: 'pushmpc/include/pushmpc/pm_names.h',
+    h: 'engine/include/pushmpc/pm_names.h',
     ps1: 'scripts/pm_names.ps1',
     sh: 'scripts/pm_names.sh',
-    ch: 'pushmpc/include/pushmpc/pm_names_c.h',
+    ch: 'engine/include/pushmpc/pm_names_c.h',
     cmake: 'cmake/pm_names.cmake',
-    ph: 'pushmpc/include/pushmpc/pm_players.h',   // players table (schema/players.json)
+    ph: 'engine/include/pushmpc/pm_players.h',   // players table (schema/players.json)
     pps1: 'scripts/pm_players.ps1',
     psh: 'scripts/pm_players.sh',
-    comp: 'pushmpc/include/pushmpc/pm_components.h',   // the component list (schema/components.json, round UPD-2)
+    comp: 'engine/include/pushmpc/pm_components.h',   // the component list (schema/components.json, round UPD-2)
     js: 'app/ui/pm_names.js',   // the companion app's pages (classic script: PmNames in the page, module.exports in node)
     jsSet: 'app/ui/pm_settings.js',   // the same for the settings table: the player routes, the page's texts per row and its tabs (PmSettings)
 };
@@ -694,7 +694,7 @@ function genCoreWire(t) {
 // field can carry slices of different gates (implPick: FG picks + the NIS pick on SR)
 function genEabiGates(t) {
     const C = rows(t).filter((x) => x.core.length), gate = (g) => 'Gate::' + (g ? g[0].toUpperCase() + g.slice(1) : 'None');
-    return [`// ${WHEAD}`, '#pragma once', '#include <cstddef>', '#include <cstdint>', '#include "../../pushmpc/include/pushmpc/pushcore_abi.h"', '',
+    return [`// ${WHEAD}`, '#pragma once', '#include <cstddef>', '#include <cstdint>', '#include "../../engine/include/pushmpc/pushcore_abi.h"', '',
         'namespace pushmpc::eabi {', '',
         'enum class Gate : uint8_t { None, Fg, Vfg, Sr, Nr, Flow, Count };   // the graph fact a slice needs (None: always)',
         'struct GateSlice { uint32_t bit; size_t offset; uint32_t mask; Gate gate; };',

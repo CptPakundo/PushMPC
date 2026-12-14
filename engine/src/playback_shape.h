@@ -1,8 +1,8 @@
 // playback_shape.h: the multiplier and the colour mode that play: the core's state (core_state.h) and the egress (stages/egress.h)
 // read it, so it stands without the rest of the core's state
 #pragma once
-#include "pushmpc/src/PushCoreEabi.h"       // E-ABI: the extMask block -> engine values (logic/settings/eabi_rules.h, also checked in auto_test)
-#include "pushmpc/src/PushCoreHdrOut.h"     // PASS-5: the curve record in force + the published output HDR info (one lock)
+#include "engine/src/PushCoreEabi.h"       // E-ABI: the extMask block -> engine values (logic/settings/eabi_rules.h, also checked in auto_test)
+#include "engine/src/PushCoreHdrOut.h"     // PASS-5: the curve record in force + the published output HDR info (one lock)
 #include <cstdint>
 
 namespace pushmpc::core {

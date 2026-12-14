@@ -5,7 +5,7 @@
 #include "engine/src/stages/grain_knobs.h"
 #include "engine/src/stages/quick_vsr_state.h"
 #include "engine/src/stages/stage.h"
-#include "pushmpc/src/PushCoreGrainShaders.h"   // the grain removal stage's shader lists
+#include "engine/src/PushCoreGrainShaders.h"   // the grain removal stage's shader lists
 #include "pushmpc/grain_meter_capture.h"   // P384: the grain meter's tile capture
 #include "pushmpc/grain_meter.h"   // P386: the grain meter's maths on a worker thread (front + back end of the CPU reference)
 #include "pushmpc/PushCoreGrain.h"   // P410: the grain merge on the frame path

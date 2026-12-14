@@ -2,8 +2,8 @@
 #pragma once
 #include "engine/src/core_types.h"
 #include "engine/src/stages/outflow.h"   // Outflow::Vpl: what the outflow reads of VPL
-#include "pushmpc/src/PushCoreIntelVsr.h"
-#include "pushmpc/src/PushCoreZludaVsr.h"   // G11: RTX VSR on AMD RX 7000 / 9000 through ZLUDA (worker process)
+#include "engine/src/PushCoreIntelVsr.h"
+#include "engine/src/PushCoreZludaVsr.h"   // G11: RTX VSR on AMD RX 7000 / 9000 through ZLUDA (worker process)
 #include <optional>
 #include <string>
 

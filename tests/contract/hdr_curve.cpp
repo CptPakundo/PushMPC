@@ -5,7 +5,7 @@
 // (preset list, peak, strength, the "on" flag the pass uses); it is not an independent check of the curve.
 // Needs the engine headers: the contract build requires the engine tree (CMakeLists.txt), so this module never skips.
 #include "logic_test.h"
-#include "../../pushmpc/src/PushCoreHdrResolve.h"
+#include "../../engine/src/PushCoreHdrResolve.h"
 #include <cstdio>
 
 LOGIC_MODULE(hdr_curve) {
