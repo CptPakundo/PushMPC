@@ -14,7 +14,7 @@
 //     Repair    hash every file, re-fetch ONLY the bad or missing ones; a row the user removed (a Repair holds a No) or with no installed /
 //               failed record (Repair never installs) is refused.
 //     Uninstall lists the installed rows that require it; a required row is refused (Repair only); a dependency row is refused by
-//               name while rows installed or wanted on this PC require it ("X is / are needed by: A, B"); listed dependants refuse it unless
+//               name while rows installed or wanted on this PC require it ("Still needed by: A, B"); listed dependants refuse it unless
 //               withDependants (then they go first); an Auto act on a by:user row is refused; files removed, record removed/<by>.
 //     Reinstall remove the files, then Install. Fresh = Reinstall: no row names a data folder of its own yet.
 //   A file still wrong after its fetch -> the row's record failed/<by> with the why. Nothing changes before every file is resolved.
@@ -81,7 +81,7 @@ inline Result Execute(const fs::path& root, const Request& rq, std::span<const I
         if (cat[row].provision == Provision::Dependency) {   // never removed while a row installed or wanted on this PC requires it
             std::vector<std::string> need;
             for (int k = row + 1; k < int(cat.size()); k++) if (update::Requires(cat, k)[row] && (is(k, Status::Installed, false) || is(k, Status::Wanted, false))) need.push_back(cat[k].name);
-            if (!need.empty()) { r.why = cat[row].name + std::string(need.size() == 1 ? " is" : " are") + " needed by: "; for (size_t i = 0; i < need.size(); i++) r.why += (i ? ", " : "") + need[i]; return r; }
+            if (!need.empty()) { r.why = "Still needed by: "; for (size_t i = 0; i < need.size(); i++) r.why += (i ? ", " : "") + need[i]; return r; }
         }
         if (!r.dependants.empty() && !rq.withDependants) { r.why = "required by installed components"; return r; }
         if (rq.by == By::Auto && !is(row, Status::Removed, true) && s.count(cat[row].id) && s.at(cat[row].id).by == By::User) { r.why = "wanted by the user"; return r; }

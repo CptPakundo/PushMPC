@@ -162,8 +162,8 @@ LOGIC_MODULE(components)
         return Execute(d, { Op::Uninstall, "helixsr-common", By::User }, kCatalogue, "{}", disk, net, [](const char*, const std::string&, const std::string&) {}).why; };
     const std::string dep1 = depUn({ { "helixsr-fg", { Status::Installed, By::Auto, "" } } });
     const std::string dep2 = depUn({ { "helixsr-fg", { Status::Installed, By::Auto, "" } }, { "helixsr-fsr4lite", { Status::Wanted, By::User, "" } } });
-    CHECK_EQ(dep1 == "HelixSR common files is needed by: HelixSR frame generation" ? std::string() : "dependency refusal, one row on this PC: got " + dep1, std::string());
-    CHECK_EQ(dep2 == "HelixSR common files are needed by: HelixSR frame generation, HelixSR FSR 4 Lite" ? std::string() : "dependency refusal, rows on this PC only: got " + dep2, std::string());
+    CHECK_EQ(dep1 == "Still needed by: HelixSR frame generation" ? std::string() : "dependency refusal, one row on this PC: got " + dep1, std::string());
+    CHECK_EQ(dep2 == "Still needed by: HelixSR frame generation, HelixSR FSR 4 Lite" ? std::string() : "dependency refusal, rows on this PC only: got " + dep2, std::string());
     std::error_code ec; fs::remove_all(root, ec);
 
     // the plan Setup reads: a GTX 1660 (TU116) on the NVIDIA package wants the DLSS-G port under its chip's unlock; a malformed --gpu is refused
