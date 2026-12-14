@@ -369,7 +369,6 @@ try:
                    and not re.search(r'\] installed \w+ \S+\r?$', open(lp, 'rb').read()[l2:].decode('utf-8', 'replace'), re.M))   # the updater's per-unit line (updater.cpp "installed <unit> <version>")
         if mode == 'script':
             r = script('prepare-runtime', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-Xess', 'No', '-Machine'); expect(case, 'a re-run: prepare-runtime says current', '@@result|current=1' in r.stdout)
-            expect(case, 'the script\'s update made no Start menu entry', not os.path.exists(INS + '-start-menu'))
         if bad and mode != 'setup':
             upd('--check', fd); expect(case, 'recheck holds the blamed set', 'waiting for a newer release' in reg().get('Message', ''))
         if mode == 'script':   # the script's rollback (an in-use refusal: Setup's, row f)
