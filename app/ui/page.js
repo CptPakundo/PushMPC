@@ -17,7 +17,7 @@
     const p = cur(S), v = Object.fromEntries(KEYS.map(k => [k, ch[k]]));
     if (!p.readOnly) return { ...S, note: '', presets: S.presets.map(q => q === p ? { ...q, ...v } : q) };
     let n = 1, name = 'My mix'; while (S.presets.some(q => q.name === name)) name = 'My mix ' + ++n;
-    const { menuOrder, ...own } = p;              // a copy takes no menu place of the built-in's: unset = after the built-ins (data)
+    const { menuOrder, listed, ...own } = p;      // a copy is the user's own preset: no menu place (unset = after the built-ins, data), listed
     const c = { ...own, ...v, id: 'my-' + Date.now().toString(36) + n, name, readOnly: false, basedOn: p.basedOn || p.id };
     return { presets: [...S.presets, c], sel: c.id, note: 'Saved as a copy: ' + name };
   }
