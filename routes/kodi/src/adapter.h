@@ -28,9 +28,9 @@ extern "C" {
 #include "tonemap.h"
 #include "kodi_engine.h"
 #include "../../../logic/auto/anime_sr.h"   // the anime upscalers: models, costs, Auto's pick
-#include "../../../filter/src/PushMpcAnimeKeepUp.h"   // ... whether Auto's pick keeps up here, what runs when not
-#include "../../../pushmpc/include/pushmpc/content_detect.h"   // what the picture is, interlacing: measured, never from names or flags
-#include "../../../pushmpc/include/pushmpc/interlace_verdict.h"   // interlacing and telecine (2:3 pulldown) on the same frames
+#include "../../dshow/src/PushMpcAnimeKeepUp.h"   // ... whether Auto's pick keeps up here, what runs when not
+#include "../../../engine/include/pushmpc/content_detect.h"   // what the picture is, interlacing: measured, never from names or flags
+#include "../../../engine/include/pushmpc/interlace_verdict.h"   // interlacing and telecine (2:3 pulldown) on the same frames
 #if defined(PUSHMPC_CONTENT_MODEL) && PUSHMPC_CONTENT_MODEL
 #include "pushmpc/content_model.h"   // the image model behind it (pmml)
 #endif

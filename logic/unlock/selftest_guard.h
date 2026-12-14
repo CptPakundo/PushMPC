@@ -4,7 +4,7 @@
 //   no record, or another card / driver / port version's  -> Start: this process owns the test now
 //   this key, owner process alive (this process or another) -> Wait: no own test and no crash record; the owner records
 //   this key, owner gone (or an old record without a pid)   -> Crash: the earlier self-test ended its player process
-// pushmpc/include/pushmpc/unlocks.h (GuardOpen) keeps one owner per process per unlock; filter/tools/auto_test checks these rows.
+// engine/include/pushmpc/unlocks.h (GuardOpen) keeps one owner per process per unlock; routes/dshow/tools/auto_test checks these rows.
 #pragma once
 #include <cstdint>
 #include <cwchar>

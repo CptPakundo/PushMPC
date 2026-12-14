@@ -1,5 +1,5 @@
 // pm::step, the admission window: the evidence one 250 ms window gives (delivery counts, the screen gate, the swap and grace
-// excuses; moved whole from filter/src/PushMpcAdmission.h) and the pure step that classifies it (Classify: late, grace, excused,
+// excuses; moved whole from routes/dshow/src/PushMpcAdmission.h) and the pure step that classifies it (Classify: late, grace, excused,
 // judged). No clock, lock, log or thread: the host fills WindowFacts and carries out what comes back.
 #pragma once
 #include <algorithm>

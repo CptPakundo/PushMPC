@@ -1,5 +1,5 @@
 {
-  "note": "Slang (shader-slang/slang, Apache-2.0 WITH LLVM-exception): build-time only, on CI, to compile the cut guard's HLSL (vsplugin/engines/nvidia-linux/shaders) to CUDA for the Linux / Windows-on-Arm nvidia backend. Never shipped to users.",
+  "note": "Slang (shader-slang/slang, Apache-2.0 WITH LLVM-exception): build-time only, on CI, to compile the cut guard's HLSL (engines/nvidia-linux/shaders) to CUDA for the Linux / Windows-on-Arm nvidia backend. Never shipped to users.",
   "version": "2026.23.1",
   "linux_x86_64": {
     "url": "https://github.com/shader-slang/slang/releases/download/v2026.23.1/slang-2026.23.1-linux-x86_64.tar.gz",

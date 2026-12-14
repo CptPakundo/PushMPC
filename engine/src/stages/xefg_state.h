@@ -1,7 +1,7 @@
 // xefg_state.h: the state of XeSS frame generation behind the graph
 #pragma once
 #include "engine/src/core_types.h"
-#include "pushmpc/src/PushCoreXess.h"   // G10: XeSS frame generation (headless swap chain) and XeSS SR
+#include "engine/src/PushCoreXess.h"   // G10: XeSS frame generation (headless swap chain) and XeSS SR
 #include "veyra/pipeline/PushMpcCutGuard.h" // the cut guard of the XeFG route (pushcore's own, on the real frames it hands XeFG)
 
 namespace pushmpc::core {

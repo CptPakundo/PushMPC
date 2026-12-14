@@ -17,21 +17,21 @@ releases are made. For using PushMPC, see the [README](../README.md) and the [us
 
 | Folder | What |
 |---|---|
-| `pushmpc/` | **pushcore**: the engine (Veyra with PushMPC changes) behind a C interface, built inside the engine's CMake tree. The engine is Veyra at the tag pinned in `scripts/engine-pin.json` plus one patch, `patches/engine/`, that carries PushFPS's engine parts (PushFlow frame generation, NIS sharpening, HUD and subtitle hold) and PushMPC's changes |
-| `filter/` | the DirectShow filter for MPC-HC, MPC-BE and PotPlayer (settings page, on-screen status, Auto) |
-| `vsplugin/` | `pushmpc.Enhance`, the VapourSynth filter for the mpv family, with its backends: pushcore (Windows), NVIDIA Video Effects (Linux), the portable CPU and Vulkan engines, the ML backend (pmml), Apple VideoToolbox |
-| `mpvnative/` | the native mpv route: `vf_pushmpc` in PushMPC's own mpv build (Windows) and a runtime hook for distro mpv and Plex's libmpv (Linux, Windows proxy, macOS) |
-| `vlcplugin/` | the VLC 3 module (Windows, Linux, macOS) |
-| `kodiaddon/` | `inputstream.pushmpc`, the Kodi 21/22 add-on |
+| `engine/` | **pushcore**: the engine (Veyra with PushMPC changes) behind a C interface, built inside the engine's CMake tree. The engine is Veyra at the tag pinned in `scripts/engine-pin.json` plus one patch, `patches/engine/`, that carries PushFPS's engine parts (PushFlow frame generation, NIS sharpening, HUD and subtitle hold) and PushMPC's changes |
+| `routes/dshow/` | the DirectShow filter for MPC-HC, MPC-BE and PotPlayer (settings page, on-screen status, Auto) |
+| `routes/vapoursynth/` | `pushmpc.Enhance`, the VapourSynth filter for the mpv family, with its backends: pushcore (Windows), NVIDIA Video Effects (Linux), the portable CPU and Vulkan engines (`engines/`), the ML backend (pmml), Apple VideoToolbox |
+| `routes/mpv/` | the native mpv route: `vf_pushmpc` in PushMPC's own mpv build (Windows) and a runtime hook for distro mpv and Plex's libmpv (Linux, Windows proxy, macOS) |
+| `routes/vlc/` | the VLC 3 module (Windows, Linux, macOS) |
+| `routes/kodi/` | `inputstream.pushmpc`, the Kodi 21/22 add-on |
 | `pmml/` | the ML runtime layer for PushFlow (ONNX Runtime with the best execution provider per GPU, or ncnn on Vulkan) |
-| `installer/`, `updater/`, `scripts/` | Setup (`PushMPC-Setup.exe`), `PushMpcUpdater.exe`, the PowerShell installer and helpers |
+| `app/installer/`, `app/updater/`, `scripts/` | Setup (`PushMPC-Setup.exe`), `PushMpcUpdater.exe`, the PowerShell installer and helpers |
 | `integrations/` | Linux `setup.sh` / `install.sh`, mpv configuration writers, the IINA bridge |
 | `packaging/` | the Linux tarball, the Homebrew formula, AUR, Scoop and winget manifests |
 | `tests/` | cross-component tests |
 
 Auto's rules (multiplier from the GPU's measured 95th-percentile cost and the display cadence or VRR, then quality,
 upscaling with the time left; Neural Rendering only when the user turns it on) are the same on every route;
-`filter\build\auto_test.exe` prints Auto's decisions for sample sources and displays without a GPU.
+`routes\dshow\build\auto_test.exe` prints Auto's decisions for sample sources and displays without a GPU.
 
 ## Building on Windows
 
@@ -57,7 +57,7 @@ Tools: Visual Studio 2022 or newer with C++ (found with vswhere; `PUSHMPC_VS` ov
     scripts\build-pushmpc.cmd contract        (logic_test.exe: the contract checks of every logic/ and platform/ module)
     scriptsuild-pushmpc.cmd installer       (PushMPC-Setup.exe without components: repair, update, uninstall only)
     scripts\build-pushmpc.cmd bridge | stub   (pm_pushcore.dll, the portable bridge, with its tests | the test stand-in for pushcore.dll)
-    updater\build.cmd                         (PushMpcUpdater.exe; developer build: unsigned feeds allowed)
+    app\updater\build.cmd                         (PushMpcUpdater.exe; developer build: unsigned feeds allowed)
     powershell -File scripts\pushmpc-install.ps1 stage
     powershell -File scripts\pushmpc-install.ps1 install -DryRun            (shows the download of Veyra's package)
     powershell -File scripts\pushmpc-install.ps1 package                    (release\: PushMPC-Setup.exe, zips, release.json + .sig)
@@ -81,7 +81,7 @@ on each configure and in CI.
 `package` builds Setup itself (`scripts\build-pushmpc.cmd installer` with the payload; `-NoSetup` skips it) and signs `release.json` with
 `-SigningKey <xml>`, the environment variable `PUSHMPC_SIGNING_KEY` (the key's XML text) or
 `deps\signing\release-private.xml`. A release build of the updater: `set PUSHMPC_UPDATER_CMAKE_ARGS=-DPUSHMPC_UPDATER_DEV=OFF`
-before `updater\build.cmd`. Code signing of the exes: set `PUSHMPC_CODESIGN` (see [release model](release-model.md#signing)).
+before `app\updater\build.cmd`. Code signing of the exes: set `PUSHMPC_CODESIGN` (see [release model](release-model.md#signing)).
 
 Test switches that keep a test install away from your real one: `pushmpc-install.ps1 install|uninstall -InstallDir <scratch>
 -NoMpcHc -NoRegister -NoTask -KeepSettings`; `PushMPC-Setup.exe --sandbox --install-dir <scratch>` (the same, plus its own
@@ -94,7 +94,7 @@ Apps entry "PushMPC-Sandbox" and settings key `Software\PushMPC-Sandbox`); `Push
     powershell -File scripts\new-signing-key.ps1
 
 writes the private key to `deps\signing\release-private.xml` (git-ignored; keep a backup somewhere safe: an updater in
-the field trusts only this key's public half) and the public key to `updater\release-key.xml`, which is committed and
+the field trusts only this key's public half) and the public key to `app\updater\release-key.xml`, which is committed and
 built into the updater. For GitHub Actions, copy the private XML's text into the repository secret
 `PUSHMPC_SIGNING_KEY`. Replacing the key later means every installed updater refuses new releases until it is updated
 with a release signed by the old key that ships the new public key.
@@ -177,7 +177,7 @@ DLSS-G. `pushmpc-install.ps1 stage` records it in the core manifest (`nvof=1` or
 resource has `PushCoreFeatures` = `nvof` or `no-nvof`), and `stage -RequireNvof` refuses a core without it. The
 headers are never published.
 
-Environment overrides: `PUSHMPC_DEPS`, `PUSHMPC_PUSHFPS_SRC`, `PUSHMPC_BUILD_DIR`. `filter\build\auto_test.exe` prints
+Environment overrides: `PUSHMPC_DEPS`, `PUSHMPC_PUSHFPS_SRC`, `PUSHMPC_BUILD_DIR`. `routes\dshow\build\auto_test.exe` prints
 the Auto decisions for a few sources and displays (no GPU needed).
 
 Before publishing anything: `scripts\check-public.ps1` (needs a local `scripts\check-public.patterns.local`, never
@@ -204,7 +204,7 @@ Setup (`PushMPC-Setup.exe`) runs `scripts/pushmpc-install.ps1 install` from its 
   adds a download the first install did not have. `-Pmml Yes` / `-PlexSwap Yes` ask for one explicitly.
 - **Plex:** two routes, never both (state `plexNative` / `plexSwap`). First the proxy: the optional `plexnative`
   component (mpv.yml's `plexnative` artifact: proxy `avfilter-8.dll`, `pushmpc-avfilter-8.*.dll`,
-  `pushmpc_engine.dll`, staged with `-PlexNative`) installed by `mpvnative/install/pushmpc-plex-native.ps1 install -Json
+  `pushmpc_engine.dll`, staged with `-PlexNative`) installed by `routes/mpv/install/pushmpc-plex-native.ps1 install -Json
   -AllowBoth` (elevated once), which renames Plex's `avfilter-8.dll`, writes its own `mpv.conf` block and self-tests
   through Plex's own libmpv; mpv-integration then leaves that Plex alone. If the self-test fails, the proxy is
   uninstalled and `scripts/pushmpc-plex.ps1` replaces Plex's `libmpv-2.dll` with a VapourSynth-enabled libmpv
@@ -215,13 +215,13 @@ Setup (`PushMPC-Setup.exe`) runs `scripts/pushmpc-install.ps1 install` from its 
   PushMPC's block and `tls-ca-file=<Plex>\resources\cacert.pem` into Plex's `mpv.conf`. Uninstall reverses whichever
   ran. `-PlexSwap No` declines both; `PUSHMPC_TEST_PLEX_PROXY=fail` forces the fallback in tests.
 - **Plex on Linux (Flathub):** the tarball's `plex/` holds `pushmpc_preload.so` and `pushmpc-plex-selftest` (built in
-  the release's manylinux job from `mpvnative/hook/pushmpc_preload.c` and `libmpv_host.c`), `pushmpc-plex-linux.sh`, and
+  the release's manylinux job from `routes/mpv/hook/pushmpc_preload.c` and `libmpv_host.c`), `pushmpc-plex-linux.sh`, and
   symlinks to the native hook's `libpushmpc-avfilter-8.*.so` and `libpushmpc_engine.so` (`PUSHMPC_PLEX_DIR` for
   make-tarball.sh). setup.sh runs `pushmpc-plex-linux.sh install --from plex --json` when a Plex Flatpak is installed;
   a target that is not `installed` is uninstalled again; state `plex`. Snap Plex is skipped.
 - **VLC, Kodi:** optional `vlc` and `kodi` components (`stage -VlcPlugin`, `-KodiPackage`), installed by
-  `vlcplugin/install/pushmpc-vlc.ps1` and `kodiaddon/install/install.ps1` when the player is found.
-- **Linux mpv:** `setup.sh` tries the native hook first (`mpvnative/install/pushmpc-native.sh`); when it does not activate
+  `routes/vlc/install/pushmpc-vlc.ps1` and `routes/kodi/install/install.ps1` when the player is found.
+- **Linux mpv:** `setup.sh` tries the native hook first (`routes/mpv/install/pushmpc-native.sh`); when it does not activate
   in the distro's mpv, the VapourSynth route (`install.sh`) is used instead, never both.
 - **Capture mode:** `scripts/pushmpc-capture.ps1` installs its own PushFPS into `%LOCALAPPDATA%\PushMPC\capture\PushFPS`
   (PushFPS's installer with `-InstallDir`, `-NoShortcuts` and its own TEMP), so logs, caches and `runtime_local` stay in

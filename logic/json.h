@@ -1,4 +1,4 @@
-// logic/json.h - the repo's one JSON reader/escaper (moved verbatim from updater/src/common/pm_release.cpp, P1).
+// logic/json.h - the repo's one JSON reader/escaper (moved verbatim from app/updater/src/common/pm_release.cpp, P1).
 // Pure code: no OS, no I/O. Users: the updater/installer (release manifests, GitHub API) and logic/auto/policy.h.
 // Lenient by design (duplicate keys and number syntax are the caller's checks); strict callers check those themselves.
 #pragma once
