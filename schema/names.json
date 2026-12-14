@@ -94,7 +94,7 @@
     "files": ["state.json", "state.json.new", "pending.json", "pending.json.new", "pending.json.tmp", "auto-plan.json", "recheck-declined.txt",
       "components-state.json", "components-state.json.new", "components-state.json.bak", "components-state.lock"],
     "handSites": { "scripts/pushmpc-libmpv.ps1": 1, "scripts/pushmpc-plex.ps1": 1,
-      "scripts/test-autoplan.ps1": 2, "scripts/test-mpcbe-install.ps1": 2, "scripts/test-mpv-install.ps1": 1, "tests/e2e/updater-sandbox.py": 14 }
+      "scripts/test-autoplan.ps1": 2, "scripts/test-mpcbe-install.ps1": 2, "tests/e2e/updater-sandbox.py": 14 }
   },
   "ship": {
     "note": "what travels with the installer into every package's folder (Setup's staging and the release folder; pm_names.ps1 $PmShipFiles, $PmShipFolder): paths from scripts/, laid out flat; gen.js fails on a missing file and when the pin data the updater reads (pins.json, in the pins row's folder) is not here",

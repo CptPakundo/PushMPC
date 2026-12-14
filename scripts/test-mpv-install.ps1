@@ -9,6 +9,7 @@
 #>
 $ErrorActionPreference = 'Stop'
 $script = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'pushmpc-install.ps1'
+. (Join-Path (Split-Path -Parent $script) 'pm_names.ps1')   # the names table beside it ($PmInstallRoot)
 $tmp = Join-Path $env:TEMP ("PushMPC-MpvTest-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $stage = Join-Path $tmp 'stage'; $root = Join-Path $tmp 'root'
 $inst = Join-Path $root 'AppData\Local\PushMPC'
@@ -30,7 +31,7 @@ function Run([string]$action, [string[]]$more = @()) {
 }
 function Hash([string]$p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
 function Snapshot { Get-ChildItem -LiteralPath $root -Recurse -File -Force | Sort-Object FullName | ForEach-Object { "$($_.FullName.Substring($root.Length))=$(Hash $_.FullName)" } }
-function StateProp([string]$n) { $p = Join-Path $inst 'state.json'; if (-not (Test-Path $p)) { return $null }; $s = Get-Content $p -Raw | ConvertFrom-Json; if ($s.PSObject.Properties[$n]) { $s.$n } else { $null } }
+function StateProp([string]$n) { $p = Join-Path $inst $PmInstallRoot.kStateJson; if (-not (Test-Path $p)) { return $null }; $s = Get-Content $p -Raw | ConvertFrom-Json; if ($s.PSObject.Properties[$n]) { $s.$n } else { $null } }
 try {
     New-Item -ItemType Directory -Force $root | Out-Null
     $fakeDll = Join-Path $tmp 'pushmpc_vs.dll'; [IO.File]::WriteAllText($fakeDll, 'fake plugin')
