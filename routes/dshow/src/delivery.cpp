@@ -360,7 +360,7 @@ void CPushMpcFilter::DelivererLoop()
     struct QpSnap { int drawn = -1, dropped = -1; uint64_t delGen = 0, dropGen = 0, raw = 0, held = 0; };
     QpSnap qpLast;
     int64_t qpQpc = 0; uint32_t qpSwap = m_trSwapId.load(); int qpLevel = m_fgLevel.load(); bool qpFailLogged = false;
-    pm::ProbeTotals probeRun;   // OSD-M7g: the present probe over this run, one log line at its end (support + the hide-rule fractions)
+    pm::ProbeTotals probeRun; bool probeRan = m_probeHeld;   // OSD-M7g: the present probe over this run, one log line at its end (support + the hide-rule fractions)
     IBaseFilter* vrIdOf = nullptr; pm::mpcvr::Identity vrId;   // the renderer's module + version, read again only when the renderer changes
     auto qualPoll = [&](const char* why) {
         ComPtr<IBaseFilter> d = m_down;
@@ -370,7 +370,12 @@ void CPushMpcFilter::DelivererLoop()
         if (d.Get() != vrIdOf) { vrIdOf = d.Get(); vrId = pm::mpcvr::Identify(d.Get()); }   // OSD-M7e: MPC-VR's tone map as it runs (the Picture row)
         { ComPtr<IVideoRenderer> vr; m_osdSide.vrToneMap = d && SUCCEEDED(d.As(&vr)) ? pm::mpcvr::HdrToneMapNow<Settings_t>(vr, vrId) : 0; }
         OAHWND own = 0;   // OSD-T3: the renderer's present timing on the Stats view only (its chain presents into the owner window or a child)
-        if (ComPtr<IVideoWindow> vw; m_appliedSettings.Read(pm::OsdLookOf).stats && d && SUCCEEDED(d.As(&vw)) && SUCCEEDED(vw->get_Owner(&own)) && own && !m_probeHeld.exchange(true)) pm::PresentProbe::Hold();
+        const bool stats = m_appliedSettings.Read(pm::OsdLookOf).stats;   // S37: taken and given back with the settings in play (pm::ProbeFollow)
+        if (ComPtr<IVideoWindow> vw; stats && d && SUCCEEDED(d.As(&vw))) vw->get_Owner(&own);
+        if (const pm::ProbeStep st = pm::ProbeFollow(stats, own != 0, m_probeHeld); st != pm::ProbeStep::None) {
+            m_probeHeld = st == pm::ProbeStep::Hold; probeRan = probeRan || m_probeHeld;
+            if (m_probeHeld) pm::PresentProbe::Hold(); else pm::PresentProbe::Release();
+        }
         if (m_probeHeld) probeRun.Add(pm::PresentProbe::Poll(HWND(own), m_leadHz));
         if (!d || FAILED(d->QueryInterface(IID_IQualProp, reinterpret_cast<void**>(qp.GetAddressOf()))) || !qp || FAILED(qp->get_FramesDrawn(&drawn)) || FAILED(qp->get_FramesDroppedInRenderer(&dropped))) {
             if (!qpFailLogged) { qpFailLogged = true; Log("renderer IQualProp: not available on the downstream filter (log-only poll off for now)"); }
@@ -603,7 +608,7 @@ void CPushMpcFilter::DelivererLoop()
         it = {};
     }
     if (have && it.sample) it.sample->Release();
-    if (m_probeHeld) Log(pm::ProbeSummary(probeRun));
+    if (probeRan) Log(pm::ProbeSummary(probeRun));
     if (m_csv) fflush(m_csv);
     if (hAvrt) AvRevertMmThreadCharacteristics(hAvrt);
     timeEndPeriod(1);

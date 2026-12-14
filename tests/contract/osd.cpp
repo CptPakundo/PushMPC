@@ -28,6 +28,13 @@ LOGIC_MODULE(osd)
         Settings off{}; off.osd = OsdMode::Off; Settings on = off; on.osd = OsdMode::Always; on.osdDetail = OsdDetail::Stats; on.osdCorner = OsdCorner::TopRight;
         InPlay p; p.Take(off); const OsdLook was = p.Read(OsdLookOf); p.Take(on); const OsdLook now = p.Read(OsdLookOf);
         CHECK(!was.on && !was.stats && now.on && now.always && now.stats && now.right && "S36 OSD look");
+        // S37: the present probe follows the look at each poll: Stats on without a window (nothing), on (taken), on, off (given back), off, on
+        std::string steps; bool held = false;
+        for (const auto& [s, win] : { std::pair(on, false), std::pair(on, true), std::pair(on, true), std::pair(off, true), std::pair(off, true), std::pair(on, true) }) {
+            p.Take(s); const ProbeStep k = ProbeFollow(p.Read(OsdLookOf).stats, win, held);
+            held = k == ProbeStep::None ? held : k == ProbeStep::Hold; steps += "NHR"[int(k)];
+        }
+        CHECK(steps == "NHNRNH" && "S37 probe follows Stats");
     }
     Gpu nv;   // RTX 50 (default)
     Gpu amd; amd.family = kRdna4; amd.name = L"Radeon";
