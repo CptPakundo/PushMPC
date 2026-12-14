@@ -189,8 +189,10 @@ public:
     int FreeSlots() const;   // the stream's (the trial reserve is not counted)
     // the trial reserve (CalibrateGpu: two uploads, one pair, one output), made at Configure beside the stream's budget:
     // while on, Upload / Estimate / Generate / Real take only from it, so a trial during an open stream leaves the stream's
+    // slots alone; HUD Lock runs in a state of its own (as Config::hudLock), so the trial counts its passes. false: the
+    // trial's HUD Lock could not be set up (the trial fails)
     static constexpr int kTrialSlots = 2, kTrialPairs = 1, kTrialOuts = 1;
-    void SetTrial(bool on);
+    bool SetTrial(bool on);
 
     // motion between two uploaded pictures, both directions (waits for the GPU: the cut decision needs its measures);
     // prevPair: the pair before (its fields are the temporal predictors), or -1. The pair's index, or -1.

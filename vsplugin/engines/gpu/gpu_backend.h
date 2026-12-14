@@ -52,9 +52,10 @@ struct GpuCalibration { double meMs = 0, genMs = 0; bool ok = false; };
 template <class E> GpuCalibration CalibrateGpu(E& e)
 {
     GpuCalibration cal;
-    // the trial runs in the engine's own reserve (an open stream's slots stay); HUD Lock does not learn its pairs (the
-    // stream's HUD state stays; the seed leaves HUD Lock's passes out, the live measurement counts them)
-    struct Trial { E& e; Trial(E& en) : e(en) { e.SetTrial(true); } ~Trial() { e.SetTrial(false); } } trial{ e };
+    // the trial runs in the engine's own reserve (an open stream's slots stay) and with HUD Lock as configured, in a state
+    // of its own (the stream's stays; the seed counts HUD Lock's passes)
+    struct Trial { E& e; bool ok; Trial(E& en) : e(en), ok(e.SetTrial(true)) {} ~Trial() { e.SetTrial(false); } } trial{ e };
+    if (!trial.ok) return cal;
     const Config& c = e.Cfg();
     const int bps = c.bits > 8 ? 2 : 1, cw = (c.width + 1) / 2, ch = (c.height + 1) / 2;
     std::vector<uint8_t> planes[2][3];

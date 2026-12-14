@@ -476,7 +476,6 @@ bool Engine::Configure(const Config& c, std::shared_ptr<Context> ctx, std::strin
 }
 
 int Engine::FreeSlots() const { int n = 0; for (int i = 0; i < m->nSlots; ++i) n += m->slots[size_t(i)].used ? 0 : 1; return n; }
-void Engine::SetTrial(bool on) { m->trial = on; }
 void Engine::ReleaseSlot(int slot)
 {
     if (slot < 0 || slot >= int(m->slots.size())) return;
@@ -815,10 +814,10 @@ int Engine::EstimateBegin(int slotA, int slotB, int prevPair, std::string& err)
     pr.t0 = t0;
     pr.used = true; pr.a = slotA; pr.b = slotB;
     // HUD Lock: the pair joins the queue of pairs to learn (each newer real frame once, in order; learned when its
-    // first generated frame is made). A pair estimated again (the same B), RepairSlot's own or the trial's (SetTrial: an
-    // open stream's HUD state stays) is not learned.
+    // first generated frame is made). A pair estimated again (the same B) or RepairSlot's own is not learned (a trial's
+    // is, into the trial's own state: SetTrial).
     pr.hudB = 0;
-    if (I.hud.on && !I.hud.internal && !I.trial) {
+    if (I.hud.on && !I.hud.internal) {
         const uint64_t a = I.slots[size_t(slotA)].serial, b = I.slots[size_t(slotB)].serial;
         pr.hudB = b;
         if (b > I.hud.lastB && (I.hud.queue.empty() || b > I.hud.queue.back().b)) I.hud.queue.push_back({ a, b, slotA, slotB });

@@ -894,18 +894,39 @@ static void TestTrialReserve()
     e.fails = 1;
     const bool failed = !CalibrateGpu(e).ok, next = CalibrateGpu(e).ok;
     CHECK(failed && next, "trial: a failed Wait frees its output (planted failure %s, next trial %s)", failed ? "failed" : "ok", next ? "ok" : "failed");
+    // HUD Lock's passes are in the seed: inside the trial's Generate (after the learn step) its HUD state has updates
+    // with HUD Lock Auto, none with Off (a Synthesizer, the engine's own interface, reads it there)
+    struct Probe : Synthesizer {
+        const Engine* e = nullptr; uint64_t updates = 0;
+        const char* Name() const override { return "probe"; }
+        bool Record(VkCommandBuffer, const PairGpu&, float, const SynthTarget&, std::string&) override { updates = std::max(updates, e->Hud().updates); return true; }
+    };
+    uint64_t seen[2] = {};
+    for (int mode : { 0, 2 }) {
+        Config hc = c; hc.hudLock = mode;
+        Engine he;
+        auto probe = std::make_shared<Probe>();
+        probe->e = &he;
+        if (MakeEngine(he, hc, err)) { he.SetSynthesizer(probe); CalibrateGpu(he); }
+        seen[mode / 2] = probe->updates;
+    }
+    CHECK(seen[0] == 0 && seen[1] > 0, "trial: HUD Lock's passes are in the seed (updates inside the trial: off %llu, Auto %llu)",
+          (unsigned long long)seen[0], (unsigned long long)seen[1]);
 }
 
 static void Timings()
 {
-    for (auto [w, h, bits, up, blocks] : { std::tuple{ 1920, 1080, 8, 0, 0 }, std::tuple{ 1920, 1080, 10, 1, 0 }, std::tuple{ 3840, 2160, 10, 0, 0 }, std::tuple{ 3840, 2160, 10, 0, 1 } }) {
-        Config c; c.width = w; c.height = h; c.bits = bits; c.blockMatcherOnly = blocks != 0;
+    // hud: Config::hudLock (0 off, 1 on, 2 Auto): the seed with HUD Lock's passes (an instrument fact, decides nothing)
+    for (auto [w, h, bits, up, blocks, hud] : { std::tuple{ 1920, 1080, 8, 0, 0, 2 }, std::tuple{ 1920, 1080, 8, 0, 0, 0 }, std::tuple{ 1920, 1080, 10, 1, 0, 2 },
+                                               std::tuple{ 3840, 2160, 10, 0, 0, 2 }, std::tuple{ 3840, 2160, 10, 0, 0, 0 }, std::tuple{ 3840, 2160, 10, 0, 0, 1 }, std::tuple{ 3840, 2160, 10, 0, 1, 2 } }) {
+        Config c; c.width = w; c.height = h; c.bits = bits; c.blockMatcherOnly = blocks != 0; c.hudLock = hud;
         if (up) { c.outWidth = 3840; c.outHeight = 2160; c.upscaler = Upscaler::Fsr; }
         Engine e;
         std::string err;
         if (!MakeEngine(e, c, err)) { std::printf("  timing %dx%d: %s\n", w, h, err.c_str()); continue; }
         const GpuCalibration cal = SeedGpu(e);
-        std::printf("  timing %dx%d %d-bit%s: source frame (upload, dedup, motion) %.1f ms, one output %.1f ms%s\n", w, h, bits, up ? " -> 4K FSR1" : "", cal.meMs, cal.genMs,
+        std::printf("  timing %dx%d %d-bit%s, HUD Lock %s: source frame (upload, dedup, motion) %.1f ms, one output %.1f ms%s\n", w, h, bits, up ? " -> 4K FSR1" : "",
+                    hud == 0 ? "off" : hud == 1 ? "on" : "Auto", cal.meMs, cal.genMs,
                     e.OpticalFlowActive() ? " (optical flow)" : " (block matcher)");
         const auto& tm = e.Times();
         if (tm.uploads && tm.pairs) std::printf("    of which: upload %.1f ms, motion %.1f ms (means)\n", tm.uploadMs / double(tm.uploads), tm.meMs / double(tm.pairs));
