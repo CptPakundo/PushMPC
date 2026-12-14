@@ -3,7 +3,6 @@
   "version": 1,
   "feedSchema": 3,
   "pins": "filter",
-  "store": "components-state",
   "enums": {
     "kind": ["built", "fetched"],
     "variant": ["none", "vendor"],

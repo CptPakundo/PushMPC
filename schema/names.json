@@ -88,6 +88,12 @@
       { "id": "kProductName", "value": "PushMPC", "rename": "PushMP", "grep": "strict", "note": "ProductName and FileDescription of the updater and setup resources (N9)" }
     ]
   },
+  "installRoot": {
+    "note": "the files PushMPC writes directly in its install root, by exact name: Setup's uninstall removes exactly these (pm_names.ps1 $PmInstallFiles); store = the component store's base name (catalogue.h kStateFile, kLockFile; its writer adds .new and .bak)",
+    "store": "components-state",
+    "files": ["state.json", "state.json.new", "pending.json", "pending.json.new", "auto-plan.json", "recheck-declined.txt",
+      "components-state.json", "components-state.json.new", "components-state.json.bak", "components-state.lock"]
+  },
   "env": {
     "prefix": "PUSHMPC_",
     "rename": "PUSHMP_",

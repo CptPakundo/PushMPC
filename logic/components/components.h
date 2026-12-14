@@ -15,7 +15,7 @@
 //           added it, not fetched yet. Save is its one writer (the text goes to .new, the previous file is kept as .bak when it
 //           parses, .new is renamed over the file); Load reads it, a damaged file falls back to .bak's user records.
 //           UserChoices reads the host's "id=removed,id=wanted" list into by:user records. A host that writes holds its lock on
-//           <root>/<kLockFile> from Load to Save. Its files are components.json's store.* (Setup's uninstall removes them).
+//           <root>/<kLockFile> from Load to Save. Its files are listed in names.json installRoot.files (Setup's uninstall removes them).
 #pragma once
 #include "catalogue.h"
 #include "../auto/caps.h"

@@ -46,6 +46,8 @@ function load(file) {
             ids.add(e.id);
         }
     }
+    // the uninstall joins each with the install root: bare file names only
+    for (const f of [j.installRoot.store, ...j.installRoot.files]) if (!/^[\w.-]+$/.test(f || '') || /^\.+$/.test(f)) throw new Error(`installRoot: ${f} is not a file name`);
     for (const n of j.env.names) if (!n.startsWith(j.env.prefix)) throw new Error(`env name ${n} lacks ${j.env.prefix}`);
     for (const o of OVERRIDES) if (!j.env.names.includes(j.env.prefix + o)) throw new Error(`override env ${j.env.prefix}${o} missing from env.names`);
     return j;
@@ -152,12 +154,13 @@ function genC(j) {
     return L.join('\n');
 }
 
-function genPs1(j, c) {
+function genPs1(j) {
     const L = [`# ${HEAD}`, '# Dot-source: . "$PSScriptRoot\\pm_names.ps1"; then $PmNames.kRegRoot etc.', '$PmNames = [ordered]@{'];
     for (const list of Object.values(j.groups)) for (const e of list) L.push(`    ${e.id} = ${psEsc(e.value)}`);
-    L.push(`    kComponentStore = ${psEsc(c.store)}   # schema/components.json store: the component store's files are <this>.* in the install root`);
     L.push(`    kEnvPrefix = ${psEsc(j.env.prefix)}`);
-    L.push('}');
+    L.push('}', '# the files PushMPC writes in its install root (names.json installRoot.files): Setup\'s uninstall removes exactly these', '$PmInstallFiles = @(');
+    for (const f of j.installRoot.files) L.push(`    ${psEsc(f)}`);
+    L.push(')');
     L.push('$PmEnvNames = @(');
     for (const n of j.env.names) L.push(`    ${psEsc(n)}`);
     L.push(')', `# the registry root this run uses (HKCU-relative): env ${j.env.prefix}REG_ROOT, else kRegRoot`,
@@ -328,7 +331,6 @@ function loadComponents(file) {
     const c = JSON.parse(fs.readFileSync(file || path.join(root, 'schema/components.json'), 'utf8')), E = c.enums, K = c.catalogue, facts = gpuFacts();
     const fail = (r, what) => { throw new Error(`components.json ${(r && r.id) || '?'}: ${what}`); };
     if (!Number.isInteger(c.feedSchema) || c.feedSchema < 2) fail(null, 'feedSchema must be an integer >= 2');
-    if (!/^[\w-]+$/.test(c.store || '')) fail(null, 'store must be a file base name');
     const seen = new Set(), slots = new Set();
     for (const r of c.components) {
         if (typeof r.id !== 'string' || !/^[a-z0-9-]+$/.test(r.id)) fail(r, 'id must be a-z 0-9 -');
@@ -468,7 +470,7 @@ function genComponentsH(c) {
     return L.join('\n');
 }
 // the whole catalogue (every row) + every gpu.json family / chip column as a named fact, for logic/components
-function genCatalogueH(c) {
+function genCatalogueH(c, store) {
     const q = (s) => `"${cEsc(String(s))}"`, up = (v) => v.replace(/(^|-)(.)/g, (m, d, x) => x.toUpperCase());
     const g = JSON.parse(fs.readFileSync(path.join(root, 'schema/gpu.json'), 'utf8')), skip = new Set(['id', 'name', 'vendor', 'first', 'last']);
     const val = (v) => (v === true ? '1' : v === false || v === 0 || v === '' ? null : String(v));
@@ -487,15 +489,15 @@ function genCatalogueH(c) {
         'inline constexpr Item kCatalogue[] = {',
         ...c.components.map((r) => { const a = r.applies || {}; return `    { ${q(r.id)}, Type::${up(r.type)}, Provision::${up(prov(r))}, ${q(r.requires.join('|'))}, ${q(a.fact || '')}, ${q((a.package || []).join('|'))}, ${q((a.unlocks || []).join('|'))}, ${q(src(r))}, ${!!r.community}, ${q(r.folder || '')}, ${q(r.overrides || '')}, ${q(r.name)} },`; }),
         '};', `inline constexpr const char* kPinsFolder = ${q(c.components.find((r) => r.id === c.pins).folder)};   // the pin files' folder (components.json pins)`,
-        `// the install-state store's files (components.json store): every <store>.* in the install root (.json, its .new and .bak, .lock); Setup's uninstall removes that set`,
-        `inline constexpr const char* kStateFile = ${q(c.store + '.json')}, * kLockFile = ${q(c.store + '.lock')};`, '// family >= 0: that family\'s row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)',
+        `// the install-state store's files (names.json installRoot.store; Setup's uninstall removes installRoot.files, which lists them)`,
+        `inline constexpr const char* kStateFile = ${q(store + '.json')}, * kLockFile = ${q(store + '.lock')};`, '// family >= 0: that family\'s row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)',
         'struct Fact { int family; const char* chip; const char* key; const char* value; };', 'inline constexpr Fact kFacts[] = {', ...facts, '};', '',
         '} }  // namespace pm::components', ''].join('\n');
 }
 
 function generate(j, p = loadPlayers(), c = loadComponents()) {
-    return { [OUT.h]: genH(j), [OUT.ps1]: genPs1(j, c), [OUT.sh]: genSh(j), [OUT.ch]: genC(j), [OUT.cmake]: genCmake(j),
-        [OUT.ph]: genPlayersH(p), [OUT.pps1]: genPlayersPs1(p), [OUT.psh]: genPlayersSh(p), [OUT.comp]: genComponentsH(c), [OUT.cat]: genCatalogueH(c), [OUT.pins]: genPins(c), [OUT.js]: genJs(j) };
+    return { [OUT.h]: genH(j), [OUT.ps1]: genPs1(j), [OUT.sh]: genSh(j), [OUT.ch]: genC(j), [OUT.cmake]: genCmake(j),
+        [OUT.ph]: genPlayersH(p), [OUT.pps1]: genPlayersPs1(p), [OUT.psh]: genPlayersSh(p), [OUT.comp]: genComponentsH(c), [OUT.cat]: genCatalogueH(c, j.installRoot.store), [OUT.pins]: genPins(c), [OUT.js]: genJs(j) };
 }
 
 // ---- settings table (schema/settings.json): a descriptor array plus four templates over the settings struct type
