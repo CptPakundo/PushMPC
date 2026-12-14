@@ -174,8 +174,7 @@ add_dependencies(hud_lock_pass_test veyra_shader_push_hud_lock_update veyra_shad
 
 # Test tool: the egress's boundary contract (engine/src/stages/egress.h) on a fake graph view, no device.
 add_executable(egress_contract_test tools/egress_contract_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src/stages/egress.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src/stages/outflow.cpp src/PushCoreIntel.cpp src/PushCoreVplFi.cpp src/PushCoreD3D11Bridge.cpp
-  src/PushCoreIntelVsr.cpp src/PushCoreSelfTest.cpp)   # the outflow's link closure: Intel VPL and the self-test registry, no shaders
+  ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src/stages/outflow.cpp)   # Intel VPL through Outflow::Vpl (a fake here), no shaders
 target_compile_features(egress_contract_test PRIVATE cxx_std_20)
 target_compile_options(egress_contract_test PRIVATE /utf-8)
 target_include_directories(egress_contract_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_BINARY_DIR} ${FFMPEG_INCLUDE_DIRS})

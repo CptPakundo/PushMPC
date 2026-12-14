@@ -48,6 +48,7 @@ struct Rig {
     FakeGraph view; Record calls; GpuWork own; GpuWork* gpu; PlaybackShape shape; PushCoreStats stats{};
     Egress e;
     explicit Rig(GpuWork* g = nullptr) : gpu(g ? g : &own) { e.reads({&calls, gpu, &view, &shape, &stats, nullptr, nullptr, nullptr}); }
+    void directOpen() { gpu->opened[nullptr]; }   // DIRECT: the graph frame stands opened in D3D11 (no device here)
     int out(Lease l, const pushmpc::hdrcurve::Constants* k = nullptr, ID3D12Resource* src = nullptr,
             std::shared_ptr<veyra::pipeline::FrameLease>* graph = nullptr) {
         uint32_t n = 0; PushCoreFrame o{};
@@ -58,17 +59,30 @@ struct Rig {
     PushCoreFrame frames[4]{};
     uint64_t last = 0;
 };
+// Intel VPL as the outflow reads it: off unless a row turns it on; its start or its finish fails with words (fails = where)
+struct FakeVpl final : Outflow::Vpl {
+    bool on = false; enum { None, Start, Finish } fails = None; int starts = 0;
+    bool vplLive() const override { return on; }
+    bool vplStart(ID3D12Resource*, uint64_t, bool, std::string& why) override { ++starts; if (fails == Start) why = "start broke"; return fails != Start; }
+    bool vplBusy() const override { return false; }
+    bool vplWait(uint32_t) override { return true; }
+    bool vplFinish(uint64_t&, std::vector<pushmpc::VplEgress::Gen>&, std::string& why) override { why = "finish broke"; return fails != Finish; }
+    void vplReleased(int, uint64_t) override {}
+    uint32_t vplMultiplier() const override { return 2; }
+    double vplLastMs() const override { return -1; }
+};
 struct FlowRecord final : Outflow::Calls {
     std::vector<std::pair<const CommunityState::CommunityTest*, std::string>> tests;
+    std::vector<std::string> vplFailed; FakeVpl* vpl = nullptr;
     int outflowCompose(Batch&, bool& ready) override { ready = true; return PUSHCORE_OK; }
-    void outflowVplFailed(const std::string&) override {}
+    void outflowVplFailed(const std::string& why) override { vplFailed.push_back(why); vpl->on = false; }   // as the core: VPL off
     void outflowSelfTest(CommunityState::CommunityTest& t, const std::string& why) override { tests.emplace_back(&t, why); }
     void outflowGenerated(const Batch&, const PushCoreFrame&, bool) override {}
 };
 // the outflow on a rig's egress and graph view; one() = a batch of one valid frame of kind k, its fence already passed
 struct Flow {
-    FlowRecord calls; IntelState intel; StreamCounters counters; CommunityState community; Outflow o;
-    explicit Flow(Rig& r) { o.reads({&calls, r.gpu, &r.view, &r.e, &intel, &counters, &community}); }
+    FlowRecord calls; FakeVpl vpl; StreamCounters counters; CommunityState community; Outflow o;
+    explicit Flow(Rig& r) { calls.vpl = &vpl; o.reads({&calls, r.gpu, &r.view, &r.e, &vpl, &counters, &community}); }
     static Batch one(veyra::pipeline::FrameKind k) {
         Batch b; b.out.batch.count = 1; auto& f = b.out.batch.frames[0];
         f.kind = k; f.validity = veyra::pipeline::GenerationValidity::Valid; f.lease = std::make_shared<veyra::pipeline::FrameLease>();
@@ -117,7 +131,7 @@ const Row kRows[] = {
              {&C::dmlVfgGraph, &C::dmlVfgTest, "DirectML VFG ran: 240 valid generated frames"},
              {&C::portGraph, &C::portTest, "DLSS-G ran on the community port: 240 valid generated frames"}};
          for (const auto& e : kEach) {
-             Rig r; r.gpu->opened[nullptr];   // DIRECT: the graph frame stands opened in D3D11 (no device here)
+             Rig r; r.directOpen();
              Flow f(r); auto& c = f.community; c.*e.graph = true;
              for (uint64_t i = 0; i < 2 * C::kPortSelfTestFrames; ++i) {
                  f.o.push(Flow::one(veyra::pipeline::FrameKind::Generated)); uint32_t n = 0;
@@ -141,6 +155,21 @@ const Row kRows[] = {
              if (r.out(Lease{}, nullptr, nullptr, &g) == Egress::kHandoutFull) break;
          }
          return f.o.wait(Clock::now()) == Outflow::Wait::Stop;
+     }},
+    // Intel VPL failing mid-stream (its start or its finish, with words): the core is told once with VPL's words, each real frame
+    // still goes out, and VPL is not asked again once the core turned it off
+    {"outflow_vpl_fail", [] {
+         for (const auto where : {FakeVpl::Start, FakeVpl::Finish}) {
+             Rig r; r.directOpen();
+             Flow f(r); f.vpl.on = true; f.vpl.fails = where;
+             for (int i = 0; i < 2; ++i) {
+                 f.o.push(Flow::one(veyra::pipeline::FrameKind::Real)); uint32_t n = 0;
+                 if (f.o.pass(r.frames, 4, n) != PUSHCORE_OK || n != 1 || r.frames[0].kind != PUSHCORE_FRAME_REAL) return false;
+             }
+             const std::vector<std::string> want{where == FakeVpl::Start ? "start broke" : "finish broke"};
+             if (f.calls.vplFailed != want || f.vpl.starts != 1) return false;
+         }
+         return true;
      }},
     // a frame whose fence belongs to a removed device: the outflow's wait reports the device lost. LAST row: removing the WARP
     // device removes the one D3D12 device on that adapter (warp()'s too)
