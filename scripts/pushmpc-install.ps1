@@ -197,6 +197,8 @@ param(
     [switch]$NoTask,
     # stage: the updater build (default <repo>\updater\build\bin\PushMpcUpdater.exe)
     [string]$UpdaterExe = '',
+    # stage: built programs of the ship list (names.json ship.built) by path, matched by file name (default: their build trees)
+    [string[]]$Built = @(),
     # package: release version (tag v<version>; default the filter version), pre-release, signing key, no Setup build
     [string]$ReleaseVersion = '',
     [switch]$Prerelease,

@@ -55,6 +55,7 @@ function load(file) {
     const leaves = new Set(j.ship.files.map((f) => path.posix.basename(f)));
     if (leaves.size !== j.ship.files.length) throw new Error('ship: two files share a name');
     for (const f of j.ship.files) { const p = path.join(root, 'scripts', f); if (!fs.existsSync(p) || !fs.statSync(p).isFile()) throw new Error(`ship: ${f} is not in scripts/`); }
+    for (const [id, src] of Object.entries(j.ship.built)) { if (!ids.has(id)) throw new Error(`ship.built: ${id} is not a name`); if (!fs.existsSync(path.join(root, src, 'CMakeLists.txt'))) throw new Error(`ship.built: ${src} has no CMakeLists.txt`); }
     for (const n of j.env.names) if (!n.startsWith(j.env.prefix)) throw new Error(`env name ${n} lacks ${j.env.prefix}`);
     for (const o of OVERRIDES) if (!j.env.names.includes(j.env.prefix + o)) throw new Error(`override env ${j.env.prefix}${o} missing from env.names`);
     return j;
@@ -179,7 +180,10 @@ function genPs1(j) {
     for (const f of j.installRoot.files) L.push(`    ${rootId(f)} = ${psEsc(f)}`);
     L.push('}', '$PmInstallFiles = @($PmInstallRoot.Values)', '# what travels with the installer (names.json ship: paths from scripts/, laid out flat in $PmShipFolder)', `$PmShipFolder = ${psEsc(j.ship.folder)}`, '$PmShipFiles = @(');
     for (const f of j.ship.files) L.push(`    ${psEsc(f)}`);
-    L.push(')');
+    const val = Object.fromEntries(Object.values(j.groups).flat().map((e) => [e.id, e.value]));
+    L.push(')', '# the built programs that travel there too: file name -> the build entry\'s source folder (names.json ship.built)', '$PmShipBuilt = [ordered]@{');
+    for (const [id, src] of Object.entries(j.ship.built)) L.push(`    ${psEsc(val[id])} = ${psEsc(src.replace(/\//g, '\\'))}`);
+    L.push('}');
     L.push('$PmEnvNames = @(');
     for (const n of j.env.names) L.push(`    ${psEsc(n)}`);
     L.push(')', `# the registry root this run uses (HKCU-relative): env ${j.env.prefix}REG_ROOT, else kRegRoot`,

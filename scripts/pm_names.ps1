@@ -119,6 +119,10 @@ $PmShipFiles = @(
     'vapoursynth-pin.json'
     'pushmpc-libmpv.ps1'
 )
+# the built programs that travel there too: file name -> the build entry's source folder (names.json ship.built)
+$PmShipBuilt = [ordered]@{
+    'PushMP.exe' = 'app\host'
+}
 $PmEnvNames = @(
     'PUSHMPC_AB_SWAP'
     'PUSHMPC_ANIME_SR_STREAM'

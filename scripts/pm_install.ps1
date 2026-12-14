@@ -1100,7 +1100,14 @@ function Invoke-Stage {
     Copy-Item $UpdaterExe $f
     $key = Join-Path $repo 'updater\release-key.xml'   # public key: the script's update action checks release.json.sig with it
     if (Test-Path $key) { Copy-Item $key $f }
-    Invoke-CodeSign @((Join-Path $f 'PushMpcFilter.ax'), (Join-Path $f 'PushMpcExit.dll'), (Join-Path $f 'PushMpcUpdater.exe'))
+    # the built programs on the ship list (names.json ship.built: the companion app): a -Built file of that name, else the build
+    # entry's default tree; one not built is warned here (scripts/release-components.txt makes a release fail without it)
+    $progs = @(foreach ($n in $PmShipBuilt.Keys) {
+        $def = Join-Path $repo "$($PmShipBuilt[$n])\build\bin\$n"
+        $p = @(@($Built | Where-Object { (Split-Path $_ -Leaf) -eq $n }) + $def | Where-Object { Test-Path -LiteralPath $_ })
+        if ($p) { Copy-Item -LiteralPath $p[0] (Join-Path $StageDir $PmShipFolder); Join-Path $StageDir "$PmShipFolder\$n" } else { Warn "$n is not built (no -Built file, nothing at $def): this stage does not carry it" }
+    })
+    Invoke-CodeSign (@((Join-Path $f 'PushMpcFilter.ax'), (Join-Path $f 'PushMpcExit.dll'), (Join-Path $f 'PushMpcUpdater.exe')) + $progs)
     Write-Manifest $f @{ component = 'filter'; version = $filterVersion; repo = $PushMpcRepo; clsid = $FilterClsid }
     Copy-Item $CoreDll $c
     $preflight = Join-Path (Split-Path $CoreDll) 'pushcore_hip_preflight.exe'   # the AMD HIP self-test child (RX 9000 NR)
