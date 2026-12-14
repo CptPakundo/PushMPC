@@ -105,6 +105,16 @@
     "built": { "kAppExeWin": "app/host" },
     "root": ["kUpdaterExe", "kAppExeWin"]
   },
+  "startMenu": {
+    "note": "the Start menu entries (Windows), one row each, in one folder (pm_names.ps1 $PmStartMenu, $PmStartMenuFolder; {kId} = that name's value): Setup makes every row whose target (under the install folder) is there, capture mode its own row (a command), uninstall removes every row; captureOld = the fixed name builds before 0.6.0-ci.20 wrote (remove only)",
+    "folder": "{kProductName}",
+    "entries": {
+      "app": { "name": "{kProductName}", "target": "{kAppExeWin}" },
+      "mpv": { "name": "{kProductName} mpv", "target": "mpv-native\\mpv.exe", "about": "{kProductName}'s own mpv player" },
+      "capture": { "name": "{kCaptureName}", "about": "{kProductName} capture mode (fallback for players without a {kProductName} integration; about 50-60 ms delay, no DRM video)" },
+      "captureOld": { "name": "PushMPC Capture (fallback)" }
+    }
+  },
   "env": {
     "prefix": "PUSHMPC_",
     "rename": "PUSHMP_",

@@ -125,6 +125,14 @@ $PmShipBuilt = [ordered]@{
 }
 # the programs of the filter unit that run from the install root (names.json ship.root): the stage writes them as root=
 $PmShipRoot = @('PushMpcUpdater.exe', 'PushMP.exe')
+# the Start menu entries (names.json startMenu): row -> Name (the .lnk), Target (under the install folder; none = made by its own script), About
+$PmStartMenuFolder = 'PushMPC'
+$PmStartMenu = [ordered]@{
+    app = @{ Name = 'PushMPC'; Target = 'PushMP.exe'; About = '' }
+    mpv = @{ Name = 'PushMPC mpv'; Target = 'mpv-native\mpv.exe'; About = 'PushMPC''s own mpv player' }
+    capture = @{ Name = 'PushMPC Capture'; Target = ''; About = 'PushMPC capture mode (fallback for players without a PushMPC integration; about 50-60 ms delay, no DRM video)' }
+    captureOld = @{ Name = 'PushMPC Capture (fallback)'; Target = ''; About = '' }
+}
 $PmEnvNames = @(
     'PUSHMPC_AB_SWAP'
     'PUSHMPC_ANIME_SR_STREAM'

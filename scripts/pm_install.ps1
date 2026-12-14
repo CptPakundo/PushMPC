@@ -94,6 +94,22 @@ function Resolve-GpuVendor {
 # The one way a JSON file is read: UTF-8, with or without a mark (Get-Content in Windows PowerShell takes the PC's old code page without one,
 # so a folder name with an accent or Japanese letters came back wrong)
 function Read-Json([string]$path) { ConvertFrom-Json ([IO.File]::ReadAllText($path)) }
+# The Start menu entries (pm_names.ps1 $PmStartMenu rows): the one way they are made and removed, in one folder (-StartMenu,
+# default the user's Programs\$PmStartMenuFolder). Also loaded by pushmpc-capture.ps1: everything comes in as arguments.
+function Get-StartMenuDir([string]$dir) { if ($dir) { $dir } else { Join-Path ([Environment]::GetFolderPath('Programs')) $PmStartMenuFolder } }
+function Set-StartMenuEntry([string]$dir, [string]$row, [string]$target, [string]$arguments = '', [string]$icon = '') {
+    if (-not (Test-Path -LiteralPath $target)) { return }
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $sh = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $dir "$($PmStartMenu[$row].Name).lnk"))
+    $sh.TargetPath = $target; $sh.WorkingDirectory = Split-Path $target; $sh.Arguments = $arguments; $sh.Description = $PmStartMenu[$row].About
+    if ($icon -and (Test-Path -LiteralPath $icon)) { $sh.IconLocation = "$icon,0" }
+    $sh.Save()
+}
+# removes the rows' entries (returns the names removed), then the folder when nothing else is in it
+function Remove-StartMenuEntry([string]$dir, [string[]]$rows) {
+    foreach ($r in $rows) { $l = Join-Path $dir "$($PmStartMenu[$r].Name).lnk"; if (Test-Path -LiteralPath $l) { Remove-Item -LiteralPath $l -Force; $PmStartMenu[$r].Name } }
+    if ((Test-Path -LiteralPath $dir) -and -not @(Get-ChildItem -LiteralPath $dir -Force).Count) { Remove-Item -LiteralPath $dir -Force }
+}
 # progress of this script's own work, 0..100 (PushMPC-Setup.exe maps it into its bar)
 function Progress([int]$pct, [string]$t) { if ($Machine) { M "progress|$pct|$t" } }
 # ------------------------------------------------------------------------------------------------ manifests

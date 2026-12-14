@@ -185,7 +185,10 @@ function genPs1(j) {
     L.push(')', '# the built programs that travel there too: file name -> the build entry\'s source folder (names.json ship.built)', '$PmShipBuilt = [ordered]@{');
     for (const [id, src] of Object.entries(j.ship.built)) L.push(`    ${psEsc(val[id])} = ${psEsc(src.replace(/\//g, '\\'))}`);
     L.push('}', '# the programs of the filter unit that run from the install root (names.json ship.root): the stage writes them as root=', `$PmShipRoot = @(${j.ship.root.map((id) => psEsc(val[id])).join(', ')})`);
-    L.push('$PmEnvNames = @(');
+    const tpl = (s) => (s || '').replace(/\{(\w+)\}/g, (_, id) => { if (!(id in val)) throw new Error(`startMenu: {${id}} is not a name`); return val[id]; });
+    L.push('# the Start menu entries (names.json startMenu): row -> Name (the .lnk), Target (under the install folder; none = made by its own script), About', `$PmStartMenuFolder = ${psEsc(tpl(j.startMenu.folder))}`, '$PmStartMenu = [ordered]@{');
+    for (const [k, e] of Object.entries(j.startMenu.entries)) L.push(`    ${k} = @{ Name = ${psEsc(tpl(e.name))}; Target = ${psEsc(tpl(e.target))}; About = ${psEsc(tpl(e.about))} }`);
+    L.push('}', '$PmEnvNames = @(');
     for (const n of j.env.names) L.push(`    ${psEsc(n)}`);
     L.push(')', `# the registry root this run uses (HKCU-relative): env ${j.env.prefix}REG_ROOT, else kRegRoot`,
         `$PmRegRoot = if ($env:${j.env.prefix}REG_ROOT) { $env:${j.env.prefix}REG_ROOT } else { $PmNames.kRegRoot }`,

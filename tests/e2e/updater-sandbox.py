@@ -130,9 +130,10 @@ def rt_file():   # the installed runtime's file at the overlay path
 
 SETUP = ('install', '-Machine', '-Gpu', 'NVIDIA', '-Xess', 'No', '-FidelityFx', 'Package', '-NoMpcHc', '-NoMpcBe', '-NoPotPlayer', '-NoKodi', '-PlexSwap', 'No', '-NoMpv', '-NoVlc',
          '-MpvBuild', 'No', '-LibmpvSwap', 'No', '-AnimeUpscalers', 'No', '-Pmml', 'No', '-Capture', 'Off', '-NoTask')   # every step outside the install folder off
-def script(*a, ps1=os.path.join(WORK, 'scripts', 'pushmpc-install.ps1')):   # the installer script against the sandbox (its updater key follows the test root)
+SM = {k: re.sub(r'\{(\w+)\}', lambda m: VAL[m.group(1)], e['name']) for k, e in NAMES['startMenu']['entries'].items()}   # the Start menu entries' names (names.json startMenu)
+def script(*a, ps1=os.path.join(WORK, 'scripts', 'pushmpc-install.ps1')):   # the installer script against the sandbox (its updater key follows the test root; its Start menu folder beside INS, never the real one)
     return subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ps1,
-                           *a, '-InstallDir', INS, '-NoRegister'], capture_output=True, text=True, errors='replace', timeout=300, creationflags=0x08000000)
+                           *a, '-InstallDir', INS, '-StartMenu', INS + '-start-menu', '-NoRegister'], capture_output=True, text=True, errors='replace', timeout=300, creationflags=0x08000000)
 
 def holding(run):   # run() while a process holds the installed core's dll (a player's stand-in)
     h = subprocess.Popen([sys.executable, '-I', '-B', '-c', f'import ctypes,sys; ctypes.WinDLL({os.path.join(INS, "core", "pushcore.dll")!r}); print(1, flush=True); sys.stdin.read()'],
@@ -206,7 +207,10 @@ def own_record(how, own_lav):   # row j: what uninstall leaves is what was there
         steps = [('cut', flags)] * 2 if how == 'cut' else [(how, ['potplayer-apply'] + flags[flags.index('-PotRegRoot'):])] * 2; rcs = []
         if how != 'cut': put(os.path.join(INS, 'filter'), 'filter', '2.0.1')   # an install is there: its filter
         for x, a in steps: damage(x); rcs.append(script(*a, ps1=os.path.join(fd, 'pushmpc-install.ps1')).returncode)
-        mine = [e for e in listed() if 'PushMPC Filter' in str(e)]
+        mine, sm = [e for e in listed() if 'PushMPC Filter' in str(e)], INS + '-start-menu'; lnk = os.path.join(sm, SM['app'] + '.lnk')
+        if how == 'cut':   # the app's entry as install left it (its target read back), and a foreign entry beside it
+            to = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', f"(New-Object -ComObject WScript.Shell).CreateShortcut('{lnk}').TargetPath"], capture_output=True, text=True, creationflags=0x08000000).stdout.strip()
+            write(os.path.join(sm, 'foreign.lnk'), b'x')
         write(os.path.join(INS, 'vlc', 'pushmpc-vlc.ps1'), b'param($Action, $PluginDir) [IO.File]::WriteAllText("$PluginDir.back", $Action)')   # a stand-in for VLC's own installer
         write(os.path.join(INS, 'pmml', 'ort', 'x.txt' if own_lav else 'manifest.txt'), b'component=pmml\\ort\n')
         write(os.path.join(INS, 'components-state.keep'), b'foreign')   # not ours: the uninstall removes only the files PushMPC writes
@@ -218,6 +222,8 @@ def own_record(how, own_lav):   # row j: what uninstall leaves is what was there
         expect('j', f'{how}{", the user has LAV and a pmml folder" if own_lav else ""}: install, repair, uninstall exit 0 ({rcs}), one entry of ours in between ({len(mine)})', rcs == [0, 0, 0] and len(mine) == 1)
         expect('j', f'{how}: PotPlayer\'s list as before{"" if svp else ", SVP stays off and Setup says so"} {"" if end == was else end} {said}', end == was and svp != any('switched off in PotPlayer' in l for l in said))
         expect('j', f'{how}: VLC put back, only foreign items and logs left ({left})', left == ['components-state.keep', 'logs'] + ['pmml'] * own_lav + ['vlc.back'])
+        if how == 'cut': expect('j', f"cut: the app's Start menu entry points at its root copy after install ({to}), the uninstall removes it, a foreign entry stays ({os.listdir(sm)})",
+                                to.lower() == os.path.join(INS, APP).lower() and os.listdir(sm) == ['foreign.lnk'])
     finally: os.environ.update(kept); subprocess.run(['reg', 'delete', 'HKCU\\' + pot, '/f'], capture_output=True)
 def ms_files(part):   # row i: 'i-update' = the update that waits for the file, 'i-file' = a broken installed runtime and what lies at the file's place
     global INS
@@ -363,6 +369,7 @@ try:
                    and not re.search(r'\] installed \w+ \S+\r?$', open(lp, 'rb').read()[l2:].decode('utf-8', 'replace'), re.M))   # the updater's per-unit line (updater.cpp "installed <unit> <version>")
         if mode == 'script':
             r = script('prepare-runtime', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-Xess', 'No', '-Machine'); expect(case, 'a re-run: prepare-runtime says current', '@@result|current=1' in r.stdout)
+            expect(case, 'the script\'s update made no Start menu entry', not os.path.exists(INS + '-start-menu'))
         if bad and mode != 'setup':
             upd('--check', fd); expect(case, 'recheck holds the blamed set', 'waiting for a newer release' in reg().get('Message', ''))
         if mode == 'script':   # the script's rollback (an in-use refusal: Setup's, row f)
