@@ -876,7 +876,16 @@ static void TestTrialReserve()
     std::vector<uint8_t> before[3], after[3];
     const bool rb = !held.empty() && e.ReadRect(held.back(), 0, 0, c.width, c.height, before, err);
     const int slots0 = e.FreeSlots(), outs0 = e.FreeOuts();
+    auto hud = [&e](std::vector<float>& w, std::vector<uint16_t>& s) {   // the stream's HUD Lock: counters, gate, weight and state bytes
+        std::string x; const HudStats h = e.Hud(); const bool r = e.HudRead(w, s, x);
+        return std::make_tuple(r && h.available, h.state, h.locked, h.moving, h.samples, h.updates, h.composed, h.stale);
+    };
+    std::vector<float> w0, w1; std::vector<uint16_t> s0, s1;
+    const auto h0 = hud(w0, s0);
     const GpuCalibration cal = CalibrateGpu(e);
+    const auto h1 = hud(w1, s1);
+    CHECK(std::get<0>(h0) && std::get<5>(h0) > 0 && h1 == h0 && w1 == w0 && s1 == s0, "trial: the stream's HUD state stays (updates %llu -> %llu, state bytes %s)",
+          (unsigned long long)std::get<5>(h0), (unsigned long long)std::get<5>(h1), s1 == s0 && w1 == w0 ? "equal" : "differ");
     const bool ra = rb && e.ReadRect(held.back(), 0, 0, c.width, c.height, after, err);
     const bool same = ra && before[0] == after[0] && before[1] == after[1] && before[2] == after[2];
     CHECK(gen && slots0 == 0 && cal.ok && e.FreeSlots() == slots0 && e.FreeOuts() == outs0 && same,

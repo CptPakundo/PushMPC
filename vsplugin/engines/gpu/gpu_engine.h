@@ -266,7 +266,6 @@ public:
     HudStats Hud() const;
     bool SetHudLock(int mode, std::string& err);   // Config::hudLock after Configure (between streams; the rule starts over)
     std::string HudLine() const;   // the open log line: "HUD Lock: auto" / "on" / "off" (and why it does not run)
-    void HudReset();               // a new stream (not a seek): the rule and the Auto gate start over (after CalibrateGpu)
     // tests: the current weights (one float a pixel) and state (x, y, z, w half bits a pixel); waits for the GPU
     bool HudRead(std::vector<float>& weights, std::vector<uint16_t>& state, std::string& err);
 

@@ -181,16 +181,6 @@ std::string Engine::HudLine() const
     if (h.mode != ph::kOff && !h.on) s += " (not running: this build has no HUD Lock shaders)";
     return s;
 }
-void Engine::HudReset()
-{
-    Impl::Hud& h = m->hud;
-    h.queue.clear();
-    h.lastA = h.lastB = 0;
-    h.updates = h.samples = h.composed = h.stale = 0;
-    h.countPending = h.movesKnown = false;
-    h.locked = h.moving = h.maxLocked = 0;
-    h.gate.Reset();
-}
 bool Engine::HudRead(std::vector<float>& weights, std::vector<uint16_t>& state, std::string& err)
 {
     Impl& I = *m;
