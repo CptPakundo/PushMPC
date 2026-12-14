@@ -341,8 +341,6 @@ void VS_CC GFree(void* inst, VSCore*, const VSAPI* a)
     delete d;
 }
 
-struct GpuCalKey { int w, h, bits, ow, oh, up, quality; std::string device; bool operator<(const GpuCalKey& o) const { return std::tie(w, h, bits, ow, oh, up, quality, device) < std::tie(o.w, o.h, o.bits, o.ow, o.oh, o.up, o.quality, o.device); } };
-
 // the GPU path, or false (with the reason) when there is no usable Vulkan device: the caller then runs the CPU engine
 bool GpuCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const PortableSettings& s, const std::string& overrides, std::string& why)
 {
@@ -384,17 +382,8 @@ bool GpuCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode
     const bool hudSet = hudlock::SetHudLock(d->be, hudMode);
     const double srcFps = vi->fpsNum > 0 && vi->fpsDen > 0 ? double(vi->fpsNum) / double(vi->fpsDen) : 23.976;
     const double displayHz = PArgF(in, a, "display_fps", 0);
-    // Auto's budget: measured once per process, size and device (mpv reloads the script on every seek)
-    static std::mutex calLock;
-    static std::map<GpuCalKey, gpu::GpuCalibration> calCache;
-    gpu::GpuCalibration cal;
-    {
-        std::lock_guard<std::mutex> lk(calLock);
-        const GpuCalKey key{ w, h, bits, c.outWidth, c.outHeight, int(c.upscaler), c.quality, s.device };
-        auto it = calCache.find(key);
-        if (it != calCache.end()) cal = it->second;
-        else { cal = gpu::CalibrateGpu(d->be.engine); calCache[key] = cal; }
-    }
+    // Auto's budget: the one GPU seed (once per process, device and configuration; mpv reloads the script on every seek)
+    const gpu::GpuCalibration cal = gpu::SeedGpu(d->be.engine);
     if (!cal.ok) { why = "the GPU engine failed its trial run on " + d->be.engine.Device().name; delete d; return false; }
     const PortableK pk = DecidePortableK(s.smoother, srcFps, displayHz, h, cal.meMs, cal.genMs, true,
                                          PArgI(in, a, "display_fs", -1) == 1 ? 0.0 : -1.0, VrrActive(int(PArgI(in, a, "display_fs", -1))));   // pushmpc-display.lua; vrr_probe.h

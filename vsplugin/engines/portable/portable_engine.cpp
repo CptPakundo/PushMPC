@@ -539,7 +539,7 @@ Calibration Calibrate(int width, int height, int bits, int threads, int quality)
     const auto B = hudlock::Packed(pb.p[0].px.data(), pb.p[1].px.data(), pb.p[2].px.data(), width, pb.p[1].w);
     enum { kMotion, kGen, kHud, kColumns };   // one sample's columns
     std::array<double, kColumns> med{}, cold{};
-    WarmMedian(kSeedSamples, [&](std::array<double, kColumns>& s) {
+    pm::measure::WarmMedian(kSeedSamples, [&](std::array<double, kColumns>& s) {
         const double t0 = NowMs();
         auto back = std::async(std::launch::async, [&] { return est.estimate(*pb.pyramid, *pa.pyramid, nullptr); });
         MotionField f = est.estimate(*pa.pyramid, *pb.pyramid, nullptr);
@@ -566,13 +566,7 @@ Calibration Calibrate(int width, int height, int bits, int threads, int quality)
 
 Calibration Seed(int width, int height, int bits, int threads, int quality)
 {
-    static std::mutex m;
-    static std::map<std::tuple<int, int, int, int, int>, Calibration> cache;
-    std::lock_guard<std::mutex> lk(m);
-    const auto key = std::make_tuple(width, height, bits, threads, quality);
-    auto it = cache.find(key);
-    if (it == cache.end()) it = cache.emplace(key, Calibrate(width, height, bits, threads, quality)).first;
-    return it->second;
+    return SeedOnce<Calibration>(std::make_tuple(width, height, bits, threads, quality), [&] { return Calibrate(width, height, bits, threads, quality); });
 }
 
 } // namespace pmvs::portable

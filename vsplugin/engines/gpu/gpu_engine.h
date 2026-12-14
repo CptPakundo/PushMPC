@@ -17,6 +17,7 @@
 // one frame out while the GPU makes the next.
 #pragma once
 #include <cstdint>
+#include <compare>
 #include <functional>
 #include <memory>
 #include <string>
@@ -82,6 +83,7 @@ struct Config {
     // is waited for when it is summed, so it never lags more than the rule's one sample.
     int hudLock = 2;
     bool hudFullRange = false, hudWaitCount = false;
+    friend auto operator<=>(const Config&, const Config&) = default;   // the seed's key (SeedGpu): every field counts
 };
 
 // HUD Lock's state (Engine::Hud): mode as Config::hudLock; state 0 off, 1 composing, 2 asked for but this build has

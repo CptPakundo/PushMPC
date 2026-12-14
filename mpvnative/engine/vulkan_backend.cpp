@@ -113,7 +113,7 @@ public:
         if (!m_eng.Configure(c, m_ctx, why)) return false;
         if (!MakePipesOnce(why)) return false;
 
-        const GpuCalibration cal = s.enable && s.smoother == PM_SMOOTHER_AUTO ? CalibrateGpu(m_eng) : GpuCalibration{};
+        const GpuCalibration cal = s.enable && s.smoother == PM_SMOOTHER_AUTO ? SeedGpu(m_eng) : GpuCalibration{};
         const PortableK pk = s.enable ? DecidePortableK(s.smoother, srcFps, displayHz, m_h, cal.ok ? cal.meMs : 1.0, cal.ok ? cal.genMs : 1.0, true,
                                                        Opt(o, "display_fs") == "1" ? 0.0 : -1.0, VrrActive(Opt(o, "display_fs").empty() ? -1 : std::atoi(Opt(o, "display_fs").c_str())))   // pushmpc-native.lua; vrr_probe.h
                                       : PortableK{ 1, 0, 0, "PushMPC is off (Enable = 0)" };

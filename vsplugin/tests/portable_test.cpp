@@ -581,8 +581,13 @@ static void TestCalibrate()
     double warm[] = { 30, 10, 12, 11 };   // a cold first run 3x the warm ones: the seed is the warm median, never the cold run
     int calls = 0;
     std::array<double, 1> m{};
-    WarmMedian(3, [&](std::array<double, 1>& s) { s[0] = warm[std::min(calls++, 3)]; return true; }, m);
+    pm::measure::WarmMedian(3, [&](std::array<double, 1>& s) { s[0] = warm[std::min(calls++, 3)]; return true; }, m);
     CHECK(m[0] == 11 && calls == 4, "seed: warm-up dropped, median of the warm samples (%.1f ms, %d runs)", m[0], calls);
+    int runs = 0;   // two routes (two call sites) ask for one key, then one asks for another: measured once per key
+    const double a = SeedOnce<double>(std::make_tuple(-1), [&] { return double(++runs); });
+    const double b = SeedOnce<double>(std::make_tuple(-1), [&] { return -double(++runs); });
+    const double c2 = SeedOnce<double>(std::make_tuple(-2), [&] { return double(++runs); });
+    CHECK(a == 1 && b == a && c2 == 2 && runs == 2, "seed: one cache for every route (%.0f, %.0f, %.0f; %d runs)", a, b, c2, runs);
     for (const auto& [w, h] : { std::pair{ 480, 180 }, std::pair{ 1920, 1080 } }) {   // the seed's instrument: printed, decides nothing
         double lo = 1e9, hi = 0, ratio = 0;
         for (int r = 0; r < 3; ++r) {
