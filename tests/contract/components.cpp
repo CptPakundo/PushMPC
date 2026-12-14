@@ -157,6 +157,9 @@ LOGIC_MODULE(components)
     for (const char* n : { "upscaler", "framegeneration", "loader" }) fsr += std::string(fsr.back() == '[' ? "" : ", ") + "{\"rel\": \"runtime/runtime_local/amd/fidelityfx/amd_fidelityfx_" + n + "_dx12.dll\", \"url\": \"file:///none\", \"sha256\": \"x\", \"size\": 1}";
     const Result gap = Execute(real, { Op::Install, "fsr-sdk", By::User }, kCatalogue, fsr + "]}}", disk, net, [](const char*, const std::string&, const std::string&) {});
     CHECK_EQ(!gap.ok && gap.why == "fsr-sdk: the runtime manifest is not updated yet" && gap.fetched.empty() && !fs::exists(real) ? std::string() : "fsr-sdk meets the gap rule: got " + gap.why, std::string());
+    // an archive member (from, no url) is refused by name until the archive executor reads the row's url and sha256
+    const Result arc = Execute(real, { Op::Install, "dlssg-port", By::User }, kCatalogue, "{\"dlssg-port\": {\"url\": \"file:///none\", \"sha256\": \"x\", \"files\": [{\"rel\": \"runtime/runtime/experimental/community/dlssg-sm75/a.dll\", \"from\": \"a.dll\", \"sha256\": \"x\", \"size\": 1}]}}", disk, net, [](const char*, const std::string&, const std::string&) {});
+    CHECK_EQ(!arc.ok && arc.why == "dlssg-port: archive members wait for the archive executor" && arc.fetched.empty() ? std::string() : "archive member without url refused by name: got " + arc.why, std::string());
     // a dependency row is not removed while rows installed or wanted on this PC require it: refused by name, only those rows listed
     const auto depUn = [&](const State& st) { const fs::path d = root / "dep"; fs::create_directories(d); CHECK(Save(d, st));
         return Execute(d, { Op::Uninstall, "helixsr-common", By::User }, kCatalogue, "{}", disk, net, [](const char*, const std::string&, const std::string&) {}).why; };

@@ -61,7 +61,7 @@ inline std::string Resolve(const Item& it, const JValue& pins, std::vector<Pinne
     const JValue* row = pins.get(it.id);
     const JValue* fl = row ? row->get("files") : nullptr;
     if (!fl || fl->type != JValue::Array) return std::string("no pinned files for ") + it.id;
-    for (const JValue& p : fl->a) { const JValue* n = p.get("size"); out.push_back({ p.str("rel"), p.str("url"), p.str("sha256"), n ? uint64_t(n->n) : 0 }); }
+    for (const JValue& p : fl->a) { if (p.str("url").empty()) return std::string(it.id) + ": archive members wait for the archive executor"; const JValue* n = p.get("size"); out.push_back({ p.str("rel"), p.str("url"), p.str("sha256"), n ? uint64_t(n->n) : 0 }); }
     return "";
 }
 inline Result Execute(const fs::path& root, const Request& rq, std::span<const Item> cat, const std::string& pinsText, update::Fs& fsys, Fetch& fetch, const Progress& say) {
