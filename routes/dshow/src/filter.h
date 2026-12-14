@@ -631,7 +631,7 @@ private:
     // S18 (DR-P1 P3): ONE publish {pubFor (P749: the landing serial Auto read at the top of the tick), the policy handle, its next code}
     // (pm::LadderPub); F-c: the handle starts at the settings row's default policy; S8c: the graph build seeds the handle from
     // m_appliedSettings before any delivery tick; the graph thread zeroes only the code
-    std::atomic<uint64_t> m_ladPub{ pm::LadderPubPack({ 0, pm::policy::Resolve(pm::Settings{}.preset).h, 0 }) };
+    std::atomic<uint64_t> m_ladPub{ pm::LadderPubPack({ 0, pm::policy::Default().h, 0 }) };
     uint32_t m_autoWalkWas = pm::kNoWalk;        // S18: Auto thread: the handle of its last tick (a move clears its reading of the ask)
     void LadPubEdit(const std::function<void(pm::LadderPub&)>& f) { uint64_t v = m_ladPub.load(); for (;;) { pm::LadderPub p = pm::LadderPubUnpack(v); f(p); if (m_ladPub.compare_exchange_weak(v, pm::LadderPubPack(p))) return; } }
     // CAD-22: Auto's Decide without the ladder cap plans a k above the cap (measured costs, its budget margin): the half's lift fits.

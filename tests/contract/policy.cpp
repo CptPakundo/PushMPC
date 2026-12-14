@@ -91,6 +91,9 @@ LOGIC_MODULE(policy) {
         const std::string S19_default = IdOf(Resolve("no-such-policy"));
         if (S19_default != "smoothness") std::printf("  policy: S19 unknown id -> %s\n", S19_default.c_str());
         CHECK(S19_default == "smoothness");
+        const std::string S23_default = IdOf(Default());   // S23 (F5): the handle seed is the set's default, not a name in code
+        if (S23_default != "smoothness") std::printf("  policy: S23 default seed -> %s\n", S23_default.c_str());
+        CHECK(S23_default == "smoothness");
         Install(Build({}));
         if (ids != "smoothness visuals") std::printf("  policy: S13 listed: %s\n", ids.c_str());
         if (!kept) std::printf("  policy: S13 default install replaced the user set\n");

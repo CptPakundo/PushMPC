@@ -722,9 +722,6 @@ const lit = (s) => '"' + cEsc(s) + '\\n"';
 // S8b W2: the binary's one version home, carried into the logic side (which may not include the filter's header)
 const binaryVersion = () => (/#define PUSHMPC_VERSION_STR "([^"]+)"/.exec(fs.readFileSync(path.join(root, 'filter/src/version.h'), 'utf8')) || fail('filter/src/version.h: no PUSHMPC_VERSION_STR'))[1];
 function genPolicy() {
-    // S19 (F-c): the preset row's default and the policy set's defaultPolicy are one value in two files (held equal here)
-    const def = JSON.parse(fs.readFileSync(path.join(root, 'schema/auto/types.json'), 'utf8')).defaultPolicy, row = settingsTable().settings.find((r) => r.list === 'policy');
-    if (!row || row.default !== def) fail(`settings.json: the policy row's default is not types.json defaultPolicy "${def}"`);
     const L = [`// ${POLHEAD}`, '#pragma once', '', 'namespace pm { namespace policy { namespace builtin {', '',
         'struct File { const char* id; const char* bytes; };   // id "types" = types.json; others = a built-in preset', '',
         `inline constexpr const char* kBinaryVersion = "${binaryVersion()}";   // this binary's version (filter/src/version.h): the files are read with it`, '',
@@ -811,7 +808,11 @@ function genSettingsAbi(t) {
 }
 
 // every output (generate(j) is the names-table part); numbers in settings.json keep their JSON token text
-const settingsTable = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/settings.json'), 'utf8'), (k, v, ctx) => (typeof v === 'number' ? ctx.source : v));
+// S23 (F5): the policy row's default is types.json defaultPolicy, declared there only (the row carries none)
+const settingsTable = () => {
+    const t = JSON.parse(fs.readFileSync(path.join(root, 'schema/settings.json'), 'utf8'), (k, v, ctx) => (typeof v === 'number' ? ctx.source : v)), row = t.settings.find((r) => r.list === 'policy');
+    if (!row || 'default' in row) fail('settings.json: the policy row takes its default from types.json defaultPolicy (it carries none)');
+    row.default = JSON.parse(fs.readFileSync(path.join(root, 'schema/auto/types.json'), 'utf8')).defaultPolicy; return t; };
 const all = () => ({ ...generate(load()), ...genLua(), 'logic/settings/settings_table.h': genSettings(settingsTable()), 'logic/settings/settings_abi.h': genSettingsAbi(settingsTable()),
     [OUT.jsSet]: genSettingsJs(settingsTable()),
     'logic/settings/core_wire_table.h': genCoreWire(settingsTable()), 'pushmpc/include/pushmpc/eabi_gates.h': genEabiGates(settingsTable()),

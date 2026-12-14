@@ -113,7 +113,7 @@ struct Settings {
     int displayPeak = 0;       // cd/m2; 0 = Auto (DXGI MaxLuminance). QD-OLED "True Black 400" modes report the same as
                                // their 1000-nit mode: set 400 there
     FgQuality fgQuality = FgQuality::Auto;
-    std::string preset = "visuals";   // S12: Auto's policy by id (logic/auto/policy_set.h); old words read as the row's aliases
+    std::string preset = settings::kTable[settings::kRow_preset].def;   // S12: Auto's policy by id (policy_set.h); default = types.json defaultPolicy (S23)
     FgMethod fgMethod = FgMethod::Auto;
     VrrMode vrr = VrrMode::Auto;
     Upscaler upscaler = Upscaler::Auto;

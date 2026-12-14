@@ -113,6 +113,8 @@ inline const Entry* EntryOf(Ref r)
     const Set* s = Reg().gens[(r.h >> kIndexBits) & (kMaxSets - 1)].load(); const uint32_t i = r.h & (kMaxEntries - 1);
     return s && i < s->entries.size() ? &s->entries[i] : nullptr;
 }
+// S23 (F5): the set's declared default (types.json defaultPolicy), the handle a reader starts from
+inline Ref Default() { return Resolve(Current().def); }
 inline const LadderOrder& OrderOf(Ref r)
 {
     static const LadderOrder none;
