@@ -3,7 +3,7 @@
 // kStage. The core opens it, asks whether it is ready, writes why() into the graph's description when it is not, and closes it.
 #pragma once
 #include "engine/src/core_device.h"
-#include "pushmpc/src/StageCost.h"
+#include "engine/src/StageCost.h"
 #include <concepts>
 #include <string>
 

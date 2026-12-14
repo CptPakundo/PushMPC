@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The portable GPU engine's state (Engine::Impl) and the types it names, private to the engine's own files
-// (vsplugin/engines/gpu/gpu_engine.cpp, engines/gpu/gpu_hud.cpp).
+// (engines/gpu/gpu_engine.cpp, engines/gpu/gpu_hud.cpp).
 #pragma once
-#include "vsplugin/engines/gpu/gpu_engine.h"
+#include "engines/gpu/gpu_engine.h"
 #include <map>
 #include <algorithm>
 #include <chrono>
@@ -20,7 +20,7 @@
 #pragma GCC optimize("fp-contract=off")
 #define PMVS_GPU_HUD_GCC 1
 #endif
-#include "../../pushmpc/include/pushmpc/hud_lock.h"
+#include "../../engine/include/pushmpc/hud_lock.h"
 #if defined(__clang__)
 #pragma float_control(pop)
 #elif defined(PMVS_GPU_HUD_GCC)
@@ -96,7 +96,7 @@ struct Engine::Impl {
     int cellPx = 0, cellsX = 0, cellsY = 0;
     bool repairOk = false;
     bool Pyramid(Job& j, Slot& s, std::string& err);
-    // ---- HUD Lock (Config::hudLock; pushmpc/include/pushmpc/hud_lock.h) ----
+    // ---- HUD Lock (Config::hudLock; engine/include/pushmpc/hud_lock.h) ----
     // state: x, y, z (0), w as half bits; weight: the compose weight of the frames up to the next real frame; lut: stillOf
     // and edgeOf by half bits (hud_lock.h's own functions); counts: two 256-byte samples (locked, moving), used in turn.
     // The host side keeps what hud::Lock / PushHudLock keep: the update count, the pending sample (one sample late,

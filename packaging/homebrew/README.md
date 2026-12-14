@@ -22,10 +22,10 @@ What the formula does:
 - on macOS builds `pushmpc-apple` (probe, Apple's one-time super-resolution model download, benchmarks) and the IINA
   bridge `lib/pushmpc/pushmpc-iina.so`;
 - on macOS keeps the Mac bundle (resource `plex-mac`): `pushmpc-setup install` puts it into Plex for Mac and Plex HTPC
-  (`mpvnative/install/pushmpc-plex-mac.sh`, and a quick re-check each time a PushMPC player starts that puts it back after a Plex update; no LaunchAgent), IINA (the PushMPC
+  (`routes/mpv/install/pushmpc-plex-mac.sh`, and a quick re-check each time a PushMPC player starts that puts it back after a Plex update; no LaunchAgent), IINA (the PushMPC
   plugin, which loads the bridge) and VLC (the frame generation module and the FSR output, found by VLC through a small
   LaunchAgent that sets `VLC_PLUGIN_PATH` at login; it is the one agent left, and uninstall removes it;
-  `mpvnative/install/pushmpc-mac-players.sh`), each with a self-test.
+  `routes/mpv/install/pushmpc-mac-players.sh`), each with a self-test.
 
 Its `url` / `version` / `sha256` and the `pmml-graphs` and `plex-mac` resources point at a release's assets. The
 release fills them in: `release.yml` builds the source tarball (`pushmpc-<version>-src.tar.gz`), and after a stable

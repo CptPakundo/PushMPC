@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The portable GPU engine's HUD Lock (Config::hudLock; pushmpc/include/pushmpc/hud_lock.h): its GPU buffers, learning and
+// The portable GPU engine's HUD Lock (Config::hudLock; engine/include/pushmpc/hud_lock.h): its GPU buffers, learning and
 // compose steps, and the Engine calls that set, reset and read it. Moved out of gpu_engine.cpp (e18), bodies unchanged.
 #include "engines/gpu/gpu_engine_impl.h"
 

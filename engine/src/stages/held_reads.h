@@ -3,7 +3,7 @@
 // It is given the device and the detector it reads, never the core; its passes stand in held_reads.cpp.
 #pragma once
 #include "engine/src/core_device.h"
-#include "pushmpc/src/PushCoreHeld.h"
+#include "engine/src/PushCoreHeld.h"
 
 namespace pushmpc::core {
 

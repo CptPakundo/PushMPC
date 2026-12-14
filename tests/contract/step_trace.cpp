@@ -1,5 +1,5 @@
 // step: the stepper's trace reader (tests/contract/step_trace.h) and the sufficiency replay of the admission window classifier
-// (the exits of AdmissionTick, filter/src/PushMpcFilter.cpp:5709 at b27e7cc, in order) over recorded filter-adm CSV traces.
+// (the exits of AdmissionTick, routes/dshow/src/PushMpcFilter.cpp:5709 at b27e7cc, in order) over recorded filter-adm CSV traces.
 // Module = the self-test on embedded rows (identity, reject, known answer, seeded fault). One judge per question (R41): tool step_replay
 // <list file> judges the live apply only (the same classifier over every listed trace: matched / mismatched / undetermined with the missing
 // input, per folder, and the missing multiplier write); tool step_modes <list file> judges the reload and the late take-over (how each process ends).
@@ -9,7 +9,7 @@
 #include "logic/auto/step/cap.h"
 #include "logic/auto/step/gates.h"
 #include "logic/auto/step/keeps.h"
-#include "filter/src/PushMpcAdmission.h"
+#include "routes/dshow/src/PushMpcAdmission.h"
 #include "logic/auto/cadence.h"   // kFpsMoved, kSeenMoved (CapOnlyInput's rows)
 #include <array>
 #include <atomic>
@@ -267,7 +267,7 @@ LOGIC_MODULE(step_state)
     }
 }
 
-// The moves as data (a05 to a07). A row = a hand ladder row of filter/tools/auto_test.cpp: its start ctl, its chain of calls and the
+// The moves as data (a05 to a07). A row = a hand ladder row of routes/dshow/tools/auto_test.cpp: its start ctl, its chain of calls and the
 // fields its check asserts, with the hand row's own numbers. The calls go through the pure moves and a store that holds:
 //   D fast half cost [k=graph k] [b backstop] [r cost release] [o a swap is open] = LadderCtlDown -> PlanDown
 //   U fast half cost = LadderCtlUp (at full with a landed code: LadderCostLower) -> PlanUp, its clean count and clocks open
@@ -682,7 +682,7 @@ LOGIC_MODULE(step_move)
 // (a teardown that many ms ago), drop, clear (the hold's), apply (the apply half's asked stamp, after the tick). want: fields of the
 // state and of the last tick's actions; ev: 0 kept, 1 set, 2 yield, 3 cleared. Decide runs on default inputs: its plan is not in the
 // rows (the generated old-against-new run of notes-stepper-4 covers it). For a14: these rows drive the step; the hand checks of its
-// helpers in filter/tools/auto_test.cpp (50 lines call LadderSwapLatchTick, Rung2SwapLatch, SwapRungAllowed, LiveRungAccum,
+// helpers in routes/dshow/tools/auto_test.cpp (50 lines call LadderSwapLatchTick, Rung2SwapLatch, SwapRungAllowed, LiveRungAccum,
 // LadderMultHoldTick, LadderMultHoldCap, LadderCapReadOnce, LadderCapResolved or LadderUpCapNext) are the ones to weigh against them
 namespace {
 struct PlanRow { const char* id; const char* script; const char* want; };
