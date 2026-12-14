@@ -89,7 +89,7 @@ private:
     void budget(const Budget& at);
     bool holdDeferOn();
     void runCompose(GpuWork& w, veyra::pipeline::EnhanceGraph& graph, Batch& b, const HoldJob& j, ID3D11Texture2D* A, ID3D11Texture2D* B);
-    int snapshotPrev(GpuWork& w, ID3D12Resource* src);
+    int snapshotPrev(GpuWork& w, ID3D12Resource* src, ID3D11Texture2D* in11);   // in11 = src opened in D3D11
     const OpenConfig* config_ = nullptr;
     StageTiming* timing_ = nullptr;
     const CellCover* cells_ = nullptr;

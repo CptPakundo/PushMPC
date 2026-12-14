@@ -99,7 +99,7 @@ void Egress::presentAll() {
 }
 
 void Egress::reset() {
-    on_.gpu->opened.clear();
+    on_.gpu->forget();
     outSlots.clear();
     outNext = 0;
     curveSlots.clear();
@@ -118,10 +118,11 @@ int Egress::build(bool shareable, bool xefg) {
         // Open the whole pool now so the hot path never creates handles.
         std::vector<ID3D12Resource*> pool;
         graph.pool(pool);
+        size_t n = 0; ID3D11Texture2D* t = nullptr;
         for (auto* r : pool)
-            if (r && r->GetDesc().Width == graph.width() && r->GetDesc().Height == graph.height() && !on_.gpu->openDirect(r))
+            if (r && r->GetDesc().Width == graph.width() && r->GetDesc().Height == graph.height() && ++n && !on_.gpu->direct(r, t))
                 return PUSHCORE_ERROR;
-        veyra::log::info("pushcore", std::format("egress direct: {} graph output textures opened in D3D11", on_.gpu->opened.size()));
+        veyra::log::info("pushcore", std::format("egress direct: {} graph output textures opened in D3D11", n));
         return PUSHCORE_OK;
     }
     const uint32_t count = 2 * on_.shape->graphMultiplier + 2;

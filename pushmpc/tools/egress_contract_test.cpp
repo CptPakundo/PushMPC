@@ -44,7 +44,11 @@ struct Record final : Egress::Calls {
     void egressCurveOff() override { ++curveOff; }
 };
 // DIRECT without a device: every graph frame stands opened in D3D11 (no texture: no row draws it)
-struct NoDevice final : GpuWork { bool direct(ID3D12Resource*, ID3D11Texture2D*& t) override { t = nullptr; return true; } };
+struct NoDevice final : GpuWork {
+    int forgot = 0;   // the egress drops the opened frames through the seam, never the map itself
+    bool direct(ID3D12Resource*, ID3D11Texture2D*& t) override { t = nullptr; return true; }
+    void forget() override { ++forgot; }
+};
 struct Rig {
     FakeGraph view; Record calls; NoDevice own; GpuWork* gpu; PlaybackShape shape; PushCoreStats stats{};
     Egress e;
@@ -110,6 +114,8 @@ const Row kRows[] = {
          return ok && r.calls.curveOff == 1 && r.e.curveMode(&k) == -1 && r.e.leaseCount() == 2 &&
                 r.gpu->error.find("egress ring texture") != std::string::npos;
      }},
+    // a DIRECT egress build drops the graph frames opened before through the D3D11 open seam (one owner of the open map)
+    {"direct_build", [] { Rig r; return r.e.build(true, false) == PUSHCORE_OK && r.own.forgot == 1; }},
     // a seek in COPY mode drops the graph frames the queued copies hold (between handOut and the flush); the host's output
     // stays out until presented, which frees its ring slot
     {"copy_seek", [] {

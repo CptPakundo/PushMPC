@@ -177,13 +177,14 @@ int HoldComposeStage::composeHolds(GpuWork& w, veyra::pipeline::EnhanceGraph& gr
         any = any || want.hold || want.line;
     }
     if (!any) return PUSHCORE_OK;
-    if (!w.openDirect(realNow) || !w.openDirect(realPrev)) { ++holdFail; return PUSHCORE_OK; }
+    ID3D11Texture2D *now = nullptr, *prev = nullptr;
+    if (!w.direct(realNow, now) || !w.direct(realPrev, prev)) { ++holdFail; return PUSHCORE_OK; }
     job.hp = std::move(hp); job.realNow = realNow;
     lastComposed = true;
     if (holdDeferOn() && mayDefer) {
         // round 6b (HoldDefer.h): only D3D12 work now (the previous real frame into a snapshot); the compose is issued
         // when the batch is polled and the CPU sees the GPU has it (composeDeferred), with no wait on the D3D11 context
-        if (const int slot = snapshotPrev(w, realPrev); slot >= 0) {
+        if (const int slot = snapshotPrev(w, realPrev, prev); slot >= 0) {
             job.snap = slot; job.pending = true; ++holdDeferred;
             b.hold = std::move(job);
             return PUSHCORE_OK;
@@ -195,7 +196,7 @@ int HoldComposeStage::composeHolds(GpuWork& w, veyra::pipeline::EnhanceGraph& gr
     // already handed out) waits for the whole group too (F5: a 10-20 ms renderer Deliver 8-16 ms after each pair held whole)
     if (w.hrFail(w.ring.queue()->Signal(w.fence12.Get(), ++w.value12), "D3D12 Signal(hold)")) return PUSHCORE_ERROR;
     w.imm4->Wait(w.fence12in11.Get(), w.value12);
-    runCompose(w, graph, b, job, w.opened[realPrev].Get(), w.opened[realNow].Get());
+    runCompose(w, graph, b, job, prev, now);
     if (w.hrFail(w.imm4->Signal(w.fence11.Get(), ++w.value11), "D3D11 Signal(hold)")) return PUSHCORE_ERROR;
     w.imm4->Flush();
     w.ring.queue()->Wait(w.fence11in12.Get(), w.value11);
@@ -221,8 +222,8 @@ void HoldComposeStage::runCompose(GpuWork& w, veyra::pipeline::EnhanceGraph& gra
         if (f.kind != FrameKind::Generated || !f.lease) continue;
         const float t = float((double(f.pts100ns) - a100) / span);
         if (!(t > 0.f && t < 1.f)) continue;   // a forecast (extrapolated) frame: not between the pair
-        if (!w.openDirect(f.lease->texture.Get())) { ++holdFail; continue; }
-        ID3D11Texture2D* G = w.opened[f.lease->texture.Get()].Get();
+        ID3D11Texture2D* G = nullptr;
+        if (!w.direct(f.lease->texture.Get(), G)) { ++holdFail; continue; }
         bool composed = false;
         for (int k = 0; k < sides; ++k) {
             const HoldPlan& p = j.hp[size_t(k)];
@@ -254,10 +255,8 @@ void HoldComposeStage::runCompose(GpuWork& w, veyra::pipeline::EnhanceGraph& gra
 // round 6b: the previous real frame (A) into a snapshot slot, on the D3D12 queue right after the pair's group (nothing
 // later on the queue has overwritten it yet; the graph may reuse its texture once the host presented it). -1: no slot
 // free or the copy could not be made (the caller composes the old way)
-int HoldComposeStage::snapshotPrev(GpuWork& w, ID3D12Resource* src) {
-    auto it = w.opened.find(src);
-    if (it == w.opened.end()) return -1;
-    D3D11_TEXTURE2D_DESC sd{}; it->second->GetDesc(&sd);
+int HoldComposeStage::snapshotPrev(GpuWork& w, ID3D12Resource* src, ID3D11Texture2D* in11) {
+    D3D11_TEXTURE2D_DESC sd{}; in11->GetDesc(&sd);
     const int slot = holdSnapRing.Acquire(++holdJobSeq);
     if (slot < 0) return -1;
     auto giveBack = [&] { holdSnapRing.Composed(slot, holdSnapRing.ReadDone(slot)); return -1; };
@@ -318,7 +317,8 @@ int HoldComposeStage::composeDeferred(GpuWork& w, veyra::pipeline::EnhanceGraph&
     if (!b.hold.pending) return PUSHCORE_OK;
     if (!pushmpc::held::HoldBatchReady(true, w.fence12->GetCompletedValue(), b.readyValue)) { ready = false; return PUSHCORE_OK; }
     auto& s = holdSnaps[size_t(b.hold.snap)];
-    if (s.tex && w.openDirect(b.hold.realNow)) runCompose(w, graph, b, b.hold, s.tex.Get(), w.opened[b.hold.realNow].Get());
+    ID3D11Texture2D* now = nullptr;
+    if (s.tex && w.direct(b.hold.realNow, now)) runCompose(w, graph, b, b.hold, s.tex.Get(), now);
     else ++holdFail;
     if (w.hrFail(w.imm4->Signal(w.fence11.Get(), ++w.value11), "D3D11 Signal(hold, deferred)")) return PUSHCORE_ERROR;
     w.imm4->Flush();
