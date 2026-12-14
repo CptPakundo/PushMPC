@@ -48,7 +48,8 @@ public:
         FillCombo(m_Dlg, IDC_PM_BATTERY, { L"Light", L"Same as plugged in" });
         FillCombo(m_Dlg, IDC_PM_OSDCORNER, { L"Top left", L"Top right" });   // P873: pm::OsdCorner order
         // what Auto spends the GPU on first: the loaded policy set, by name, in its order (PushMpcPageRows.h PolicyRow)
-        { Controls c{ *this }; pm::Settings none; pm::PageRows(pm::PageFill<Controls>{ c }, none, false); } m_shown = pm::LoadSettings();
+        m_shown = pm::LoadSettings();   // first: it binds the user's preset files the fill lists
+        { Controls c{ *this }; pm::Settings none; pm::PageRows(pm::PageFill<Controls>{ c }, none, false); }
         m_presetTip = pm::stored::Wide(pm::policy::MenuTip(pm::policy::Menu()));   // the not-loaded sentences
         if (!m_presetTip.empty()) m_tips.Add(m_Dlg, IDC_PM_PRESET, m_presetTip.c_str());
         FillCombo(m_Dlg, IDC_PM_FGQ, { L"Auto", L"Low", L"Medium", L"High" });
