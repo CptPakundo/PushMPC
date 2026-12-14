@@ -114,9 +114,7 @@ public:
         if (!MakePipesOnce(why)) return false;
 
         const GpuCalibration cal = s.enable && s.smoother == PM_SMOOTHER_AUTO ? CalibrateGpu(m_eng) : GpuCalibration{};
-        const pm::PortablePlan pk = s.enable ? pm::DecidePortable({ s.smoother, srcFps, displayHz, m_h, VrrActive(Opt(o, "display_fs").empty() ? -1 : std::atoi(Opt(o, "display_fs").c_str())), true,
-                                                                    Opt(o, "display_fs") == "1" ? 0.0 : -1.0, false, cal.ok ? cal.meMs : 1.0, cal.ok ? cal.genMs : 1.0 })   // pushmpc-native.lua; vrr_probe.h
-                                             : pm::PortablePlan{ pm::PortablePlan::Off, 1, 0, 0, "PushMPC is off (Enable = 0)" };
+        const pm::PortablePlan pk = pm::DecidePortable(DecideFacts(s, o, srcFps, displayHz, m_h, true, cal.ok ? cal.meMs : 1.0, cal.ok ? cal.genMs : 1.0));
         m_k = std::clamp(pk.k, 1, kPortableMaxK);
         m_dedup = m_k > 1 && s.dedup != 0;
         m_holdOn = m_k > 1 && s.subtitleHold == 1;

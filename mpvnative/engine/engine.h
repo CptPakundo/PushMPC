@@ -21,11 +21,18 @@
 #include <string>
 #include "pmeng.h"
 
+namespace pm { struct PortableFacts; }   // logic/auto/portable_k.h
+namespace pmvs { struct PortableSettings; }   // vsplugin/src/platform.h
+
 namespace pme {
 
 using Options = std::map<std::string, std::string>;   // lower-case keys
 Options ParseOptions(const char* text);
 std::string Opt(const Options& o, const char* key, const std::string& def = std::string());
+// The facts Auto plans a portable engine of this module from (portable_k.h DecidePortable): the settings, the player's
+// display from the options (display_fs, pushmpc-native.lua: VRR by vrr_probe.h, 1 = full screen, no composition) and the
+// engine's measured costs (gpu: the GPU engine's budget). cpu_backend.cpp; every CPU and Vulkan backend calls it.
+pm::PortableFacts DecideFacts(const pmvs::PortableSettings& s, const Options& o, double srcFps, double displayHz, int h, bool gpu, double pairMs, double genMs);
 
 void Log(const std::string& line);   // PUSHMPC_ENGINE_LOG (a file) when set, else nothing
 

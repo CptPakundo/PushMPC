@@ -35,6 +35,7 @@ struct PortableFacts {
     bool anyPhasePerRefresh = false;   // the route renders any timestep for each refresh (capture)
     double pairMs = 0, genMs = 0;      // costs: one pair (portable::PairMs: HUD cost only when the lock runs), one generated frame
     PortableLimits limits;
+    bool enable = true;                // false: PushMPC is off (the Enable setting): no plan at all
 };
 struct PortablePlan {
     enum Mode { Off, K, EveryRefresh };
@@ -50,6 +51,7 @@ struct PortablePlan {
 inline PortablePlan DecidePortable(const PortableFacts& f)
 {
     PortablePlan r;
+    if (!f.enable) { r.why = "PushMPC is off (Enable = 0)"; return r; }
     const double fps = f.srcFps > 0 ? f.srcFps : 23.976, hz = f.displayHz;
     r.budgetMs = 1000.0 / fps * f.limits.share;
     const double showMs = f.showMs >= 0 ? f.showMs : f.limits.showMs4k * (double(f.height) * double(f.height) * 16.0 / 9.0) / (3840.0 * 2160.0);

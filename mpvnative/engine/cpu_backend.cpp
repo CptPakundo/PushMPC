@@ -64,9 +64,7 @@ public:
         const double displayHz = std::atof(Opt(o, "display_fps", "0").c_str());
 
         const portable::Calibration cal = CalibrateCached(m_w, m_h, m_bits, s.threads, s.quality);
-        const pm::PortablePlan pk = s.enable ? pm::DecidePortable({ s.smoother, srcFps, displayHz, m_h, VrrActive(Opt(o, "display_fs").empty() ? -1 : std::atoi(Opt(o, "display_fs").c_str())),   // vrr_probe.h
-                                                                    false, -1, false, portable::PairMs(cal, s.hudLock != 0), cal.genMs })
-                                             : pm::PortablePlan{ pm::PortablePlan::Off, 1, 0, 0, "PushMPC is off (Enable = 0)" };
+        const pm::PortablePlan pk = pm::DecidePortable(DecideFacts(s, o, srcFps, displayHz, m_h, false, portable::PairMs(cal, s.hudLock != 0), cal.genMs));
         m_k = std::clamp(pk.k, 1, kPortableMaxK);
         m_dedup = m_k > 1 && s.dedup != 0;
         portable::Config c; c.width = m_w; c.height = m_h; c.bits = m_bits; c.threads = s.threads; c.quality = s.quality;
@@ -294,6 +292,14 @@ Backend* OpenCpu(const pmeng_stream& st, const Options& o, pmeng_output& out, st
     auto* b = new CpuBackend();
     if (!b->Init(st, o, out, why)) { delete b; return nullptr; }
     return b;
+}
+
+pm::PortableFacts DecideFacts(const pmvs::PortableSettings& s, const Options& o, double srcFps, double displayHz, int h, bool gpu, double pairMs, double genMs)
+{
+    const std::string fs = Opt(o, "display_fs");   // empty: unknown
+    pm::PortableFacts f{ s.smoother, srcFps, displayHz, h, pmvs::VrrActive(fs.empty() ? -1 : std::atoi(fs.c_str())), gpu, fs == "1" ? 0.0 : -1.0, false, pairMs, genMs };
+    f.enable = s.enable;
+    return f;
 }
 
 } // namespace pme
