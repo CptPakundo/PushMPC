@@ -30,7 +30,7 @@
 #include <utility>
 #include <vector>
 #ifdef PMVS_GPU
-#include "gpu_backend.h"   // DecideCut, CalibrateGpu, RegionRepair (region_repair.h)
+#include "gpu_backend.h"   // DecideCut, SeedGpu, RegionRepair (region_repair.h)
 #endif
 #if __has_include("../../../engine/src/HeldRepair.h")
 #include "../../../engine/src/HeldRepair.h"   // the repair's scheduler, the CPU cell grid and composite
@@ -484,7 +484,7 @@ extern "C" int pm_engine_decide(pm_engine *e, int smoother, double src_fps, doub
         AppleClose(e);
     }
 #endif
-    // the seed: the CPU engine's from the one cached seed (portable_engine.h); the GPU engine's cached here per size
+    // the seed: the one cached seed of the engine that runs (portable_engine.h, gpu_backend.h)
     double me = 0, gen = 0;
     bool ok = true;
     if (smoother != PM_SMOOTHER_OFF && !e->gpu) {
@@ -493,18 +493,8 @@ extern "C" int pm_engine_decide(pm_engine *e, int smoother, double src_fps, doub
     }
 #ifdef PMVS_GPU
     if (smoother != PM_SMOOTHER_OFF && e->gpu) {
-        static std::mutex mu;
-        static std::map<std::tuple<int, int, int, int, int>, std::pair<double, double>> cache;
-        std::lock_guard<std::mutex> lock(mu);
-        auto key = std::make_tuple(e->width, e->height, e->bits, e->threads, e->quality);
-        auto it = cache.find(key);
-        if (it == cache.end()) {
-            GpuForget(e);
-            const pmvs::gpu::GpuCalibration cal = pmvs::gpu::CalibrateGpu(*e->g);
-            ok = cal.ok;
-            it = cache.emplace(key, std::make_pair(cal.meMs, cal.genMs)).first;
-        }
-        me = it->second.first; gen = it->second.second;
+        const pmvs::gpu::GpuCalibration cal = pmvs::gpu::SeedGpu(*e->g);   // the trial runs in the engine's own reserve: the stream's slots stay
+        ok = cal.ok; me = cal.meMs; gen = cal.genMs;
     }
 #endif
     const pmvs::PortableK k = pmvs::DecidePortableK(smoother, src_fps, display_hz, e->height, me, gen, e->gpu, e->fullscreen == 1 ? 0.0 : -1.0, pmvs::VrrActive(e->fullscreen));

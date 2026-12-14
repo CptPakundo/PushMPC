@@ -17,6 +17,7 @@
 // one frame out while the GPU makes the next.
 #pragma once
 #include <cstdint>
+#include <compare>
 #include <functional>
 #include <memory>
 #include <string>
@@ -82,6 +83,7 @@ struct Config {
     // is waited for when it is summed, so it never lags more than the rule's one sample.
     int hudLock = 2;
     bool hudFullRange = false, hudWaitCount = false;
+    friend auto operator<=>(const Config&, const Config&) = default;   // the seed's key (SeedGpu): every field counts
 };
 
 // HUD Lock's state (Engine::Hud): mode as Config::hudLock; state 0 off, 1 composing, 2 asked for but this build has
@@ -184,7 +186,11 @@ public:
     // PushFPS's duplicate test between two uploaded pictures (waits for the GPU)
     bool Duplicate(int prevSlot, int slot, DedupStats& st, std::string& err);
     void ReleaseSlot(int slot);
-    int FreeSlots() const;
+    int FreeSlots() const;   // the stream's (the trial reserve is not counted)
+    // the trial reserve (CalibrateGpu: two uploads, one pair, one output), made at Configure beside the stream's budget:
+    // while on, Upload / Estimate / Generate / Real take only from it, so a trial during an open stream leaves the stream's
+    static constexpr int kTrialSlots = 2, kTrialPairs = 1, kTrialOuts = 1;
+    void SetTrial(bool on);
 
     // motion between two uploaded pictures, both directions (waits for the GPU: the cut decision needs its measures);
     // prevPair: the pair before (its fields are the temporal predictors), or -1. The pair's index, or -1.

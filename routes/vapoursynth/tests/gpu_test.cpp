@@ -845,6 +845,40 @@ static void TestHudBackend()
     CHECK(st.locked == lock.LockedPixels() && st.moving == lock.MovingPixels(), "HUD Lock backend: count %u / %u, rule %u / %u", st.locked, st.moving, lock.LockedPixels(), lock.MovingPixels());
 }
 
+// the seed's trial during an open stream: the stream holds every slot of its budget and an output; the trial runs in the
+// engine's reserve: it measures, and the stream's slots and output stay (counts, the last slot's pixels)
+static void TestTrialReserve()
+{
+    Config c; c.width = 320; c.height = 180; c.bits = 8; c.sourceSlots = 4; c.outSlots = 2;
+    Engine e;
+    std::string err;
+    if (!MakeEngine(e, c, err)) { CHECK(false, "trial: engine: %s", err.c_str()); return; }
+    std::vector<uint8_t> pl[3];
+    YuvView v; v.width = c.width; v.height = c.height; v.bits = c.bits;
+    for (int i = 0; i < 3; ++i) {
+        const int w = i ? c.width / 2 : c.width, h = i ? c.height / 2 : c.height;
+        pl[i].resize(size_t(w) * size_t(h));
+        for (size_t k = 0; k < pl[i].size(); ++k) pl[i][k] = uint8_t(k * 7 + size_t(i) * 50);
+        v.data[i] = pl[i].data(); v.stride[i] = w;
+    }
+    std::vector<int> held;
+    for (int s; (s = e.Upload(v, err)) >= 0;) held.push_back(s);
+    err.clear();
+    PairStats ps;
+    const int p = held.size() >= 2 ? e.Estimate(held[0], held[1], -1, ps, err) : -1;
+    int out = -1; uint64_t ticket = 0;
+    const bool gen = p >= 0 && e.Generate(p, 0.5f, 0, out, ticket, err) && e.Wait(ticket, err);
+    std::vector<uint8_t> before[3], after[3];
+    const bool rb = !held.empty() && e.ReadRect(held.back(), 0, 0, c.width, c.height, before, err);
+    const int slots0 = e.FreeSlots(), outs0 = e.FreeOuts();
+    const GpuCalibration cal = CalibrateGpu(e);
+    const bool ra = rb && e.ReadRect(held.back(), 0, 0, c.width, c.height, after, err);
+    const bool same = ra && before[0] == after[0] && before[1] == after[1] && before[2] == after[2];
+    CHECK(gen && slots0 == 0 && cal.ok && e.FreeSlots() == slots0 && e.FreeOuts() == outs0 && same,
+          "trial: an open stream's slots stay (%zu held, trial %s, free slots %d -> %d, outs %d -> %d, pixels %s) %s", held.size(), cal.ok ? "ok" : "failed",
+          slots0, e.FreeSlots(), outs0, e.FreeOuts(), same ? "equal" : "differ", err.c_str());
+}
+
 static void Timings()
 {
     for (auto [w, h, bits, up, blocks] : { std::tuple{ 1920, 1080, 8, 0, 0 }, std::tuple{ 1920, 1080, 10, 1, 0 }, std::tuple{ 3840, 2160, 10, 0, 0 }, std::tuple{ 3840, 2160, 10, 0, 1 } }) {
@@ -853,7 +887,7 @@ static void Timings()
         Engine e;
         std::string err;
         if (!MakeEngine(e, c, err)) { std::printf("  timing %dx%d: %s\n", w, h, err.c_str()); continue; }
-        const GpuCalibration cal = CalibrateGpu(e, 2);
+        const GpuCalibration cal = SeedGpu(e);
         std::printf("  timing %dx%d %d-bit%s: source frame (upload, dedup, motion) %.1f ms, one output %.1f ms%s\n", w, h, bits, up ? " -> 4K FSR1" : "", cal.meMs, cal.genMs,
                     e.OpticalFlowActive() ? " (optical flow)" : " (block matcher)");
         const auto& tm = e.Times();
@@ -904,6 +938,7 @@ int main(int argc, char** argv)
     TestHudParity(10, 333, 199, 64);   // odd size (the chroma's last column / row cover one luma pixel), 10-bit
     TestHudNull();
     TestHudBackend();
+    TestTrialReserve();
     if (timings) Timings();
     const uint64_t ve = ctx->ValidationErrors();
     CHECK(ve == 0, "validation errors: %llu", (unsigned long long)ve);
