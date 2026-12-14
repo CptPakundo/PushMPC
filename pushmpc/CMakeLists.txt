@@ -172,6 +172,15 @@ target_include_directories(hud_lock_pass_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR
 target_link_libraries(hud_lock_pass_test PRIVATE veyra_engine ${FFMPEG_LIBRARIES} d3d12 dxgi)
 add_dependencies(hud_lock_pass_test veyra_shader_push_hud_lock_update veyra_shader_push_hud_lock_compose veyra_shader_pushmpc_hud_count)
 
+# Test tool: the egress's boundary contract (engine/src/stages/egress.h) on a fake graph view, no device.
+add_executable(egress_contract_test tools/egress_contract_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src/stages/egress.cpp)
+target_compile_features(egress_contract_test PRIVATE cxx_std_20)
+target_compile_options(egress_contract_test PRIVATE /utf-8)
+target_include_directories(egress_contract_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_BINARY_DIR} ${FFMPEG_INCLUDE_DIRS})
+# egress.h reaches the core's headers, which name the core's built shaders
+pm_d3d11_shaders(egress_contract_test deband held_test hold source_repair grain_merge grain_align grain_seed grain_meter)
+target_link_libraries(egress_contract_test PRIVATE veyra_engine ${FFMPEG_LIBRARIES} d3d11 d3d12 dxgi)
+
 # The AMD HIP self-test child (PushFPS's AmdHipPreflight; PushFPS.exe --amd-hip-preflight): shipped in core\ next to
 # pushcore.dll, which points AmdHipPreflight at it on AMD GPUs (RX 9000 NR, lmxxf).
 add_executable(pushcore_hip_preflight tools/pushcore_hip_preflight.cpp)
