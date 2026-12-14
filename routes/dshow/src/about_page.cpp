@@ -127,7 +127,7 @@ public:
     INT_PTR OnReceiveMessage(HWND hwnd, UINT msg, WPARAM w, LPARAM l) override { return Guarded("About page message", INT_PTR(FALSE), [&] { return MessageImpl(hwnd, msg, w, l); }); }
     HRESULT ActivateImpl()
     {
-        const Config cfg = ReadConfig();
+        const Config cfg = ReadConfig(UserSettings());
         const std::wstring base = pm::DataRoot();
         const std::wstring core = cfg.coreFolder.empty() ? base + L"\\core" : cfg.coreFolder;
         const std::wstring run = cfg.runtimeRoot.empty() ? base + L"\\runtime" : cfg.runtimeRoot;

@@ -140,7 +140,7 @@ std::wstring CPushMpcFilter::Eligibility(std::vector<OutFmt>& fmts)
     }
     UINT w, h; GuessOutSize(w, h);
     ProbeBitrate();
-    bool sdrToHdr = false;
+    bool sdrToHdr = false; const pm::Settings u = m_appliedSettings.Now();   // S37: one snapshot of the owner for the connect-time format choice
     if (!LegacyMode() && !InputHdr()) {
         // SDR to HDR (RTX Video HDR) needs an HDR10 output: decided now, from the window's display (the format
         // cannot change while playing)
@@ -148,7 +148,7 @@ std::wstring CPushMpcFilter::Eligibility(std::vector<OutFmt>& fmts)
         // only Windows HDR matters here: no VRR probe (NVAPI and the driver profile take ~200 ms; the open asks again)
         m_display = pm::QueryDisplay(pm::PlayerWindow(), pm::VrrMode::Off, m_gpu.nvidia());
         m_leadHz = m_display.refreshHz;
-        const pm::Choice c = DecideNow(m_cfg.user, m_display);
+        const pm::Choice c = DecideNow(u, m_display);
         sdrToHdr = c.hdr;
         SetItm(c, c.hdr);
         Log(std::format("connect-time Auto: display {} {:.3f} Hz {}x{} Windows HDR {}; SDR to HDR {}", Narrow(m_display.name), m_display.refreshHz,
@@ -161,7 +161,7 @@ std::wstring CPushMpcFilter::Eligibility(std::vector<OutFmt>& fmts)
         EnsureGpu(0);
         m_display = DisplayForPlan();
         m_leadHz = m_display.refreshHz;
-        const pm::Choice c = DecideNow(m_cfg.user, m_display);
+        const pm::Choice c = DecideNow(u, m_display);
         m_coreToneMap = !m_display.hdr && (m_cfg.hdrPushFps || c.coreToneMap);
         Log(std::format("connect-time Auto: display {} {:.3f} Hz {}x{} Windows HDR {} {}; HDR to SDR {}{}", Narrow(m_display.name), m_display.refreshHz,
             m_display.width, m_display.height, m_display.hdr ? "on" : "off", m_display.fullscreen ? "fullscreen" : "windowed", Narrow(c.toneMapNote),

@@ -1,7 +1,7 @@
 // engine_plan.cpp: does PushMPC decode the main video, with which engine, output size and multiplier
 #include "adapter.h"
 #include "../../../engine/include/pushmpc/pm_data_root.h"   // the data root from the names table; pm::MlRuntimeDirA
-#include "../../../logic/auto/portable_k.h"   // PortableLimits: Auto's share of a source frame
+#include "../../../logic/auto/policy_set.h"   // PortableLimitsOf: Auto's share of a source frame (the preset data)
 
 extern "C" double pm_display_hz(void);   // display_hz.c
 
@@ -12,7 +12,6 @@ constexpr int kMinSide = 16;             // a smaller picture stays with Kodi
 constexpr int kMaxBits = 10;
 constexpr double kRateTolerance = 0.05;  // timestamps this close to the stream's rate change nothing
 constexpr int kAnimeMaxLines = 1080;     // the anime upscalers take pictures up to here
-constexpr double kBudget = pm::PortableLimits{}.share;   // an upscaled frame may take Auto's share of a source frame
 constexpr int kFixedFrom = 9;            // multipliers from here are taken as set, not decided by the engine
 enum { kNoUpscaler, kNis, kFsr1 };       // EngineCfg::upscaler
 
@@ -196,7 +195,7 @@ void PlanPrepare(InputSys* in)
     in->plan.cfg.hudLock = Config(in)[ks::kKodi_hudLock];
     in->plan.cfg.hdr = IsHdrTransfer(Transfer(in)) && !in->plan.toneMap;
     DecideUpscale(in, st, in->plan.cfg, upWhy);
-    in->plan.cfg.fullscreen = KodiFullscreen();
+    in->plan.cfg.fullscreen = KodiFullscreen(); in->plan.cfg.enable = Config(in)[ks::kKodi_enable] != 0;
     in->plan.engine = pmk::OpenEngine(in->plan.cfg, engWhy);
     if (!in->plan.engine) {
         why = "no engine (" + engWhy + "): x1";
@@ -209,12 +208,12 @@ void PlanPrepare(InputSys* in)
     } else {
         in->plan.k = std::max(1, in->plan.engine->DecideK(Config(in)[ks::kKodi_smoother], in->plan.fps, hz, why));
         // Auto upscaling only where the GPU keeps up: one upscaled frame must fit the same budget as Auto's
-        // multiplier (60 % of a source frame); else Kodi's scaler, and the multiplier is decided again without it
-        const double frameMs = 1000.0 / PlanFpsOrFilm(in);
+        // multiplier (the preset's share of a source frame); else Kodi's scaler, and the multiplier is decided again without it
+        const double budgetMs = 1000.0 / PlanFpsOrFilm(in) * pm::policy::PortableLimitsOf(pm::policy::Default()).share.value;
         const double upMs = in->plan.engine->Stats().genMs;
-        if (Config(in)[ks::kKodi_kodiUpscale] == Value(ks::kKodi_kodiUpscale, "Auto") && in->plan.cfg.upscaler && in->plan.engine->IsGpu() && upMs > kBudget * frameMs) {
+        if (Config(in)[ks::kKodi_kodiUpscale] == Value(ks::kKodi_kodiUpscale, "Auto") && in->plan.cfg.upscaler && in->plan.engine->IsGpu() && upMs > budgetMs) {
             char b[160];
-            std::snprintf(b, sizeof(b), "; Auto dropped it: an upscaled frame takes %.1f ms here (budget %.1f ms)", upMs, kBudget * frameMs);
+            std::snprintf(b, sizeof(b), "; Auto dropped it: an upscaled frame takes %.1f ms here (budget %.1f ms)", upMs, budgetMs);
             upWhy += b;
             in->plan.engine.reset();
             in->plan.cfg.upscaler = 0; in->plan.cfg.outWidth = 0; in->plan.cfg.outHeight = 0;

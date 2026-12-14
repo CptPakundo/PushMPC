@@ -66,8 +66,8 @@ bool CPushMpcFilter::ItmDisplay(float& peak, float& fullFrame)
     if (v.peakNits > 0) { peak = float(v.peakNits); minL = float(v.minNits); if (fullFrame > peak) fullFrame = peak; }   // the pinned calibration's own numbers
     dxgiPeak_ = peak; dxgiFull_ = fullFrame;
     // the user's display peak (a QD-OLED "True Black 400" mode reports what its 1000-nit mode reports)
-    const bool set = m_cfg.user.displayPeak > 0;
-    if (set) { peak = float(m_cfg.user.displayPeak); if (fullFrame > peak) fullFrame = peak; }
+    const int user = m_appliedSettings.Now().displayPeak; const bool set = user > 0;   // S36: the settings in play
+    if (set) { peak = float(user); if (fullFrame > peak) fullFrame = peak; }
     m_osdSide.peakNits = peak; m_osdSide.fullFrameNits = fullFrame; m_osdSide.minNits = minL; m_osdSide.peakSetting = set;
     return peak > 0.0f;
 }
@@ -117,7 +117,7 @@ void CPushMpcFilter::SetItm(const pm::Choice& c, bool active)
         n.reported = ItmDisplay(peak, full);
         n.peak = n.reported ? std::clamp(peak, kPeakLeast, kPeakMost) : kPeakUnknown;
         n.fullFrame = full;
-        n.gamma = m_cfg.user.sdrGamma24 ? kGamma24 : kGamma22;
+        n.gamma = m_appliedSettings.Now().sdrGamma24 ? kGamma24 : kGamma22;
         n.pw = std::min(kPaperWhite, kPaperOfPeak * n.peak);
         const float room = n.peak / n.pw;
         const float m = c.hdrBoost == pm::HdrBoost::High ? std::min(5.0f, room) : c.hdrBoost == pm::HdrBoost::Medium ? std::min(3.2f, room)
@@ -146,7 +146,7 @@ void CPushMpcFilter::SetItm(const pm::Choice& c, bool active)
     if (changed && on)
         Log(std::format("SDR to HDR: PushMPC's curve, boost {} (M {:.2f}), paper white {:.0f} cd/m2, peak {:.0f} cd/m2 ({}{}), decode power {:.1f}, "
                         "limiter {} frame average {:.0f} cd/m2 ({}); HDR10 metadata MaxCLL {:.0f}{}", Narrow(pm::HdrBoostStr(n.boost)), 1.0f + n.kUser, n.pw, n.peak,
-                        m_cfg.user.displayPeak > 0 ? "the user's display peak" : n.reported ? "the display's reported peak" : "not reported: 600",
+                        m_appliedSettings.Now().displayPeak > 0 ? "the user's display peak" : n.reported ? "the display's reported peak" : "not reported: 600",
                         std::format("; DXGI MaxLuminance {:.0f}, MaxFullFrameLuminance {:.0f}", dxgiPeak_, dxgiFull_), n.gamma, n.limit ? "on," : "OFF (would be", n.target, n.fullFrame > 0 ? "0.6 x the reported full-frame luminance" : "0.5 x peak",
                         std::min(n.peak, n.pw * (1.0f + n.kUser)), m_cfg.itmBypass ? "; ItmBypass: the curve is skipped (timing A/B)" : ""));
 }

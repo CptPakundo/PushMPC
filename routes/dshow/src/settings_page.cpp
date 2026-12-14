@@ -49,7 +49,7 @@ public:
                                         std::pair{ std::array{ IDC_PM_HDRCURVE, IDC_PM_HDRCURVE_LBL }, L"Veyra's brightness curve for HDR video on an HDR screen. Off leaves the picture exactly as it is. The presets lift dark scenes, suit a bright or dark room, or soften very bright highlights, scaled to your screen's peak brightness. Needs PushMPC's core installed." } })
             for (int id : ids) m_tips.Add(m_Dlg, id, tip);
         // Veyra's HDR curve presets need no playback: the core is loaded once here (as Import does; a failed runtime check loads nothing)
-        { std::wstring err; const Runtime rt = ResolveRuntime(ReadConfig()); if (rt.error.empty()) LoadApi(rt, err); }
+        { std::wstring err; const Runtime rt = ResolveRuntime(ReadConfig(UserSettings())); if (rt.error.empty()) LoadApi(rt, err); }
         FillCapsCombos();
         FillCombo(m_Dlg, IDC_PM_FLASH, { pm::kHoldTransientsAuto ? L"Auto (on)" : L"Auto (off)", L"Off", L"On" });   // HoldTransients
         FillCombo(m_Dlg, IDC_PM_POPIN, { pm::kHoldUnexplainedAuto ? L"Auto (on)" : L"Auto (off)", L"Off", L"On" });   // HoldUnexplained (P55)
@@ -391,7 +391,7 @@ private:
     // maps it onto these settings; Apply keeps them.
     void Import()
     {
-        Runtime rt = ResolveRuntime(ReadConfig());
+        Runtime rt = ResolveRuntime(ReadConfig(UserSettings()));
         std::wstring err;
         const PushCoreApi* api = rt.error.empty() || FileExists(rt.corePath) ? LoadApi(rt, err) : nullptr;
         if (!api) { SetDlgItemTextW(m_Dlg, IDC_PM_IMPORT_NOTE, (L"Not imported: " + (err.empty() ? rt.error : err)).c_str()); return; }

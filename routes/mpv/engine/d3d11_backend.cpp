@@ -231,7 +231,6 @@ public:
             for (wchar_t& c : k) c = wchar_t(towlower(c));
             return pm::stored::Wide(Opt(o, pm::stored::Bytes(k).c_str()));
         }));
-        if (!s.enable) { why = "PushMPC is off (Enable = 0)"; return false; }
 
         // colour: the frame's when known (first frame), else the last instance of this stream, else a guess
         const bool ten = st.fmt == PMENG_FMT_P010;

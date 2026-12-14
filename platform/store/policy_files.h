@@ -35,16 +35,64 @@ inline std::vector<policy::File> Scan(const std::wstring& root)
 }
 // scan and install a new set (a reload); returns its report
 inline std::string Load(const std::wstring& root) { return policy::Install(policy::Build(Scan(root))).report; }
-// the settings loader's step: the files are read once per data root (a player's root never changes: once per process; P4 adds the
-// reload). The stored id is kept as stored (a save of another row never rewrites it); readers resolve it in the installed set (an
+// S32 (DR-PAGE-1), the ONE writer: Save puts a user preset in place of `was` ("" = a new one) and of its own id. The loader judges it:
+// policy::Build over the folder as Scan would read it after the write; err = the candidate entry's own sentence ("" = saved). Nothing
+// installs here. The validated bytes go to <id>.json.tmp, renamed over <id>.json; then the replaced files go (a rename's old name)
+struct Saved { std::string id, err; };
+inline const char* const kNoRoot = "there is no data folder for presets";   // S33: no data root (DataPath empty), as Scan reads nothing
+inline Saved Save(const std::wstring& root, const std::string& bytes, const std::string& was = "")
+{
+    namespace fs = std::filesystem;
+    policy::Policy head; std::string why;
+    policy::parsePolicyRaw(bytes, {}, head, why);   // the id only: the loader reads it before anything types.json decides
+    if (root.empty()) return { head.id, kNoRoot };
+    const std::string name = policy::detail::IdFile(head.id);
+    std::vector<policy::File> files, gone;
+    for (policy::File& f : Scan(root)) ((policy::SameId(f.name, name) || (!was.empty() && policy::SameId(f.name, was))) ? gone : files).push_back(std::move(f));
+    files.push_back({ name, bytes });
+    std::sort(files.begin(), files.end(), [](const policy::File& a, const policy::File& b) { return a.name < b.name; });
+    const policy::Set s = policy::Build(files);
+    const auto e = std::find_if(s.entries.begin(), s.entries.end(), [&](const policy::Entry& x) { return x.user && x.id == name; });
+    if (!e->err.empty()) return { head.id, e->err };
+    const fs::path dir = fs::path(root) / "user", to = dir / (name + ".json"), tmp = dir / (name + ".json.tmp");
+    std::error_code ec; fs::create_directories(dir, ec);
+    if (!(std::ofstream(tmp, std::ios::binary) << bytes)) return { head.id, "the preset could not be written" };
+    fs::rename(tmp, to, ec);
+    if (ec) { fs::remove(tmp, ec); return { head.id, "the preset could not be written" }; }
+    for (const policy::File& f : gone) if (!policy::SameId(f.name, name)) fs::remove(dir / (f.name + ".json"), ec);
+    return { head.id, {} };
+}
+// removes the user preset `id` (only a file Scan names); "" = removed, else why not
+inline std::string Remove(const std::wstring& root, const std::string& id)
+{
+    namespace fs = std::filesystem;
+    if (root.empty()) return kNoRoot;
+    std::error_code ec; int n = 0;
+    for (const policy::File& f : Scan(root)) if (policy::SameId(f.name, id)) n += fs::remove(fs::path(root) / "user" / (f.name + ".json"), ec);
+    return n ? "" : "there is no user preset \"" + id + "\"";
+}
+// S33: the user folder's signature: each file's name, size and write time, sorted (a listing, no file is read)
+inline std::string Signature(const std::wstring& root)
+{
+    namespace fs = std::filesystem;
+    std::vector<std::string> v; std::error_code ec;
+    if (!root.empty()) for (const fs::directory_entry& f : fs::directory_iterator(fs::path(root) / "user", ec))
+        v.push_back(f.path().filename().string() + "|" + std::to_string(f.file_size(ec)) + "|" + std::to_string(f.last_write_time(ec).time_since_epoch().count()));
+    std::sort(v.begin(), v.end()); std::string s; for (const std::string& x : v) s += x + ";";
+    return s;
+}
+// the settings loader's step: the files are read again only when the data root or the user folder's signature moved (S33: a saved
+// preset reaches the next settings load, no restart). The signature is taken before the load, so a write racing it is read next
+// time. The stored id is kept as stored (a save of another row never rewrites it); readers resolve it in the installed set (an
 // unknown or broken id -> its basedOn or Prefer visuals)
 inline void Bind()
 {
     const std::wstring root = DataPath(L"policy");
     static std::mutex m;
-    static std::optional<std::wstring> bound;
+    static std::optional<std::pair<std::wstring, std::string>> bound;
     const std::lock_guard<std::mutex> l(m);
-    if (bound != root) { Load(root); bound = root; }
+    const std::pair<std::wstring, std::string> now{ root, Signature(root) };
+    if (bound != now) { Load(root); bound = now; }
 }
 
 } // namespace pm::policy_files

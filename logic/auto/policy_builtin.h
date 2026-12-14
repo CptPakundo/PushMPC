@@ -57,7 +57,12 @@ inline constexpr File kFiles[] = {
         "  ],\n"
         "  \"up\": \"mirror\",\n"
         "  \"limits\": [],\n"
-        "  \"holds\": []\n"
+        "  \"holds\": [],\n"
+        "  \"portable\": [\n"
+        "    {\"name\": \"share\", \"value\": 0.6, \"confidence\": \"seed\", \"source\": \"the engine's share of a source frame interval; the decoder, the player's own work and the copies take the rest (not measured)\"},\n"
+        "    {\"name\": \"showMs4k\", \"value\": 1, \"confidence\": \"seed\", \"source\": \"the player's GPU work per shown 4K frame: 0.33 ms window composition measured on an RTX 5090, taken 3x for the slower GPUs these engines run on (the factor is not measured)\"},\n"
+        "    {\"name\": \"cpuMaxHeight\", \"value\": 1080, \"confidence\": \"seed\", \"source\": \"the CPU engine stops at x2 above this height (not measured)\"}\n"
+        "  ]\n"
         "}\n"
     },
     {"smoothness",
@@ -91,7 +96,12 @@ inline constexpr File kFiles[] = {
         "  ],\n"
         "  \"up\": \"mirror\",\n"
         "  \"limits\": [],\n"
-        "  \"holds\": []\n"
+        "  \"holds\": [],\n"
+        "  \"portable\": [\n"
+        "    {\"name\": \"share\", \"value\": 0.6, \"confidence\": \"seed\", \"source\": \"the engine's share of a source frame interval; the decoder, the player's own work and the copies take the rest (not measured)\"},\n"
+        "    {\"name\": \"showMs4k\", \"value\": 1, \"confidence\": \"seed\", \"source\": \"the player's GPU work per shown 4K frame: 0.33 ms window composition measured on an RTX 5090, taken 3x for the slower GPUs these engines run on (the factor is not measured)\"},\n"
+        "    {\"name\": \"cpuMaxHeight\", \"value\": 1080, \"confidence\": \"seed\", \"source\": \"the CPU engine stops at x2 above this height (not measured)\"}\n"
+        "  ]\n"
         "}\n"
     },
     {"visuals",
@@ -125,7 +135,12 @@ inline constexpr File kFiles[] = {
         "  ],\n"
         "  \"up\": \"mirror\",\n"
         "  \"limits\": [],\n"
-        "  \"holds\": []\n"
+        "  \"holds\": [],\n"
+        "  \"portable\": [\n"
+        "    {\"name\": \"share\", \"value\": 0.6, \"confidence\": \"seed\", \"source\": \"the engine's share of a source frame interval; the decoder, the player's own work and the copies take the rest (not measured)\"},\n"
+        "    {\"name\": \"showMs4k\", \"value\": 1, \"confidence\": \"seed\", \"source\": \"the player's GPU work per shown 4K frame: 0.33 ms window composition measured on an RTX 5090, taken 3x for the slower GPUs these engines run on (the factor is not measured)\"},\n"
+        "    {\"name\": \"cpuMaxHeight\", \"value\": 1080, \"confidence\": \"seed\", \"source\": \"the CPU engine stops at x2 above this height (not measured)\"}\n"
+        "  ]\n"
         "}\n"
     },
 };

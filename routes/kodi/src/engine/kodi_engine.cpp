@@ -61,7 +61,7 @@ public:
     int DecideK(int smoother, double srcFps, double displayHz, std::string& why) override
     {
         char b[512] = {};
-        const int k = pm_engine_decide_k(pm::wire::ToAbi(pm::settings::kAbi_smoother, smoother), srcFps, displayHz, m_cfg.width, m_cfg.height, m_cfg.bits, m_cfg.threads, m_cfg.quality,
+        const int k = pm_engine_decide_k(m_cfg.enable, pm::wire::ToAbi(pm::settings::kAbi_smoother, smoother), srcFps, displayHz, m_cfg.width, m_cfg.height, m_cfg.bits, m_cfg.threads, m_cfg.quality,
                                            pmvs::hudlock::FromTri(m_cfg.hudLock) != 0, b, sizeof(b));
         why = b;
         return k;
@@ -210,11 +210,13 @@ public:
     int MaxK() const override { return kPortableEngineMaxK; }
     int DecideK(int smoother, double srcFps, double displayHz, std::string& why) override   // smoother: the row's value
     {
-        pmvs::gpu::GpuCalibration cal;
         const int k1 = pm::wire::ToAbi(pm::settings::kAbi_smoother, smoother);   // the engines' unit: 1 = off
-        if (k1 != 1) { cal = pmvs::gpu::SeedGpu(m_e); m_stats.genMs = cal.genMs; }   // the one GPU seed
-        const pm::PortablePlan k = pm::DecidePortable({ k1, srcFps, displayHz, m_cfg.height, pmvs::VrrActive(m_cfg.fullscreen), true,
-                                                        m_cfg.fullscreen == 1 ? 0.0 : -1.0, false, cal.meMs, cal.genMs });
+        const pm::PortablePlan k = pm::DecidePortable(pm::PortableFactsFor(m_cfg.enable, k1, srcFps, displayHz, m_cfg.height, m_cfg.fullscreen, true,
+                                                                           m_cfg.fullscreen == 1 ? 0.0 : -1.0, [&] {
+            const pmvs::gpu::GpuCalibration cal = pmvs::gpu::SeedGpu(m_e);   // the one GPU seed, only when the plan reads the costs (pm::PortableFactsFor)
+            m_stats.genMs = cal.genMs;
+            return pm::PortableCosts{ cal.meMs, cal.genMs };
+        }, pmvs::VrrActive));
         why = k.why;
         return k.k;
     }

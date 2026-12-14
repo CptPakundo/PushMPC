@@ -38,6 +38,10 @@ struct ProbeStats {   // one status window
     double periodMs = 0, displayMs = 0;         // refresh period from the measured vblanks (0 = none: bitblt windowed, all-zero statistics); the display rate's
     void* window = nullptr;                     // the matched chain's window (the owner or a child of it; last adopted)
 };
+// S37: the probe is held only while the Stats view is on (the settings in play, read at each renderer poll): taken once the video window is
+// found, given back when Stats goes off (a failed window lookup gives nothing back)
+enum class ProbeStep : uint8_t { None, Hold, Release };
+inline ProbeStep ProbeFollow(bool stats, bool window, bool held) { return stats && window && !held ? ProbeStep::Hold : !stats && held ? ProbeStep::Release : ProbeStep::None; }
 // OSD-M7g: per-run sums of the status windows (one run = stream start -> stop); the filter logs ProbeSummary when the run ends
 struct ProbeTotals {
     long long frames = 0, draws = 0, shown = 0, early = 0, blocked = 0, dated = 0, named = 0; double periodMs = 0, displayMs = 0; void* window = nullptr;

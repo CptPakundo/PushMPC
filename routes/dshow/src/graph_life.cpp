@@ -93,11 +93,11 @@ void CPushMpcFilter::FastStartKick()
             spec->cv.notify_all();
         });
     }
-    m_displays.Start({ pm::PlayerWindow(), m_cfg.user.vrr, true });   // NVAPI's start and the driver profile: asked before the connection needs them
+    m_displays.Start({ pm::PlayerWindow(), m_appliedSettings.Now().vrr, true });   // NVAPI's start and the driver profile: asked before the connection needs them
 }
 pm::Display CPushMpcFilter::DisplayForPlan()
 {
-    const int64_t q0 = Qpc(); const auto a = m_displays.Now({ pm::PlayerWindow(), m_cfg.user.vrr, m_gpu.nvidia() });
+    const int64_t q0 = Qpc(); const auto a = m_displays.Now({ pm::PlayerWindow(), m_appliedSettings.Now().vrr, m_gpu.nvidia() });
     Log(std::format("display for the plan: {} {:.3f} Hz, waited {:.0f} ms, asked {} ms ago", Narrow(a->d.name), a->d.refreshHz, QpcMs(Qpc() - q0), pm::display::AgeMs(a->asked, pm::DisplayReader::NowMs())));
     return a->d;
 }
@@ -111,7 +111,8 @@ void CPushMpcFilter::Prewarm()
         // with the NGX core for the settings Auto picks now (no VRR probe: the core does not depend on the multiplier)
         EnsureGpu(0);
         const pm::Display d = pm::QueryDisplay(pm::PlayerWindow(), pm::VrrMode::Off, m_gpu.nvidia());
-        PushCoreSettings ps = ToCore(m_cfg.user, DecideNow(m_cfg.user, d), d);
+        const pm::Settings u = m_appliedSettings.Now();
+        PushCoreSettings ps = ToCore(u, DecideNow(u, d), d);
         PushCoreConfig pc = {};
         pc.structSize = sizeof(pc); pc.abiVersion = PUSHCORE_ABI_VERSION;
         pc.pushfpsDir = m_rt.root.c_str();
@@ -134,14 +135,14 @@ void CPushMpcFilter::MarkTeardown(const char* what)
 // Opening at once on the type's rate would close the warm core for a graph that the timestamps then replace, and the
 // right graph would open cold (fix round 1: 3.3 s to active). The first file of a process and a type whose choice
 // keeps the warm key open at once, as before.
-bool CPushMpcFilter::ShouldDeferOpen()
+bool CPushMpcFilter::ShouldDeferOpen(const pm::Settings& u)
 {
     if (m_openDeferred || LegacyMode() || !m_cfg.warmCache || m_baseStepMs.load() > 0) return false;
     NgxKey last;
     { std::lock_guard<std::mutex> lk(g_ngxLock); if (!g_haveNgx) return false; last = g_lastNgx; }
     EnsureGpu(m_gpuLuid);
     const pm::Display d = DisplayForPlan();
-    const NgxKey want = NgxKeyOf(ToCore(m_cfg.user, DecideNow(m_cfg.user, d), d));
+    const NgxKey want = NgxKeyOf(ToCore(u, DecideNow(u, d), d));
     if (want == last) return false;
     m_openDeferred = true;
     m_deferQpc = Qpc();
@@ -159,7 +160,10 @@ static const std::wstring& EngineLogFile()
 void CPushMpcFilter::StartOpen(IMediaSample* first)
 {
     if (m_openStarted) return;
-    if (ShouldDeferOpen()) return;
+    // S37: ONE snapshot per open, the fresh store read, stored in the owner first: the plan, the deferral key and every reader of the owner
+    // below (DisplayForPlan, SetItm, ConfigureMpcVr) see the same values (callers run before Active: the Auto tick exits NotSteady meanwhile)
+    const pm::Settings u = LegacyMode() ? m_appliedSettings.Now() : m_appliedSettings.Take(UserSettings());
+    if (ShouldDeferOpen(u)) return;
     m_openStarted = true;
     ShowChoiceOnce();
     PushCoreStreamInfo si = {};
@@ -226,8 +230,8 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
         EnsureGpu(m_gpuLuid);
         m_display = DisplayForPlan();
         m_leadHz = m_display.refreshHz;
-        const pm::Choice c = DecideNow(m_cfg.user, m_display);
-        ps = ToCore(m_cfg.user, c, m_display);
+        const pm::Choice c = DecideNow(u, m_display);
+        ps = ToCore(u, c, m_display);
         { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !hdr); m_itmK = -1.0f;
           DXVA2_ExtendedFormat ex2; ex2.value = m_inCtrl;
           m_hlgOut = hdr && hdrFmt && m_inCtrl && ex2.VideoTransferFunction == kTransHLG;
@@ -235,19 +239,19 @@ void CPushMpcFilter::StartOpen(IMediaSample* first)
           if (m_display.hdr) ConfigureMpcVr(); }
         {   // the renderer's VP off for our format, this session; one line per open either way (done, or why not)
             ComPtr<IVideoRenderer> vr; if (m_down) m_down.As(&vr);
-            const pm::vrr::VpOff why = pm::vrr::RendererVpOff(m_cfg.user.vrr == pm::VrrMode::Off,
+            const pm::vrr::VpOff why = pm::vrr::RendererVpOff(u.vrr == pm::VrrMode::Off,
                 m_display.vrr || m_display.vrrCapable ? pm::vrr::Tri::Yes : m_display.vrrKnown ? pm::vrr::Tri::No : pm::vrr::Tri::Unknown);
             const pm::mpcvr::Identity id = pm::mpcvr::Identify(m_down.Get());
             Log("MPC Video Renderer video processor: " + pm::mpcvr::VpResultText(m_rendererVp.Begin(vr, id, pm::vrr::VpSwitchFor(m_pOutput->CurrentMediaType().subtype.Data1), why), id));
         }
         {
             std::lock_guard<std::mutex> lk(m_autoLock);
-            m_choice = c; m_applied = ps; m_appliedSettings = m_cfg.user; LadPubEdit([&](pm::LadderPub& p) { p.walk = pm::policy::Resolve(m_cfg.user.preset).h; }); m_appliedDisplay = m_display; { const pm::Source si = SourceInfo(); m_appliedSrc = { si.fps, si.nCad }; }
+            m_choice = c; m_applied = ps; LadPubEdit([&](pm::LadderPub& p) { p.walk = pm::policy::Resolve(u.preset).h; }); m_appliedDisplay = m_display; { const pm::Source si = SourceInfo(); m_appliedSrc = { si.fps, si.nCad }; }
             m_planContent = m_contentClass.load() * 2 + (m_contentCg.load() ? 1 : 0); m_holdsDeferredLogged = false; m_holdsSwapRefused = false;
             m_haveChoice = true;
             m_openFps = m_appliedSrc.fps;
         }
-        PublishNotes(m_cfg.user, c);
+        PublishNotes(u, c);
         LogChoice("open", c);
     }
     // fast start: a quick-start graph first when the full one waits for slow NGX work (RTX VSR), see QuickStartWanted

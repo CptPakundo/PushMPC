@@ -1204,6 +1204,18 @@ int main()
         TestVulkanZeroCopy(api, vulkanAsked);
 #endif
     }
+    // Enable = 0, every memory kind: the module's one gate refuses before any backend is picked (no seed, no probe); the
+    // filter then passes the video through
+    struct OffRow { uint32_t mem; const char* name; };
+    for (const OffRow& r : { OffRow{ PMENG_MEM_CPU, "cpu" }, OffRow{ PMENG_MEM_VULKAN, "vulkan" }, OffRow{ PMENG_MEM_CUDA, "cuda" } }) {
+        const char* name = r.name;
+        pmeng_device dev{}; dev.struct_size = sizeof(dev); dev.mem = r.mem;
+        pmeng_stream st{}; st.struct_size = sizeof(st); st.width = 96; st.height = 54; st.fmt = PMENG_FMT_NV12; st.fps_num = 24; st.fps_den = 1;
+        pmeng_output out{}; out.struct_size = sizeof(out); char err[512] = {};
+        void* h = api->open(&dev, &st, "enable=0\n", &out, err, sizeof(err));
+        CHECK(!h && std::strstr(err, "PushMPC is off"), "Enable = 0 on %s frames: open %s, err '%s'", name, h ? out.engine : "refused", err);
+        if (h) api->close(h);
+    }
     {   // a Vulkan open without a device must fail with a reason (the filter then takes the copy fallback)
         pmeng_device dev{}; dev.struct_size = sizeof(dev); dev.mem = PMENG_MEM_VULKAN;
         pmeng_stream st{}; st.struct_size = sizeof(st); st.width = 64; st.height = 64; st.fmt = PMENG_FMT_NV12;

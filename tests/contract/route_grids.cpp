@@ -80,8 +80,9 @@ LOGIC_MODULE(portable) {
     std::string t = "id,k\n";
     struct Cost { const char* id; double me, gen; };
     const Cost kCosts[] = { { "c2+1", 2, 1 }, { "c6+3", 6, 3 }, { "c15+8", 15, 8 } };   // motion ms + ms per generated frame
+    const pm::policy::PortableLimits& lim = pm::policy::PortableLimitsOf(pm::policy::Default());   // the default preset's data
     auto row = [&](int smoother, double fps, double hz, int h, const Cost& c, int vrr, bool gpu) {
-        const pm::PortablePlan r = pm::DecidePortable({ smoother, fps, hz, h, vrr, gpu, -1, false, c.me, c.gen });
+        const pm::PortablePlan r = pm::DecidePortable({ smoother, fps, hz, h, vrr, gpu, -1, false, c.me, c.gen });   // the routes' entry
         t += "s" + std::to_string(smoother) + "/" + Num(fps) + "/" + Num(hz) + "/" + std::to_string(h) + "/" + c.id + "/vrr" + std::to_string(vrr) +
              (gpu ? "/gpu," : "/cpu,") + std::to_string(r.k) + "\n";
     };
@@ -89,10 +90,22 @@ LOGIC_MODULE(portable) {
         row(0, fps, hz, h, c, vrr, gpu);
     for (int sm : { 1, 4, 20 }) for (double fps : { 23.976, 59.94 }) for (int gpu = 0; gpu < 2; ++gpu) row(sm, fps, 240, 2160, kCosts[2], -1, gpu);
     logic_test::Golden(lt_counts_, t, __FILE__, "portable_grid", "PM_PORTABLE_GRID_REF", __LINE__, 3);
-    // Enable = 0: the Off plan, and the display probe never runs (nothing runs while PushMPC is off); on, it runs once
+    // K5: the limits are the preset's data, read by the decider: the built-in with a lower share plans a lower multiplier
+    std::string vis; for (auto& b : pm::policy::builtin::kFiles) if (std::string(b.id) == "visuals") vis = b.bytes;
+    const size_t at = vis.find("\"value\": 0.6");
+    pm::policy::Policy low; std::string err;
+    CHECK(at != std::string::npos && pm::policy::parsePolicy(vis.replace(at, 12, "\"value\": 0.3"), pm::policy::Current().types, low, err));
+    const pm::PortableFacts lf{ 0, 23.976, 240, 1080, 1, false, -1, false, 6, 3 };
+    const pm::PortablePlan seeded = pm::DecidePortable(lf, lim), lowShare = pm::DecidePortable(lf, low.portable);
+    CHECK(lowShare.k < seeded.k);
+    // Enable = 0: the Off plan, and neither the display probe nor the calibration runs (nothing runs while PushMPC is off); on, each
+    // runs once; Smoother Off: no calibration
     struct Probe { int calls = 0; int operator()(int) { ++calls; return 1; } } off, on;
-    const pm::PortablePlan p = pm::DecidePortable(pm::PortableFactsFor(false, 0, 23.976, 240, 2160, 1, true, 0, 2, 1, off));
-    pm::PortableFactsFor(true, 0, 23.976, 240, 2160, 1, true, 0, 2, 1, on);
+    struct Costs { int calls = 0; pm::PortableCosts operator()() { ++calls; return { 2, 1 }; } } offC, onC, smOffC;
+    const pm::PortablePlan p = pm::DecidePortable(pm::PortableFactsFor(false, 0, 23.976, 240, 2160, 1, true, 0, offC, off));
+    pm::PortableFactsFor(true, 0, 23.976, 240, 2160, 1, true, 0, onC, on);
+    pm::PortableFactsFor(true, PM_SMOOTHER_OFF, 23.976, 240, 2160, 1, true, 0, smOffC, Probe{});
+    CHECK_EQ(offC.calls, 0); CHECK_EQ(onC.calls, 1); CHECK_EQ(smOffC.calls, 0);
     CHECK_EQ(off.calls, 0); CHECK_EQ(on.calls, 1); CHECK(p.mode == pm::PortablePlan::Off); CHECK_EQ(p.k, 1);
     CHECK_EQ(p.costMs, 0.0); CHECK_EQ(p.budgetMs, 0.0); CHECK_EQ(p.why, std::string("PushMPC is off (Enable = 0)"));
 }

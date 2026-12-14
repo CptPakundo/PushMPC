@@ -13,6 +13,7 @@
 #include <tuple>
 #include <vector>
 #include "ladder.h"   // LadderOrder, LadderOrderParse: the parser and the walk's view of one policy
+#include "portable_k.h"   // DecidePortable: the portable engines' plan, read here with a preset's limits
 
 namespace pm::policy {
 
@@ -32,7 +33,7 @@ inline const Entry* Find(const Set& s, std::string_view id) { for (const Entry& 
 
 // every embedded policy, then each user file: a file whose stem is not its id, that is read-only, that names a built-in's id, or that
 // fails the parser is rejected whole: it stays an entry under its file name with its reason (err, also in the report), so a reader
-// standing on it falls back to its basedOn (Resolve)
+// standing on it falls back to its basedOn (Resolve). A user file is always listed (ruling S28-1: "listed" hides built-ins only)
 inline Set Build(const std::vector<File>& user)
 {
     Set s;
@@ -48,7 +49,7 @@ inline Set Build(const std::vector<File>& user)
             : !e.order.ok ? e.order.err : !isUser ? "" : !SameId(p.id, what) ? "its id \"" + p.id + "\" is not its file name"
             : p.readOnly ? "a user policy is not read-only" : Find(s, p.id) ? "the id of a policy already loaded" : "";
         if (!e.err.empty()) s.report += (s.report.empty() ? "" : "; ") + std::string(what) + ": " + e.err;
-        e.name = p.name.empty() ? e.id : p.name; e.basedOn = p.basedOn; e.listed = p.listed; e.menuOrder = p.menuOrder.value_or(t.defaultMenuOrder);
+        e.name = p.name.empty() ? e.id : p.name; e.basedOn = p.basedOn; e.listed = isUser || p.listed; e.menuOrder = p.menuOrder.value_or(t.defaultMenuOrder);
         s.entries.push_back(std::move(e));
     };
     for (auto& f : builtin::kFiles) if (std::string_view(f.id) != "types") add(f.id, f.bytes, false);
@@ -129,6 +130,8 @@ inline const LadderOrder& OrderOf(Ref r)
     const Entry* e = EntryOf(r); return e ? e->order : none;
 }
 inline const LadderOrder& OrderOf(std::string_view id) { return OrderOf(Resolve(id)); }
+// K5: the portable engines' limits of a preset (portable_k.h DecidePortable); a route without a preset row passes Default()
+inline const PortableLimits& PortableLimitsOf(Ref r) { return OrderOf(r).policy.portable; }
 inline const std::string& IdOf(Ref r) { static const std::string none; const Entry* e = EntryOf(r); return e ? e->id : none; }
 // S20 (F-b, user card 12-14 "Short + tooltip"): the preset menu every host shows: the listed entries in Listed's order, each with its
 // label (its name; "<name> (not loaded)" when rejected) and, for a rejected one, the plain sentence the menu's tooltip carries: why,
@@ -150,4 +153,6 @@ namespace pm {
 // the start report: "ok", or each rejected policy with its reason (without a policy the ladder has no cost step and no half); a
 // refused reload (policy_set Install) adds its report until a set installs
 inline std::string LadderOrderReport() { const policy::Set* x = policy::Reg().refused.load(); return policy::Current().report + (x ? "; " + x->report : ""); }
+// K5: the portable plan of a route with no preset row: the default preset's limits (data); a route with one passes its own
+inline PortablePlan DecidePortable(const PortableFacts& f) { return DecidePortable(f, policy::PortableLimitsOf(policy::Default())); }
 } // namespace pm

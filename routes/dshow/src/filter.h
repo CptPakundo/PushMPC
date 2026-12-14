@@ -241,7 +241,7 @@ private:
     void SetComputeConstants(ID3D11DeviceContext* def, CD3D11Sample* s, bool sdrIn, bool srcSdr, bool graph = true);   // P905: false = the ITM statistics pass (no OsdApply)
     // --- pushcore
     void StartOpen(IMediaSample* first);
-    bool ShouldDeferOpen();
+    bool ShouldDeferOpen(const pm::Settings& u);   // S37: the open's one snapshot
     bool m_openDeferred = false;    // F8 (round 2): the open waits for the measured frame rate
     int64_t m_deferQpc = 0;
     void DrainCore(bool flush);
@@ -747,7 +747,7 @@ private:
     std::mutex m_autoLock;               // the members below
     pm::Choice m_choice; bool m_haveChoice = false;
     PlanSettings m_applied = {}, m_pending = {};
-    pm::Settings m_appliedSettings; pm::Display m_display, m_appliedDisplay; pm::AppliedSource m_appliedSrc;   // CAD-7: fps + seen-cadence count of the applied plan (pm::SourceMoved)
+    pm::InPlay m_appliedSettings; pm::Display m_display, m_appliedDisplay; pm::AppliedSource m_appliedSrc;   // CAD-7: fps + seen-cadence count of the applied plan (pm::SourceMoved)
     pm::Costs m_costs; bool m_learnedLoaded = false;
     uint32_t m_learnSession = 0;                         // this filter's session number (PushMpcLearned.h), 0 = not started
     std::map<std::wstring, double> m_sessionLearned;     // what this session measured (m_autoLock): into the histories at SaveLearned

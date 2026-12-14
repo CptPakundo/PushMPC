@@ -57,6 +57,11 @@ struct Segment {
     std::vector<Segment> members;     // Auto: Block or Step members
 };
 struct Limit { std::string type; int ceiling = 0, floor = 0; };
+// K5: a value Auto keeps to, with its basis in the data (confidence measured | seed: a guess no measurement backs yet)
+struct Known { double value = 0; std::string confidence, source; };
+// the portable engines' limits (logic/auto/portable_k.h DecidePortable): the share of a source frame interval the engine may take,
+// the player's own GPU work per shown 4K frame, the height above which the CPU engine stops at x2
+struct PortableLimits { Known share, showMs4k, cpuMaxHeight; };
 struct Policy {
     int format = 0;
     std::string id, name, basedOn;
@@ -67,6 +72,7 @@ struct Policy {
     bool upMirror = true;
     std::vector<Limit> limits;
     std::vector<Hold> holds;
+    PortableLimits portable;
 };
 using Declared = std::map<std::string, std::set<std::string>>;   // adapter: "<type>/<provider>" -> native ids it can apply
 
@@ -133,6 +139,19 @@ inline bool getStr(const JValue& o, const char* k, std::string& out, const std::
     if (v->type != JValue::String || v->s.empty()) return fail(err, Value(where, k) + " must be text, not empty");
     out = v->s; return true;
 }
+// S32: one id rule for a hand-made and a saved policy file, so any accepted id names its file (IdFile: folded, as SameId compares)
+inline constexpr size_t kIdMax = 64;   // a file name every OS takes, with room for the folder
+inline std::string IdFile(std::string id) { for (char& c : id) c = char(std::tolower((unsigned char)c)); return id; }
+// S33: nor a name Windows keeps for a device, on every OS (a file made on one OS loads on all)
+inline bool deviceName(const std::string& f) {
+    return f == "con" || f == "prn" || f == "aux" || f == "nul" || (f.size() == 4 && (f.rfind("com", 0) == 0 || f.rfind("lpt", 0) == 0) && f.back() >= '1' && f.back() <= '9');
+}
+inline bool idOk(const std::string& id, std::string& err) {
+    const std::string f = IdFile(id);
+    return ((f.size() <= kIdMax && std::all_of(f.begin(), f.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; }))
+        || fail(err, Value("", "id") + " must be at most " + std::to_string(kIdMax) + " letters, digits or '-'"))
+        && (!deviceName(f) || fail(err, Value("", "id") + " must not be a name Windows keeps for a device (con, prn, aux, nul, com1-9, lpt1-9)"));
+}
 inline bool isInt(const JValue& v) { return v.type == JValue::Number && v.n >= 0 && v.n <= 1e6 && v.n == std::floor(v.n); }
 inline bool getInt(const JValue& o, const char* k, int& out, const std::string& where, std::string& err) {
     const JValue* v = o.get(k);
@@ -163,6 +182,10 @@ template <class Row> bool onePerType(const std::vector<Row>& rows, const Row& r,
     for (auto& o : rows) if (o.type == r.type) return fail(err, where + " " + r.type + ": listed twice");
     return true;
 }
+// K5: the policy's portable limits: name, member, the range the loader takes (the value's domain, not a default)
+struct Field { const char* name; Known PortableLimits::*m; double lo, hi; bool loOpen, whole; const char* must; };
+inline const Field kPortable[] = { { "share", &PortableLimits::share, 0, 1, true, false, "above 0 and at most 1" },
+    { "showMs4k", &PortableLimits::showMs4k, 0, 1e6, false, false, "0 or more" }, { "cpuMaxHeight", &PortableLimits::cpuMaxHeight, 1, 1e6, false, true, "a whole number of lines, 1 or more" } };
 // "a.b.c" version compare (missing parts = 0); false when not numeric
 inline bool versionLe(const std::string& a, const std::string& b, bool& ok) {
     auto parts = [&](const std::string& s) {
@@ -367,10 +390,10 @@ inline bool parsePolicyRaw(const std::string& bytes, const Types& T, Policy& out
     using namespace detail;
     JValue r;
     if (!readJson(bytes, r, err)
-        || !onlyKeys(r, {"format", "id", "name", "basedOn", "readOnly", "avoidVisible", "listed", "menuOrder", "knownTypes", "start", "down", "up", "limits", "holds"}, "", err)
+        || !onlyKeys(r, {"format", "id", "name", "basedOn", "readOnly", "avoidVisible", "listed", "menuOrder", "knownTypes", "start", "down", "up", "limits", "holds", "portable"}, "", err)
         || !getInt(r, "format", out.format, "", err)) return false;
     if (out.format != kFormat) return fail(err, "policy: format " + std::to_string(out.format) + " not supported");
-    if (!getStr(r, "id", out.id, "", err) || !getStr(r, "name", out.name, "", err) || !getStr(r, "basedOn", out.basedOn, "", err)
+    if (!getStr(r, "id", out.id, "", err) || !getStr(r, "name", out.name, "", err) || !getStr(r, "basedOn", out.basedOn, "", err) || !idOk(out.id, err)
         || !getBool(r, "readOnly", out.readOnly, "", err) || !getBool(r, "avoidVisible", out.avoidVisible, "", err)
         || (r.get("listed") && !getBool(r, "listed", out.listed, "", err))
         || (r.get("menuOrder") && !getInt(r, "menuOrder", out.menuOrder.emplace(), "", err)) || !getStrList(r, "knownTypes", out.knownTypes, "", err) || !getSequence(r, "start", out.start, err)
@@ -404,6 +427,24 @@ inline bool parsePolicyRaw(const std::string& bytes, const Types& T, Policy& out
         if (!onePerType(out.holds, h, "policy hold", err)) return false;
         out.holds.push_back(h);
     }
+    // K5: the portable limits, each once, in its range; a missing one is refused (the code keeps no copy to fall back to)
+    const JValue* pv = r.get("portable");
+    if (!pv || pv->type != JValue::Array) return fail(err, Value("", "portable") + " must be a list");
+    std::set<std::string> seen;
+    for (auto& v : pv->a) {
+        std::string name; Known k;
+        if (!onlyKeys(v, {"name", "value", "confidence", "source"}, "portable", err) || !getStr(v, "name", name, "portable", err)
+            || !getStr(v, "confidence", k.confidence, "portable", err) || !getStr(v, "source", k.source, "portable", err)) return false;
+        const Field* f = nullptr; for (auto& x : kPortable) if (name == x.name) f = &x;
+        if (!f) return fail(err, Value("portable", name, "limit") + " is not one this file can hold");
+        if (!seen.insert(name).second) return fail(err, Value("portable", name, "limit") + " is listed twice");
+        const JValue* x = v.get("value");
+        if (!x || x->type != JValue::Number || !std::isfinite(x->n) || (f->loOpen ? x->n <= f->lo : x->n < f->lo) || x->n > f->hi || (f->whole && x->n != std::floor(x->n)))
+            return fail(err, Value("portable", name, "limit") + " must be " + f->must);
+        if (k.confidence != "measured" && k.confidence != "seed") return fail(err, Value("portable", name, "limit") + " must say measured or seed");
+        k.value = x->n; out.portable.*(f->m) = k;
+    }
+    for (auto& f : kPortable) if (!seen.count(f.name)) return fail(err, Value("portable", f.name, "limit") + " is missing");
     return true;
 }
 
@@ -517,6 +558,12 @@ inline std::string format(const Policy& p) {
     for (auto& L : p.limits) { JValue o = O(); add(o, "type", S(L.type)); add(o, "ceiling", N(L.ceiling)); add(o, "floor", N(L.floor)); lim.a.push_back(o); }
     for (auto& h : p.holds) hs.a.push_back(hold(h));
     add(r, "limits", lim); add(r, "holds", hs);
+    JValue pl = A();
+    for (auto& f : kPortable) {
+        const Known& k = p.portable.*(f.m);
+        JValue o = O(); add(o, "name", S(f.name)); add(o, "value", N(k.value)); add(o, "confidence", S(k.confidence)); add(o, "source", S(k.source)); pl.a.push_back(o);
+    }
+    add(r, "portable", pl);
     return document(r);
 }
 

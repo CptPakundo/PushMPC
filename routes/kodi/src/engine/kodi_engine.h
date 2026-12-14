@@ -31,6 +31,7 @@ struct EngineCfg {
     bool fullRange = false, hdr = false;
     int hudLock = pm::wire::kUnset;    // the HudLock row's value (steady logos): Auto, 0 off, 1 on (setting "hudlock")
     int fullscreen = -1;               // Kodi's window covers its screen: 1 / 0 / -1 unknown (Auto: the window composition per shown frame)
+    bool enable = true;                // the Enable row (pm::PortableFactsFor: no display probe while PushMPC is off)
     std::string animeModel;            // the anime upscaler before the engine (pmml model id; "" none; builds with pmml only)
     std::string animeAutoModel;        // Auto: the anime model (plain) to switch to once the picture is MEASURED as drawn animation
                                        // (ContentDetect and its DrawnPolicy in the decoder; never from the path); "" = not applicable

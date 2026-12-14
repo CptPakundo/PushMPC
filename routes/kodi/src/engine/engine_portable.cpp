@@ -81,12 +81,13 @@ extern "C" void pm_engine_stats_get(const pm_engine *e, pm_engine_stats *out)
 
 extern "C" int pm_engine_threads(const pm_engine *e) { return e->eng.Threads(); }
 
-extern "C" int pm_engine_decide_k(int smoother, double src_fps, double display_hz, int width, int height, int bits,
+extern "C" int pm_engine_decide_k(int enable, int smoother, double src_fps, double display_hz, int width, int height, int bits,
                                   int threads, int quality, int hud_lock_runs, char *why, size_t whysize)
 {
-    const pmvs::portable::Calibration cal = smoother != PM_SMOOTHER_OFF ? pmvs::portable::Seed(width, height, bits, threads, quality) : pmvs::portable::Calibration{};
-    const pm::PortablePlan k = pm::DecidePortable({ smoother, src_fps, display_hz, height, pmvs::VrrActive(-1), false, -1, false,
-                                                    pmvs::portable::PairMs(cal, hud_lock_runs != 0), cal.genMs });
+    const pm::PortablePlan k = pm::DecidePortable(pm::PortableFactsFor(enable != 0, smoother, src_fps, display_hz, height, -1, false, -1, [&] {
+        const pmvs::portable::Calibration cal = pmvs::portable::Seed(width, height, bits, threads, quality);   // only when the plan reads the costs (pm::PortableFactsFor)
+        return pm::PortableCosts{ pmvs::portable::PairMs(cal, hud_lock_runs != 0), cal.genMs };
+    }, pmvs::VrrActive));
     SetErr(why, whysize, k.why);
     return k.k;
 }
