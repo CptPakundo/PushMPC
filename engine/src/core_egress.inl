@@ -1,4 +1,4 @@
-// core_egress.inl: the core's side of the egress (its rings: pushmpc/src/PushCoreEgress.h): the one handout, the poll's one pass,
+// core_egress.inl: the core's side of the egress (its rings: engine/src/PushCoreEgress.h): the one handout, the poll's one pass,
 // the poll, the host's release of a handed-out frame and a seek's drop. Included INSIDE struct PushCore (moved verbatim from PushCoreGpu.cpp).
     // The ONE handout (HDRC-2d): every output producer (the graph's DIRECT and COPY egress, Intel VPL, XeFG) hands a
     // finished frame to the host here. o = the frame as its producer made it (ready fence + value, kind, pts, source,

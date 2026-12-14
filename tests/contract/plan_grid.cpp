@@ -1,5 +1,5 @@
 // Module "plan": the golden decision table of Auto's plan (architecture 3.2) and the invariants of the rules at the top of
-// filter/src/PushMpcAuto.h, over one fixed scenario grid (GPU class x source x display x preset x content class x core
+// routes/dshow/src/PushMpcAuto.h, over one fixed scenario grid (GPU class x source x display x preset x content class x core
 // ceilings, plus a settings sub-grid). Pure: Decide only (no registry, no GPU, no window).
 //   - The table: decisions only (method, multiplier, quality, upscaler and level, style, output size, NR, deband, SDR to
 //     HDR, tone map, cut guard flow), never costs or times. Golden (logic_test.h) compares it with the committed
@@ -8,8 +8,8 @@
 //   - The invariants: each is one aggregate check over the whole grid (violations counted, the first row printed). Their
 //     numbers come from the rule text (1.02, 0.85), not from the header's constants, so a changed constant trips them.
 #include "logic_test.h"
-#include "../../filter/src/PushMpcAuto.h"
-#include "../../filter/src/PushMpcNrWire.h"
+#include "../../routes/dshow/src/PushMpcAuto.h"
+#include "../../routes/dshow/src/PushMpcNrWire.h"
 #include "../../logic/settings/to_core.h"
 #pragma comment(lib, "user32.lib")     // the Auto header's windows.h users (as CI's auto_test link line)
 #pragma comment(lib, "advapi32.lib")

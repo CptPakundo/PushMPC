@@ -3,7 +3,7 @@
 #pragma once
 #include "engine/src/core_state.h"
 #include "engine/src/stages/stage.h"
-#include "pushmpc/src/PushCoreDeband.h"
+#include "engine/src/PushCoreDeband.h"
 
 namespace pushmpc::core {
 

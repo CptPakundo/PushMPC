@@ -33,21 +33,21 @@
 #include "pushmpc/interlace_verdict.h"           // interlacing and telecine (2:3 pulldown) on the same frames
 #include "pushmpc/content_model.h"               // the optional image model behind ContentDetect (pmml, its own thread)
 #include "pushmpc/artifact_meter.h"              // compression damage measured in the picture (shadow mode: logged, decides nothing)
-#include "filter/src/PushMpcSettings.h"
-#include "filter/src/PushMpcAuto.h"
-#include "filter/src/PushMpcOsdSources.h"        // P814: the on-screen status text and its box layout; OSD-M7b: the Detail view's outside facts
-#include "filter/src/PushMpcOsdAtlas.h"          // P814b: the OSD glyph atlas (GDI), shared with the picture tool
-#include "filter/src/PushMpcExtras.h"
-#include "filter/src/PushMpcFastStart.h"
-#include "filter/src/PushMpcLearned.h"           // what Auto keeps between sessions (rules against foreign GPU load)
-#include "filter/src/PushMpcPassConvert.h"       // pass-through CPU conversions (YUY2, RGB32) for renderers that refuse NV12 / P010
-#include "filter/src/PushMpcReload.h"            // F-T1: the settings reload on its own thread, bounded, never beside a close
-#include "filter/src/PushMpcAdmission.h"         // round 6: FG admission and a hold compose (HoldExcuse)
-#include "filter/src/PushMpcSideTraceWire.h"     // the per-sample side data trace (PUSHMPC_SIDE_TRACE) and the Dolby Vision RPU rule
-#include "filter/src/PushMpcNrWire.h"            // Neural Rendering's Auto presets: the dials to pushcore, SameGraph's NR part
-#include "filter/src/PushMpcPacing.h"            // P71: the Deliver lead from the window's display, the late rule per pair
-#include "filter/src/PushMpcRouteCost.h"         // the hosts' one reader of the route's measured work (with the mpv engine)
-#include "filter/src/PushMpcHdrOut.h"
+#include "routes/dshow/src/PushMpcSettings.h"
+#include "routes/dshow/src/PushMpcAuto.h"
+#include "routes/dshow/src/PushMpcOsdSources.h"        // P814: the on-screen status text and its box layout; OSD-M7b: the Detail view's outside facts
+#include "routes/dshow/src/PushMpcOsdAtlas.h"          // P814b: the OSD glyph atlas (GDI), shared with the picture tool
+#include "routes/dshow/src/PushMpcExtras.h"
+#include "routes/dshow/src/PushMpcFastStart.h"
+#include "routes/dshow/src/PushMpcLearned.h"           // what Auto keeps between sessions (rules against foreign GPU load)
+#include "routes/dshow/src/PushMpcPassConvert.h"       // pass-through CPU conversions (YUY2, RGB32) for renderers that refuse NV12 / P010
+#include "routes/dshow/src/PushMpcReload.h"            // F-T1: the settings reload on its own thread, bounded, never beside a close
+#include "routes/dshow/src/PushMpcAdmission.h"         // round 6: FG admission and a hold compose (HoldExcuse)
+#include "routes/dshow/src/PushMpcSideTraceWire.h"     // the per-sample side data trace (PUSHMPC_SIDE_TRACE) and the Dolby Vision RPU rule
+#include "routes/dshow/src/PushMpcNrWire.h"            // Neural Rendering's Auto presets: the dials to pushcore, SameGraph's NR part
+#include "routes/dshow/src/PushMpcPacing.h"            // P71: the Deliver lead from the window's display, the late rule per pair
+#include "routes/dshow/src/PushMpcRouteCost.h"         // the hosts' one reader of the route's measured work (with the mpv engine)
+#include "routes/dshow/src/PushMpcHdrOut.h"
 #include "logic/auto/step/types.h"               // State: the running graph's facts -> Decide's Running
 #include "logic/settings/to_core.h"              // the one settings -> pushcore translation (ToCore)
 #include "platform/display/hdr_pin_host.h"       // the HDR calibration pin: the one host object of every Windows host

@@ -1,6 +1,6 @@
 // logic/auto/cadence.h - the one cadence rule and what a frame may cost: whole counts of refreshes or frames, the longest hold on
 // screen, the share of the source interval a plan may use. Every route's Auto reads it (the plan, the deliverer's pacing in
-// filter/src/PushMpcPacing.h, the Linux NVIDIA route's nvl_auto.h). Pure, plain C++17, the standard library only.
+// routes/dshow/src/PushMpcPacing.h, the Linux NVIDIA route's nvl_auto.h). Pure, plain C++17, the standard library only.
 #pragma once
 #include <algorithm>
 #include <cmath>

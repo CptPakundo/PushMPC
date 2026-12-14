@@ -1,4 +1,4 @@
-// Module "settings": the settings round-trip corpus. Every stored value the parsers of filter/src/PushMpcSettings.h accept
+// Module "settings": the settings round-trip corpus. Every stored value the parsers of routes/dshow/src/PushMpcSettings.h accept
 // (aliases, case, numeric edges), plus wrong types, junk and missing values, under each stored SettingsVersion, goes through
 // the unchanged LoadSettings -> the raw writer (SaveSettings in the reference) -> LoadSettings. One text line per row; the whole text must equal the committed
 // reference settings_corpus.ref.txt next to this file (PM_SETTINGS_CORPUS_REF overrides the path). The text of this run is
@@ -6,9 +6,9 @@
 // The real key is never touched: HKCU is overridden for this process (RegOverridePredefKey) to a private scratch key, and a
 // sentinel written through HKCU must appear there before the first Save. (pm::Root() on feat/app replaces this once merged.)
 #include "logic_test.h"
-#include "../../filter/src/PushMpcSettings.h"
-#include "../../filter/src/PushMpcPageRows.h"
-#include "../../vsplugin/src/platform.h"   // ReadSetting: the hosts' reader by name
+#include "../../routes/dshow/src/PushMpcSettings.h"
+#include "../../routes/dshow/src/PushMpcPageRows.h"
+#include "../../routes/vapoursynth/src/platform.h"   // ReadSetting: the hosts' reader by name
 #include <cstdlib>
 #include <format>
 #include <fstream>

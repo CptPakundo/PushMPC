@@ -26,14 +26,14 @@ runs:
       env:
         RELEASE_TAG: ${{ inputs.release_tag }}
       run: |
-        $h = Get-Content repo/filter/src/version.h -Raw
+        $h = Get-Content repo/routes/dshow/src/version.h -Raw
         $fv = [regex]::Match($h, 'PUSHMPC_VERSION_STR "([^"]+)"').Groups[1].Value
         $tag = $env:RELEASE_TAG
         if ('${{ inputs.beta }}' -eq 'true') { $tag = "v$fv-beta.$env:GITHUB_RUN_NUMBER" }
         if (-not $tag -and $env:GITHUB_REF -like 'refs/tags/v*' -and '${{ github.event_name }}' -eq 'push') { $tag = $env:GITHUB_REF_NAME }
         if ($tag) {
           if ($tag -notmatch '^v(\d+\.\d+\.\d+)(-beta\.\d+)?$') { throw "tag must look like v0.6.0 or v0.6.0-beta.3: $tag" }
-          if ($Matches[1] -ne $fv) { throw "tag $tag does not match filter/src/version.h ($fv)" }
+          if ($Matches[1] -ne $fv) { throw "tag $tag does not match routes/dshow/src/version.h ($fv)" }
           $v = $tag.TrimStart('v')
         } else { $v = "$fv-ci.$env:GITHUB_RUN_NUMBER" }
         $pre = if ($v -match '-') { 'true' } else { 'false' }

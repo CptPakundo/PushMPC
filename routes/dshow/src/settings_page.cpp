@@ -5,11 +5,11 @@
 #include "routes/dshow/src/log.h"
 #include "routes/dshow/src/page_status.h"
 #include "pushmpc/unlocks.h"
-#include "filter/src/resource.h"
-#include "filter/src/PushMpcPageRows.h"
-#include "filter/src/PushMpcShows.h"
-#include "filter/src/PushMpcExtras.h"
-#include "filter/src/PushMpcTips.h"
+#include "routes/dshow/src/resource.h"
+#include "routes/dshow/src/PushMpcPageRows.h"
+#include "routes/dshow/src/PushMpcShows.h"
+#include "routes/dshow/src/PushMpcExtras.h"
+#include "routes/dshow/src/PushMpcTips.h"
 #ifndef WM_DPICHANGED_AFTERPARENT
 #define WM_DPICHANGED_AFTERPARENT 0x02E3
 #endif

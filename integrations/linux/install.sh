@@ -410,7 +410,7 @@ do_install() {
     targets=0
     nat=0; native_mpv_vs && nat=1
     conf=$cfg/mpv/mpv.conf
-    # PUSHMPC_NATIVE_HOOK=1 (setup.sh): PushMPC's native hook (mpvnative/install/pushmpc-native.sh) is active in this mpv's
+    # PUSHMPC_NATIVE_HOOK=1 (setup.sh): PushMPC's native hook (routes/mpv/install/pushmpc-native.sh) is active in this mpv's
     # mpv.conf; the VapourSynth block is then not added (never both routes in one mpv)
     hook=${PUSHMPC_NATIVE_HOOK:-0}
     if [ "$hook" = 1 ]; then
@@ -463,7 +463,7 @@ do_install() {
     for a in io.github.celluloid_player.Celluloid org.kde.haruna io.github.mpc_qt.mpc-qt com.github.iwalton3.jellyfin-mpv-shim org.jellyfin.JellyfinDesktop; do
         [ -d "$fpdata/$a" ] && say "Flatpak $a: its own mpv build, not changed (no VapourSynth plugin slot)"
     done
-    # the PushMPC Kodi add-on (kodiaddon/install/install.sh) plays inside Kodi itself: its marker lists each Kodi it is in,
+    # the PushMPC Kodi add-on (routes/kodi/install/install.sh) plays inside Kodi itself: its marker lists each Kodi it is in,
     # and that Kodi then keeps its own player (no mpv external-player rule)
     kmark=$cfg/pushmpc/kodi-addon.installed
     if { [ -d "$HOME/.kodi" ] || have kodi; } && [ -f "$kmark" ] && cut -f1 "$kmark" | grep -q -x -F "$HOME/.kodi"; then

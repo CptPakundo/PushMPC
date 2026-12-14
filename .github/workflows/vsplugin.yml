@@ -27,7 +27,7 @@
 #     until then the step says so and is skipped, it never downloads an unpinned file).
 # The Windows nvidia path (stub pushcore, D3D11 on WARP, mpv) stays in vsplugin.yml.
 # ==== gpu-* (was vsplugin-gpu.yml: linux, windows, cutset, macos)
-# The portable GPU engine of pushmpc.Enhance (vsplugin/engines/gpu: Vulkan 1.2 compute) on hosted runners:
+# The portable GPU engine of pushmpc.Enhance (engines/gpu: Vulkan 1.2 compute) on hosted runners:
 #   linux    Mesa lavapipe (a Vulkan driver on the CPU): the shaders compiled by the pinned glslang and compared with
 #            the checked-in SPIR-V; portable_test; gpu_test against the CPU reference with the Khronos validation
 #            layer (no error allowed); the plugin through vspipe on the GPU engine; the quality benchmark on public
@@ -38,11 +38,11 @@
 #            engine is what runs), gpu_test / gpu_bench / pushmpc_vs.dll as an artifact for a run on a real GPU.
 #   macos    (workflow_dispatch with macos = true only: macOS minutes cost 10x while the repo is private) the same
 #            tests on the runner's Metal device through the pinned MoltenVK.
-# Pins: vsplugin/engines/gpu/gpu-pins.json (SHA-256 checked); the VapourSynth wheel: scripts/vapoursynth-pin.json.
+# Pins: engines/gpu/gpu-pins.json (SHA-256 checked); the VapourSynth wheel: scripts/vapoursynth-pin.json.
 # ==== nvl-* (was vsplugin-nvidia-linux.yml: linux, winarm64, pure)
 # The Linux NVIDIA backend of the VapourSynth route (vsplugin engines/nvidia-linux: RTX VSR, RTX Video HDR and VFG from
 # NVIDIA's Video Effects runtime through CUDA) on hosted runners. No runner has an NVIDIA GPU: the real-GPU run is the
-# manual script vsplugin/tests/nvidia-linux-manual.sh. What runs here:
+# manual script routes/vapoursynth/tests/nvidia-linux-manual.sh. What runs here:
 #   linux (ubuntu-24.04): the plugin with the backend, built with the pinned CUDA toolkit's nvcc (NVIDIA's apt repo,
 #     CI only) and the pinned VapourSynth wheel's headers; unit tests (nvl_test: colour, cut guard, Auto, fatbin
 #     retarget, SHA-256, settings, HUD Lock: the CUDA kernels' thread bodies against the rule hud::Lock on the CPU and
@@ -60,11 +60,11 @@ name: vsplugin
 
 on:
   push:
-    paths: ['.github/actions/test-clips/**', 'logic/**', 'vsplugin/**', 'routes/vapoursynth/**', 'engines/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'capture/shaders/**', 'routes/capture/shaders/**', 'capture/spv/**', 'routes/capture/spv/**', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h',
-            'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp', 'tests/hud-lock-*', 'scripts/nvidia-vfx-*', '.github/workflows/vsplugin.yml', '.github/actions/apt/**']
+    paths: ['.github/actions/test-clips/**', 'logic/**', 'routes/vapoursynth/**', 'engines/**', 'routes/vapoursynth/**', 'engines/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'routes/capture/shaders/**', 'routes/capture/shaders/**', 'routes/capture/spv/**', 'routes/capture/spv/**', 'engine/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h',
+            'engine/include/pushmpc/artifact_meter.h', 'engine/tools/artifact_meter_test.cpp', 'tests/hud-lock-*', 'scripts/nvidia-vfx-*', '.github/workflows/vsplugin.yml', '.github/actions/apt/**']
   pull_request:
-    paths: ['.github/actions/test-clips/**', 'logic/**', 'vsplugin/**', 'routes/vapoursynth/**', 'engines/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'pushmpc/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h',
-            'pushmpc/include/pushmpc/artifact_meter.h', 'pushmpc/tools/artifact_meter_test.cpp', 'tests/hud-lock-*', '.github/actions/apt/**']
+    paths: ['.github/actions/test-clips/**', 'logic/**', 'routes/vapoursynth/**', 'engines/**', 'routes/vapoursynth/**', 'engines/**', 'integrations/mpv/**', 'scripts/vapoursynth-pin.json', 'engine/include/pushmpc/hud_*.h', 'engine/include/pushmpc/hud_*.h',
+            'engine/include/pushmpc/artifact_meter.h', 'engine/tools/artifact_meter_test.cpp', 'tests/hud-lock-*', '.github/actions/apt/**']
   workflow_dispatch:
     inputs:
       macos:
@@ -84,7 +84,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  PINS: vsplugin/engines/gpu/gpu-pins.json
+  PINS: engines/gpu/gpu-pins.json
   CUDA_PKG_VERSION: '12-8'          # CUDA toolkit 12.8 (nvcc with sm_120): build time only, never on users' machines
 
 jobs:
@@ -105,12 +105,12 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           scripts/ci-changes.sh \
-          'build|push pr|*|vsplugin/** routes/vapoursynth/** engines/** integrations/mpv/** scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml' \
+          'build|push pr|*|routes/vapoursynth/** routes/vapoursynth/** engines/** integrations/mpv/** scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml' \
           'build|pr|*|logic/**' \
-          'portable|push pr|*|vsplugin/** routes/vapoursynth/** engines/** integrations/mpv/** scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml pushmpc/include/pushmpc/hud_*.h engine/include/pushmpc/hud_*.h tests/hud-lock-* pushmpc/include/pushmpc/artifact_meter.h pushmpc/tools/artifact_meter_test.cpp' \
-          'portable|pr|*|logic/** pushmpc/include/pushmpc/hud_*.h engine/include/pushmpc/hud_*.h tests/hud-lock-* pushmpc/include/pushmpc/artifact_meter.h pushmpc/tools/artifact_meter_test.cpp' \
-          'gpu|push|*|vsplugin/** routes/vapoursynth/** engines/** logic/picture/** capture/shaders/** routes/capture/shaders/** capture/spv/** routes/capture/spv/** pushmpc/include/pushmpc/hud_*.h engine/include/pushmpc/hud_*.h tests/hud-lock-* .github/workflows/vsplugin.yml' \
-          'nvl|push|track/nvidia-linux track/nvidia-linux-2|logic/** vsplugin/** routes/vapoursynth/** engines/** pushmpc/include/pushmpc/hud_lock*.h engine/include/pushmpc/hud_lock*.h pushmpc/include/pushmpc/hud_scene.h scripts/nvidia-vfx-* scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml'
+          'portable|push pr|*|routes/vapoursynth/** routes/vapoursynth/** engines/** integrations/mpv/** scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml engine/include/pushmpc/hud_*.h engine/include/pushmpc/hud_*.h tests/hud-lock-* engine/include/pushmpc/artifact_meter.h engine/tools/artifact_meter_test.cpp' \
+          'portable|pr|*|logic/** engine/include/pushmpc/hud_*.h engine/include/pushmpc/hud_*.h tests/hud-lock-* engine/include/pushmpc/artifact_meter.h engine/tools/artifact_meter_test.cpp' \
+          'gpu|push|*|routes/vapoursynth/** routes/vapoursynth/** engines/** logic/picture/** routes/capture/shaders/** routes/capture/shaders/** routes/capture/spv/** routes/capture/spv/** engine/include/pushmpc/hud_*.h engine/include/pushmpc/hud_*.h tests/hud-lock-* .github/workflows/vsplugin.yml' \
+          'nvl|push|track/nvidia-linux track/nvidia-linux-2|logic/** routes/vapoursynth/** routes/vapoursynth/** engines/** engine/include/pushmpc/hud_lock*.h engine/include/pushmpc/hud_lock*.h engine/include/pushmpc/hud_scene.h scripts/nvidia-vfx-* scripts/vapoursynth-pin.json .github/workflows/vsplugin.yml'
 
   build:
     needs: changes
@@ -148,7 +148,7 @@ jobs:
           foreach ($b in Get-ChildItem $vs -Filter *.bat) { Write-Host "--- $($b.Name)"; Get-Content $b.FullName | Write-Host }
           Get-ChildItem $vs -Filter *._pth | ForEach-Object { Write-Host "--- $($_.Name)"; Get-Content $_.FullName | Write-Host }
           # SDK headers from the pinned package, the LGPL text from the pinned source of the same tag
-          $sdk = 'vsplugin/third_party/vapoursynth'; New-Item -ItemType Directory $sdk -Force | Out-Null
+          $sdk = 'routes/vapoursynth/third_party/vapoursynth'; New-Item -ItemType Directory $sdk -Force | Out-Null
           foreach ($h in $pin.vapoursynth.sdkHeaders) { Copy-Item (Join-Path $vs $h) $sdk }
           Fetch $pin.vapoursynth.source "$env:RUNNER_TEMP\vs-src.tar.gz"
           $src = Join-Path $env:RUNNER_TEMP 'vs-src'; New-Item -ItemType Directory $src -Force | Out-Null; tar -xzf "$env:RUNNER_TEMP\vs-src.tar.gz" -C $src
@@ -167,25 +167,25 @@ jobs:
 
       - name: Build and unit tests (stub core on WARP)
         shell: cmd
-        run: vsplugin\build.cmd
+        run: routes\vapoursynth\build.cmd
 
       - name: vspipe against the stub core
         shell: pwsh
         run: |
-          $env:PUSHMPC_VS_PLUGIN = "$PWD\vsplugin\bin\pushmpc_vs.dll"
-          $env:PUSHMPC_STUB_DIR = "$PWD\vsplugin\bin\stub"
+          $env:PUSHMPC_VS_PLUGIN = "$PWD\routes\vapoursynth\bin\pushmpc_vs.dll"
+          $env:PUSHMPC_STUB_DIR = "$PWD\routes\vapoursynth\bin\stub"
           $env:PUSHMPC_VS_LOG_DIR = "$env:RUNNER_TEMP\logs-vspipe"
           $env:PUSHMPC_TEST_K = $env:K
-          $info = vspipe --info vsplugin/tests/ci/stub_clip.vpy 2>&1 | Out-String
+          $info = vspipe --info routes/vapoursynth/tests/ci/stub_clip.vpy 2>&1 | Out-String
           Write-Host $info
           $frames = 48 * [int]$env:K
           if ($info -notmatch "Frames:\s+$frames\b") { throw "expected $frames frames" }
           if ($info -notmatch "FPS:\s+$(24000 * [int]$env:K)/1001") { throw "expected $(24000 * [int]$env:K)/1001 fps" }
-          vspipe vsplugin/tests/ci/stub_clip.vpy -- ; if ($LASTEXITCODE) { throw 'vspipe failed' }
+          vspipe routes/vapoursynth/tests/ci/stub_clip.vpy -- ; if ($LASTEXITCODE) { throw 'vspipe failed' }
           foreach ($bits in 8, 10) {
             foreach ($chroma in 'auto', '420') {
               $env:PUSHMPC_TEST_BITS = "$bits"; $env:PUSHMPC_TEST_CHROMA = $chroma
-              vsplugin\build\vs_harness.exe vsplugin/tests/ci/stub_clip.vpy $env:K 48 --seek 100 --reload 2
+              routes\vapoursynth\build\vs_harness.exe routes/vapoursynth/tests/ci/stub_clip.vpy $env:K 48 --seek 100 --reload 2
               if ($LASTEXITCODE) { throw "vs_harness failed ($bits-bit, chroma $chroma)" }
             }
           }
@@ -195,24 +195,24 @@ jobs:
       - name: The output's _MP_IMAGE colour after the stub core's tone map (mpv reads the output colour only from it)
         shell: pwsh
         run: |
-          $env:PUSHMPC_VS_PLUGIN = "$PWD\vsplugin\bin\pushmpc_vs.dll"
-          $env:PUSHMPC_STUB_DIR = "$PWD\vsplugin\bin\stub"
+          $env:PUSHMPC_VS_PLUGIN = "$PWD\routes\vapoursynth\bin\pushmpc_vs.dll"
+          $env:PUSHMPC_STUB_DIR = "$PWD\routes\vapoursynth\bin\stub"
           $env:PUSHMPC_VS_LOG_DIR = "$env:RUNNER_TEMP\logs-outcolour"
-          & "$env:VSDIR\python.exe" vsplugin/tests/ci/out_colour.py;   # the pinned runtime's Python (its ._pth has vapoursynth)
+          & "$env:VSDIR\python.exe" routes/vapoursynth/tests/ci/out_colour.py;   # the pinned runtime's Python (its ._pth has vapoursynth)
           if ($LASTEXITCODE) { throw 'the output _MP_IMAGE colour check failed' }
           Get-Content "$env:RUNNER_TEMP\logs-outcolour\vsplugin-*.log" | Select-String 'output colour for mpv|core for matrix' | Select-Object -First 6 | ForEach-Object { Write-Host $_.Line }
       - name: The end of a stream of unknown length (mpv's source) on the nvidia path gives the known-length output (stub core; 1 thread and the default)
         shell: pwsh
         timeout-minutes: 10
         run: |
-          $env:PUSHMPC_VS_PLUGIN = "$PWD\vsplugin\bin\pushmpc_vs.dll"
-          $env:PUSHMPC_STUB_DIR = "$PWD\vsplugin\bin\stub"
+          $env:PUSHMPC_VS_PLUGIN = "$PWD\routes\vapoursynth\bin\pushmpc_vs.dll"
+          $env:PUSHMPC_STUB_DIR = "$PWD\routes\vapoursynth\bin\stub"
           $env:PUSHMPC_VS_LOG_DIR = "$env:RUNNER_TEMP\logs-nveof"
           $env:PUSHMPC_TEST_K = $env:K
           $rc = 0
           # (a hang, the guard's synchronous fetch on one thread, ends at the step's timeout)
           foreach ($t in @('--threads', '1'), @()) {
-            & "$env:VSDIR\python.exe" vsplugin/tests/ci/nv_eof_probe.py @t
+            & "$env:VSDIR\python.exe" routes/vapoursynth/tests/ci/nv_eof_probe.py @t
             if ($LASTEXITCODE) { Write-Host "::error::nv_eof_probe $($t -join ' '): exit $LASTEXITCODE"; $rc = 1 }
           }
           Get-Content "$env:RUNNER_TEMP\logs-nveof\vsplugin-*.log" | Select-String 'the stream ends after|end of the stream|failed: a source frame|instance closed' | Select-Object -First 12 | ForEach-Object { Write-Host $_.Line }
@@ -221,14 +221,14 @@ jobs:
         shell: pwsh
         run: |
           $t = Join-Path $env:RUNNER_TEMP 'mpvtest'; New-Item -ItemType Directory $t -Force | Out-Null
-          Copy-Item vsplugin\scripts\pushmpc.vpy, vsplugin\bin\pushmpc_vs.dll $t
-          vspipe -c y4m vsplugin/tests/ci/source_clip.vpy "$t\clip.y4m"; if ($LASTEXITCODE) { throw 'test clip' }
+          Copy-Item routes\vapoursynth\scripts\pushmpc.vpy, routes\vapoursynth\bin\pushmpc_vs.dll $t
+          vspipe -c y4m routes/vapoursynth/tests/ci/source_clip.vpy "$t\clip.y4m"; if ($LASTEXITCODE) { throw 'test clip' }
           $env:PUSHMPC_VS_LOG_DIR = "$env:RUNNER_TEMP\logs-mpv"
-          $stub = "$PWD\vsplugin\bin\stub".Replace('\', '/')
+          $stub = "$PWD\routes\vapoursynth\bin\stub".Replace('\', '/')
           $vpy = "$t\pushmpc.vpy".Replace('\', '/')
           & "$env:MPVDIR\mpv.com" --no-config --vo=null --ao=null --hwdec=no --hr-seek-framedrop=no --interpolation=no `
             "--vf=vapoursynth=file=[$vpy]:buffered-frames=8:concurrent-frames=2:user-data=[adapter=warp,core_dir=$stub,smoother=$env:K,sharper=off]" `
-            "--script=$PWD\vsplugin\tests\ci\seek.lua" --msg-level=all=v "$t\clip.y4m" 2>&1 | Tee-Object "$t\mpv.log" | Select-String 'vapoursynth|pushmpc-ci|Error' | Select-Object -Last 40
+            "--script=$PWD\routes\vapoursynth\tests\ci\seek.lua" --msg-level=all=v "$t\clip.y4m" 2>&1 | Tee-Object "$t\mpv.log" | Select-String 'vapoursynth|pushmpc-ci|Error' | Select-Object -Last 40
           $mlog = Get-Content "$t\mpv.log" -Raw
           if ($mlog -notmatch 'pushmpc-ci: estimated-vf-fps=([\d.]+)') { throw 'mpv did not report the filter rate' }
           $fps = [double]$Matches[1]; Write-Host "estimated-vf-fps $fps"
@@ -245,10 +245,10 @@ jobs:
           # guard the last source frame's K - 1 slots repeat it, so every frame mpv shows is counted (vo=image, untimed:
           # nothing dropped) and must be exactly K x the count of the same clip through mpv alone
           $t = Join-Path $env:RUNNER_TEMP 'mpvend'; New-Item -ItemType Directory $t -Force | Out-Null
-          Copy-Item vsplugin\scripts\pushmpc.vpy, vsplugin\bin\pushmpc_vs.dll $t
-          vspipe -c y4m -e 47 vsplugin/tests/ci/source_clip.vpy "$t\clip.y4m"; if ($LASTEXITCODE) { throw 'test clip' }
+          Copy-Item routes\vapoursynth\scripts\pushmpc.vpy, routes\vapoursynth\bin\pushmpc_vs.dll $t
+          vspipe -c y4m -e 47 routes/vapoursynth/tests/ci/source_clip.vpy "$t\clip.y4m"; if ($LASTEXITCODE) { throw 'test clip' }
           $env:PUSHMPC_VS_LOG_DIR = "$env:RUNNER_TEMP\logs-mpvend"
-          $stub = "$PWD\vsplugin\bin\stub".Replace('\', '/')
+          $stub = "$PWD\routes\vapoursynth\bin\stub".Replace('\', '/')
           $vpy = "$t\pushmpc.vpy".Replace('\', '/')
           $vf = "--vf=vapoursynth=file=[$vpy]:buffered-frames=8:concurrent-frames=2:user-data=[adapter=warp,core_dir=$stub,smoother=$env:K,sharper=off,chroma=420]"
           function Count-Shown($dir, $extra) {
@@ -273,8 +273,8 @@ jobs:
           # interlace_clip.vpy: a panning texture woven from two moments per frame (_FieldBased TFF, or progressive), and
           # the same pan as whole frames with _FieldBased TFF; the y4m files mpv plays say progressive for all. The field
           # combing decides (vs_interlace.h), never the flag.
-          $env:PUSHMPC_VS_PLUGIN = "$PWD\vsplugin\bin\pushmpc_vs.dll"
-          $env:PUSHMPC_STUB_DIR = "$PWD\vsplugin\bin\stub"
+          $env:PUSHMPC_VS_PLUGIN = "$PWD\routes\vapoursynth\bin\pushmpc_vs.dll"
+          $env:PUSHMPC_STUB_DIR = "$PWD\routes\vapoursynth\bin\stub"
           $env:PUSHMPC_VS_LOG_DIR = "$env:RUNNER_TEMP\logs-il"
           $env:PUSHMPC_TEST_K = $env:K
           $k = [int]$env:K; $n = 120; $rc = 0
@@ -285,24 +285,24 @@ jobs:
           foreach ($c in @(@('woven', $n, '30000/1001'), @('woven-unflagged', $n, '30000/1001'), @('progressive', ($k * $n), "$(30000 * $k)/1001"),
                            @('telecine', $n, '30000/1001'), @('film', ($k * $nf), "$(24000 * $k)/1001"))) {
             $env:PUSHMPC_IL_KIND = $c[0]
-            $info = vspipe --info vsplugin/tests/ci/interlace_clip.vpy 2>&1 | Out-String
+            $info = vspipe --info routes/vapoursynth/tests/ci/interlace_clip.vpy 2>&1 | Out-String
             $got = if ($info -match 'Frames:\s+(\d+)') { [int]$Matches[1] } else { -1 }
             $fps = if ($info -match 'FPS:\s+(\d+/\d+)') { $Matches[1] } else { '?' }
             $what = if ($c[0] -in 'progressive', 'film') { "frame generation x$k" } else { 'pass-through' }
             Write-Host "interlaced check (vspipe, $($c[0])): $what, $got of $($c[1]) frames (want $($c[1])) at $fps (want $($c[2]))"
             if ($got -ne $c[1] -or $fps -ne $c[2]) { Write-Host "::error::vspipe $($c[0]): $got frames at $fps, want $($c[1]) at $($c[2])"; $rc = 1 }
-            vspipe vsplugin/tests/ci/interlace_clip.vpy -- ; if ($LASTEXITCODE) { Write-Host "::error::vspipe $($c[0]) failed to render"; $rc = 1 }
+            vspipe routes/vapoursynth/tests/ci/interlace_clip.vpy -- ; if ($LASTEXITCODE) { Write-Host "::error::vspipe $($c[0]) failed to render"; $rc = 1 }
           }
           # mpv: its source has no length while the script loads, so the first instance measures as it plays (and asks
           # pushmpc.lua for a re-add); the same stream played again in the process starts from that verdict: exactly
           # K x N frames shown for the first play, N for the second (vo=image, untimed: nothing dropped)
           $t = Join-Path $env:RUNNER_TEMP 'mpvil'; New-Item -ItemType Directory $t -Force | Out-Null
-          Copy-Item vsplugin\scripts\pushmpc.vpy, vsplugin\bin\pushmpc_vs.dll $t
+          Copy-Item routes\vapoursynth\scripts\pushmpc.vpy, routes\vapoursynth\bin\pushmpc_vs.dll $t
           $env:PUSHMPC_IL_MODE = 'clip'
-          foreach ($c in 'woven', 'progressive') { $env:PUSHMPC_IL_KIND = $c; vspipe -c y4m vsplugin/tests/ci/interlace_clip.vpy "$t\$c.y4m"; if ($LASTEXITCODE) { throw "clip $c" } }
+          foreach ($c in 'woven', 'progressive') { $env:PUSHMPC_IL_KIND = $c; vspipe -c y4m routes/vapoursynth/tests/ci/interlace_clip.vpy "$t\$c.y4m"; if ($LASTEXITCODE) { throw "clip $c" } }
           Remove-Item Env:PUSHMPC_IL_MODE
           $env:PUSHMPC_VS_LOG_DIR = "$env:RUNNER_TEMP\logs-mpvil"
-          $stub = "$PWD\vsplugin\bin\stub".Replace('\', '/')
+          $stub = "$PWD\routes\vapoursynth\bin\stub".Replace('\', '/')
           $vpy = "$t\pushmpc.vpy".Replace('\', '/')
           $vf = "--vf=vapoursynth=file=[$vpy]:buffered-frames=8:concurrent-frames=2:user-data=[adapter=warp,core_dir=$stub,smoother=$env:K,sharper=off,chroma=420,backend=nvidia]"
           function Count-Shown($dir, $files) {
@@ -351,15 +351,15 @@ jobs:
         with:
           name: pushmpc_vs-windows-x64
           path: |
-            vsplugin/bin/pushmpc_vs.dll
-            vsplugin/bin/pushmpc_vs.pdb
+            routes/vapoursynth/bin/pushmpc_vs.dll
+            routes/vapoursynth/bin/pushmpc_vs.pdb
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: vapoursynth-sdk
-          path: vsplugin/third_party/vapoursynth
+          path: routes/vapoursynth/third_party/vapoursynth
           if-no-files-found: warn
 
   portable:
@@ -381,7 +381,7 @@ jobs:
       - name: Configure and build (portable engine and unit tests)
         shell: bash
         run: |
-          cmake -S vsplugin -B build-portable -DCMAKE_BUILD_TYPE=Release
+          cmake -S routes/vapoursynth -B build-portable -DCMAKE_BUILD_TYPE=Release
           cmake --build build-portable --config Release --target portable_test apple_test hud_lock_test hud_harness artifact_meter_test --parallel
 
       - name: Unit tests
@@ -464,12 +464,12 @@ jobs:
           python -m pip install --no-deps "$whl"
           pkg=$(python -c "import os, vapoursynth; print(os.path.dirname(vapoursynth.__file__))")
           echo "VapourSynth package: $pkg"; ls -la "$pkg" | head -30
-          mkdir -p vsplugin/third_party/vapoursynth
-          cp "$pkg"/include/VapourSynth4.h "$pkg"/include/VSHelper4.h vsplugin/third_party/vapoursynth/
-          cmake -S vsplugin -B build-portable -DCMAKE_BUILD_TYPE=Release
+          mkdir -p routes/vapoursynth/third_party/vapoursynth
+          cp "$pkg"/include/VapourSynth4.h "$pkg"/include/VSHelper4.h routes/vapoursynth/third_party/vapoursynth/
+          cmake -S routes/vapoursynth -B build-portable -DCMAKE_BUILD_TYPE=Release
           cmake --build build-portable --config Release --target pushmpc_vs --parallel
-          ls -la vsplugin/bin
-          plug=$(ls vsplugin/bin/pushmpc_vs.* | head -1)
+          ls -la routes/vapoursynth/bin
+          plug=$(ls routes/vapoursynth/bin/pushmpc_vs.* | head -1)
           vsp=$(command -v vspipe || true); [ -n "$vsp" ] || vsp="$pkg/vspipe"
           echo "VS_PINNED=1" >> "$GITHUB_ENV"; echo "PUSHMPC_VS_PLUGIN=$PWD/$plug" >> "$GITHUB_ENV"; echo "VSPIPE=$vsp" >> "$GITHUB_ENV"
 
@@ -482,7 +482,7 @@ jobs:
           python - <<'PY'
           import os, runpy, vapoursynth as vs
           k = int(os.environ["K"])
-          runpy.run_path("vsplugin/tests/ci/portable_clip.vpy")
+          runpy.run_path("routes/vapoursynth/tests/ci/portable_clip.vpy")
           clip = vs.get_output(0)
           clip = clip.clip if hasattr(clip, "clip") else clip
           print("frames", clip.num_frames, "fps", clip.fps)
@@ -494,16 +494,16 @@ jobs:
           print("python API: all", clip.num_frames, "frames rendered with durations")
           PY
           echo "vspipe: $VSPIPE"
-          info=$("$VSPIPE" --info vsplugin/tests/ci/portable_clip.vpy 2>&1); echo "$info"
+          info=$("$VSPIPE" --info routes/vapoursynth/tests/ci/portable_clip.vpy 2>&1); echo "$info"
           echo "$info" | grep -Eq "Frames:[[:space:]]+$((48 * K))\b" || { echo "::error::vspipe: expected $((48 * K)) frames"; exit 1; }
           echo "$info" | grep -Eq "FPS:[[:space:]]+$((24000 * K))/1001" || { echo "::error::vspipe: expected $((24000 * K))/1001 fps"; exit 1; }
-          "$VSPIPE" vsplugin/tests/ci/portable_clip.vpy -- > /dev/null
+          "$VSPIPE" routes/vapoursynth/tests/ci/portable_clip.vpy -- > /dev/null
 
       - uses: actions/upload-artifact@v4
         if: runner.os != 'Windows' && env.VS_PINNED == '1'
         with:
           name: pushmpc_vs-${{ runner.os }}
-          path: vsplugin/bin/pushmpc_vs.*
+          path: routes/vapoursynth/bin/pushmpc_vs.*
 
   gpu-linux:
     needs: changes
@@ -524,7 +524,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cache/pm-gpu-deps
-          key: gpu-deps-linux-${{ hashFiles('vsplugin/engines/gpu/gpu-pins.json') }}
+          key: gpu-deps-linux-${{ hashFiles('engines/gpu/gpu-pins.json') }}
 
       - name: Pinned deps (Vulkan-Headers, volk, glslang)
         timeout-minutes: 5
@@ -563,21 +563,21 @@ jobs:
         timeout-minutes: 15
         run: |
           set -euo pipefail
-          cmake -S vsplugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMVS_VULKAN_HEADERS_DIR="$VKH" -DPMVS_VOLK_DIR="$VOLK" -DPMVS_GLSLANG="$GLSLANG"
+          cmake -S routes/vapoursynth -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMVS_VULKAN_HEADERS_DIR="$VKH" -DPMVS_VOLK_DIR="$VOLK" -DPMVS_GLSLANG="$GLSLANG"
           cmake --build build --target portable_test gpu_test gpu_bench gpu_hud_harness pushmpc_vs --parallel
-          ls -la build/spv vsplugin/bin
+          ls -la build/spv routes/vapoursynth/bin
 
       - name: The checked-in SPIR-V matches the pinned glslang's
         run: |
           bad=0
           for f in build/spv/*.h; do
             n=$(basename "$f")
-            if ! cmp -s "$f" "vsplugin/engines/gpu/spv/$n"; then echo "::error::vsplugin/engines/gpu/spv/$n differs from the pinned glslang's output (commit the spv artifact)"; bad=1; fi
+            if ! cmp -s "$f" "engines/gpu/spv/$n"; then echo "::error::engines/gpu/spv/$n differs from the pinned glslang's output (commit the spv artifact)"; bad=1; fi
           done
-          # capture mode's two shaders (capture/spv: builds without glslang, e.g. the release's manylinux container)
+          # capture mode's two shaders (routes/capture/spv: builds without glslang, e.g. the release's manylinux container)
           for s in rgb2yuv present; do
-            "$GLSLANG" -V --target-env vulkan1.2 --vn kSpv_pmc_$s -o "build/pmc_$s.h" "capture/shaders/$s.comp" > /dev/null
-            if ! cmp -s "build/pmc_$s.h" "capture/spv/pmc_$s.h"; then echo "::error::capture/spv/pmc_$s.h differs from the pinned glslang's output (commit the spv artifact)"; bad=1; fi
+            "$GLSLANG" -V --target-env vulkan1.2 --vn kSpv_pmc_$s -o "build/pmc_$s.h" "routes/capture/shaders/$s.comp" > /dev/null
+            if ! cmp -s "build/pmc_$s.h" "routes/capture/spv/pmc_$s.h"; then echo "::error::routes/capture/spv/pmc_$s.h differs from the pinned glslang's output (commit the spv artifact)"; bad=1; fi
           done
           echo "SPV_STALE=$bad" >> "$GITHUB_ENV"
           [ "$bad" = 0 ] || echo "::error::stale SPIR-V: this build used fresh shaders, builds without glslang would not (the job fails at its end)"
@@ -598,7 +598,7 @@ jobs:
         env: { PUSHMPC_VK_ALLOW_CPU: '1', PUSHMPC_VK_VALIDATION: '1' }
         run: build/gpu_test --require
 
-      # HUD Lock in the GPU engine (Config::hudLock; the rule: pushmpc/include/pushmpc/hud_lock.h). gpu_test above checks
+      # HUD Lock in the GPU engine (Config::hudLock; the rule: engine/include/pushmpc/hud_lock.h). gpu_test above checks
       # the passes against the rule exactly (state, weights, count, composed planes; the golden hash); here the scenes of
       # pushmpc/hud_scene.h go through the engine by the run plan of vendor.yml's "Live HUD Lock on WARP"
       # (tests/hud-lock-run-engine.sh), scored by tests/hud-lock-score.py: fidelity only, never speed (lavapipe).
@@ -632,11 +632,11 @@ jobs:
         env: { PUSHMPC_VK_ALLOW_CPU: '1', PUSHMPC_TEST_K: '4' }
         run: |
           set -euo pipefail
-          export PUSHMPC_VS_PLUGIN=$PWD/vsplugin/bin/pushmpc_vs.so PUSHMPC_VS_LOG_DIR=$RUNNER_TEMP/vslog
+          export PUSHMPC_VS_PLUGIN=$PWD/routes/vapoursynth/bin/pushmpc_vs.so PUSHMPC_VS_LOG_DIR=$RUNNER_TEMP/vslog
           python - <<'PY'
           import os, runpy, vapoursynth as vs
           k = int(os.environ["PUSHMPC_TEST_K"])
-          runpy.run_path("vsplugin/tests/ci/portable_clip.vpy")
+          runpy.run_path("routes/vapoursynth/tests/ci/portable_clip.vpy")
           clip = vs.get_output(0)
           clip = clip.clip if hasattr(clip, "clip") else clip
           print("frames", clip.num_frames, "fps", clip.fps)
@@ -650,7 +650,7 @@ jobs:
           print("python API: all frames from the GPU engine; kinds", kinds)
           PY
           vsp=$(command -v vspipe || echo "$(python -c 'import os, vapoursynth; print(os.path.dirname(vapoursynth.__file__))')/vspipe")
-          "$vsp" vsplugin/tests/ci/portable_clip.vpy -- > /dev/null
+          "$vsp" routes/vapoursynth/tests/ci/portable_clip.vpy -- > /dev/null
           cat $RUNNER_TEMP/vslog/*.log | tail -20
 
       # the end guard (eof_guard.h): mpv's unknown-length source must give the known-length output, frame for frame, on
@@ -661,9 +661,9 @@ jobs:
         env: { PUSHMPC_VK_ALLOW_CPU: '1' }
         run: |
           set -uo pipefail
-          export PUSHMPC_VS_PLUGIN=$PWD/vsplugin/bin/pushmpc_vs.so PUSHMPC_VS_LOG_DIR=$RUNNER_TEMP/vslog-eof
+          export PUSHMPC_VS_PLUGIN=$PWD/routes/vapoursynth/bin/pushmpc_vs.so PUSHMPC_VS_LOG_DIR=$RUNNER_TEMP/vslog-eof
           rc=0
-          run() { local r=0; timeout 240 python vsplugin/tests/ci/eof_probe.py --require "$@" || r=$?
+          run() { local r=0; timeout 240 python routes/vapoursynth/tests/ci/eof_probe.py --require "$@" || r=$?
                   case $r in 0) ;; 124) echo "::error::eof_probe $*: timed out (a deadlock?)";; 134|139) echo "::error::eof_probe $*: the process aborted (exit $r: VapourSynth fatal error or crash)";; *) echo "::error::eof_probe $*: exit $r";; esac
                   [ $r = 0 ] || rc=$r; }
           run --threads 1
@@ -675,7 +675,7 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           path: ~/.cache/pm-clips
-          key: bench-clips-v2-${{ hashFiles('vsplugin/engines/gpu/gpu-pins.json') }}
+          key: bench-clips-v2-${{ hashFiles('engines/gpu/gpu-pins.json') }}
 
       - id: clips
         if: ${{ !cancelled() }}
@@ -766,7 +766,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/pm-gpu-deps
-          key: gpu-deps-windows-${{ hashFiles('vsplugin/engines/gpu/gpu-pins.json') }}
+          key: gpu-deps-windows-${{ hashFiles('engines/gpu/gpu-pins.json') }}
       - name: Pinned deps (Vulkan-Headers, volk, glslang)
         timeout-minutes: 5
         shell: bash
@@ -789,7 +789,7 @@ jobs:
         timeout-minutes: 20
         shell: bash
         run: |
-          cmake -S vsplugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMVS_VULKAN_HEADERS_DIR="$VKH" -DPMVS_VOLK_DIR="$VOLK" -DPMVS_GLSLANG="$GLSLANG"
+          cmake -S routes/vapoursynth -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMVS_VULKAN_HEADERS_DIR="$VKH" -DPMVS_VOLK_DIR="$VOLK" -DPMVS_GLSLANG="$GLSLANG"
           cmake --build build --target portable_test gpu_test gpu_bench pushmpc_vs --parallel
       - name: Tests without a Vulkan driver (the CPU fallback path)
         timeout-minutes: 10
@@ -825,7 +825,7 @@ jobs:
           path: |
             build/gpu_test.exe
             build/gpu_bench.exe
-            vsplugin/bin/pushmpc_vs.dll
+            routes/vapoursynth/bin/pushmpc_vs.dll
 
   gpu-cutset:
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.cutset == 'true'
@@ -850,12 +850,12 @@ jobs:
           d=$RUNNER_TEMP/deps; mkdir -p "$d"
           j() { python3 -c "import json,sys; v=json.load(open('$PINS')); [v:=v[k] for k in sys.argv[1:]]; print(v)" "$@"; }
           for n in vulkanHeaders volk; do curl -fsSL --retry 3 -o "$d/$n.tar.gz" "$(j $n url)"; echo "$(j $n sha256)  $d/$n.tar.gz" | sha256sum -c -; mkdir -p "$d/$n"; tar -xzf "$d/$n.tar.gz" -C "$d/$n" --strip-components=1; done
-          cmake -S vsplugin -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMVS_VULKAN_HEADERS_DIR="$d/vulkanHeaders" -DPMVS_VOLK_DIR="$d/volk"
+          cmake -S routes/vapoursynth -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMVS_VULKAN_HEADERS_DIR="$d/vulkanHeaders" -DPMVS_VOLK_DIR="$d/volk"
           cmake --build build --target gpu_bench --parallel
       - uses: actions/cache@v4
         with:
           path: ~/.cache/pm-films
-          key: cutset-films-v1-${{ hashFiles('vsplugin/engines/gpu/gpu-pins.json') }}
+          key: cutset-films-v1-${{ hashFiles('engines/gpu/gpu-pins.json') }}
       - name: Films (CC-BY), labels, windows
         timeout-minutes: 50
         run: |
@@ -871,7 +871,7 @@ jobs:
           done
           tn=""; [ -f transnetv2/inference/transnetv2-weights/saved_model.pb ] && [ $(stat -c %s transnetv2/inference/transnetv2-weights/saved_model.pb) -gt 1000 ] && tn="--transnet $PWD/transnetv2"
           [ -n "$tn" ] || echo "::warning::TransNetV2 weights missing (LFS): PySceneDetect alone"
-          python3 vsplugin/tests/ci/cutset.py $args --out $RUNNER_TEMP/cutset --negatives 300 $tn
+          python3 routes/vapoursynth/tests/ci/cutset.py $args --out $RUNNER_TEMP/cutset --negatives 300 $tn
       - name: The guard on the labelled windows
         timeout-minutes: 20
         env: { PUSHMPC_VK_ALLOW_CPU: '1' }
@@ -920,7 +920,7 @@ jobs:
       - name: Build
         timeout-minutes: 12
         run: |
-          cmake -S vsplugin -B build -DCMAKE_BUILD_TYPE=Release -DPMVS_VULKAN_HEADERS_DIR="$VKH" -DPMVS_VOLK_DIR="$VOLK" -DPMVS_GLSLANG="$GLSLANG"
+          cmake -S routes/vapoursynth -B build -DCMAKE_BUILD_TYPE=Release -DPMVS_VULKAN_HEADERS_DIR="$VKH" -DPMVS_VOLK_DIR="$VOLK" -DPMVS_GLSLANG="$GLSLANG"
           cmake --build build --target portable_test gpu_test gpu_bench --parallel
       - name: Tests on Metal (MoltenVK)
         timeout-minutes: 10
@@ -967,8 +967,8 @@ jobs:
           [ "$got" = "$(echo "$sha" | tr a-f A-F)" ] || { echo "::error::SHA-256 mismatch for $url"; exit 1; }
           python -m pip install --no-deps "$whl"
           pkg=$(python -c "import os, vapoursynth; print(os.path.dirname(vapoursynth.__file__))")
-          mkdir -p vsplugin/third_party/vapoursynth
-          cp "$pkg"/include/VapourSynth4.h "$pkg"/include/VSHelper4.h vsplugin/third_party/vapoursynth/
+          mkdir -p routes/vapoursynth/third_party/vapoursynth
+          cp "$pkg"/include/VapourSynth4.h "$pkg"/include/VSHelper4.h routes/vapoursynth/third_party/vapoursynth/
 
       - name: Slang (pinned; build time only) and the cut guard's HLSL provenance
         timeout-minutes: 10
@@ -992,14 +992,14 @@ jobs:
           for f in VfgShotChange.hlsl; do curl -fsSL --retry 3 -o "$up/shaders/$f" "https://raw.githubusercontent.com/$repo/$tag/shaders/$f"; done
           patch=patches/nvidia-linux/cut-guard-shaders.patch
           (cd "$up" && git init -q && git apply --include='shaders/VfgShotChange.hlsl' --include='shaders/VfgFourierMellin.hlsl' "$GITHUB_WORKSPACE/$patch")
-          for f in VfgShotChange.hlsl VfgFourierMellin.hlsl; do cmp "$up/shaders/$f" "vsplugin/engines/nvidia-linux/shaders/$f"; done
+          for f in VfgShotChange.hlsl VfgFourierMellin.hlsl; do cmp "$up/shaders/$f" "engines/nvidia-linux/shaders/$f"; done
           echo "vendored HLSL = PushFPS $tag + the cut-guard shader patch"
 
       - name: Build (plugin with the nvidia backend, self-test, tests)
         timeout-minutes: 25
         run: |
           set -eux
-          cmake -S vsplugin -B build -DCMAKE_BUILD_TYPE=Release -DPMVS_NVIDIA_LINUX=ON
+          cmake -S routes/vapoursynth -B build -DCMAKE_BUILD_TYPE=Release -DPMVS_NVIDIA_LINUX=ON
           grep -E "PMVS_NVIDIA_LINUX:BOOL=ON" build/CMakeCache.txt
           cmake --build build --parallel
           # the GPU cut guard: built, and Slang's bindings in the order the host fills them
@@ -1009,13 +1009,13 @@ jobs:
           tr -d ' \n' < sc_globals.txt | grep -q "Constants_0;ByteAddressBufferpreviousFrame_0;ByteAddressBuffercurrentFrame_0;RWByteAddressBufferflags_0;ByteAddressBufferflowForward_0;ByteAddressBufferflowCost_0;ByteAddressBufferflowBackward_0;"
           tr -d ' \n' < fm_globals.txt | grep -q "Constants_0;ByteAddressBufferpreviousFrame_0;ByteAddressBuffercurrentFrame_0;RWByteAddressBufferscratch_0;RWByteAddressBufferresults_0;"
           grep -q "__global__ void main_0" build/nvl_guard_sc.cu && grep -q "__global__ void main_0" build/nvl_guard_fm.cu
-          ls -la vsplugin/bin build/nvl_kernels.fatbin
+          ls -la routes/vapoursynth/bin build/nvl_kernels.fatbin
           # the backend exports nothing (hidden); CUDA / VFX are run-time loaded (no libcuda in NEEDED)
-          nm -D --defined-only vsplugin/bin/pushmpc_vs.so | grep -E " T " | tee exports.txt
+          nm -D --defined-only routes/vapoursynth/bin/pushmpc_vs.so | grep -E " T " | tee exports.txt
           grep -q VapourSynthPluginInit2 exports.txt
           if grep -q "pmvs3nvl" exports.txt; then echo "::error::backend symbols exported"; exit 1; fi
-          if readelf -d vsplugin/bin/pushmpc_vs.so | grep -E "NEEDED.*(cuda|VideoFX|NVCV)"; then echo "::error::CUDA / VFX linked at build time"; exit 1; fi
-          readelf -d vsplugin/bin/pushmpc_vs.so | grep NEEDED
+          if readelf -d routes/vapoursynth/bin/pushmpc_vs.so | grep -E "NEEDED.*(cuda|VideoFX|NVCV)"; then echo "::error::CUDA / VFX linked at build time"; exit 1; fi
+          readelf -d routes/vapoursynth/bin/pushmpc_vs.so | grep NEEDED
           # the embedded kernels: SASS for 75 / 86 / 89 / 120 and PTX
           "$CUDA_PATH/bin/cuobjdump" --list-elf --list-ptx build/nvl_kernels.fatbin
           # HUD Lock: its exact module (--fmad=false: no multiply-add contraction anywhere in its PTX, the float
@@ -1071,10 +1071,10 @@ jobs:
         timeout-minutes: 10
         run: |
           set -eux
-          sh vsplugin/tests/nvidia-linux/make-cuda-stub.sh "$NVVFX" "$RUNNER_TEMP/cudastub"
+          sh routes/vapoursynth/tests/nvidia-linux/make-cuda-stub.sh "$NVVFX" "$RUNNER_TEMP/cudastub"
           LD_LIBRARY_PATH="$RUNNER_TEMP/cudastub" ./build/nvl_struct_test "$NVVFX"
           # the self-test helper refuses without a GPU (exit 2)
-          set +e; LD_LIBRARY_PATH="$RUNNER_TEMP/cudastub" ./vsplugin/bin/pushmpc-nvvfx-selftest --runtime "$NVVFX"; rc=$?; set -e
+          set +e; LD_LIBRARY_PATH="$RUNNER_TEMP/cudastub" routes/vapoursynth/bin/pushmpc-nvvfx-selftest --runtime "$NVVFX"; rc=$?; set -e
           [ "$rc" = 2 ]
 
       - name: The plugin in VapourSynth without a GPU (Auto falls back, says why)
@@ -1085,7 +1085,7 @@ jobs:
           python - <<'PY'
           import vapoursynth as vs
           core = vs.core
-          core.std.LoadPlugin("vsplugin/bin/pushmpc_vs.so")
+          core.std.LoadPlugin("routes/vapoursynth/bin/pushmpc_vs.so")
           sel = core.pushmpc.SelectBackend()
           why = sel["why"].decode() if isinstance(sel["why"], bytes) else sel["why"]
           backend = sel["backend"].decode() if isinstance(sel["backend"], bytes) else sel["backend"]
@@ -1110,8 +1110,8 @@ jobs:
         with:
           name: pushmpc_vs-linux-nvidia
           path: |
-            vsplugin/bin/pushmpc_vs.so
-            vsplugin/bin/pushmpc-nvvfx-selftest
+            routes/vapoursynth/bin/pushmpc_vs.so
+            routes/vapoursynth/bin/pushmpc-nvvfx-selftest
 
       - uses: actions/upload-artifact@v4
         with:
@@ -1151,13 +1151,13 @@ jobs:
         shell: bash
         run: |
           set -eux
-          cmake -S vsplugin -B build-arm64 -DPMVS_NVIDIA_WINARM64=ON -DPMVS_NVL_FATBIN="$PWD/fatbin/nvl_kernels.fatbin" -DPMVS_NVL_HUD_FATBIN="$PWD/fatbin/nvl_hudlock.fatbin" -DPMVS_NVL_GUARD_DIR="$PWD/fatbin"
+          cmake -S routes/vapoursynth -B build-arm64 -DPMVS_NVIDIA_WINARM64=ON -DPMVS_NVL_FATBIN="$PWD/fatbin/nvl_kernels.fatbin" -DPMVS_NVL_HUD_FATBIN="$PWD/fatbin/nvl_hudlock.fatbin" -DPMVS_NVL_GUARD_DIR="$PWD/fatbin"
           grep -E "PMVS_NVIDIA_WINARM64:BOOL=ON" build-arm64/CMakeCache.txt
           test -s fatbin/nvl_hudlock.fatbin
           cmake --build build-arm64 --config Release --target nvl_test pmvs_nvl pushmpc-nvvfx-selftest nvl_struct_test --parallel
           ./build-arm64/nvl_test.exe
           ./build-arm64/Release/nvl_struct_test.exe "$PWD/nvvfx-arm64"
-          set +e; ./vsplugin/bin/Release/pushmpc-nvvfx-selftest.exe --runtime "$PWD/nvvfx-arm64"; rc=$?; set -e
+          set +e; routes/vapoursynth/bin/Release/pushmpc-nvvfx-selftest.exe --runtime "$PWD/nvvfx-arm64"; rc=$?; set -e
           [ "$rc" = 2 ]
 
   nvl-pure:
@@ -1175,7 +1175,7 @@ jobs:
         shell: bash
         run: |
           set -eux
-          cmake -S vsplugin -B build-pure -DCMAKE_BUILD_TYPE=Release
+          cmake -S routes/vapoursynth -B build-pure -DCMAKE_BUILD_TYPE=Release
           cmake --build build-pure --config Release --target nvl_test portable_test --parallel
           ctest --test-dir build-pure -C Release --output-on-failure -R "nvl_test|portable_test"
           ./build-pure/nvl_test.exe | grep -E "^HUD Lock|^nvl_test:"

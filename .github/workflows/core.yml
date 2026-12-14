@@ -14,17 +14,17 @@ on:
   push:
     branches: ['track/**']
     paths:
-      - 'filter/**'
+      - 'routes/dshow/**'
       - 'routes/dshow/**'
       - 'logic/**'
       - 'platform/**'
-      - 'pushmpc/**'
+      - 'engine/**'
       - 'engine/**'
       - 'cmake/pm_data_root.cmake'
       - 'cmake/**'
-      - 'updater/**'
       - 'app/updater/**'
-      - 'installer/**'
+      - 'app/updater/**'
+      - 'app/installer/**'
       - 'app/installer/**'
       - 'patches/**'
       - 'pmml/scripts/**'
@@ -36,9 +36,9 @@ on:
       - 'scripts/pm_*.ps1'
       - 'scripts/engine-*'
       - 'scripts/*pin*.json'
-      - 'vsplugin/src/**'
       - 'routes/vapoursynth/src/**'
-      - 'vsplugin/CMakeLists.txt'
+      - 'routes/vapoursynth/src/**'
+      - 'routes/vapoursynth/CMakeLists.txt'
       - '.github/workflows/core.yml'
       - '.github/actions/**'
   workflow_dispatch:

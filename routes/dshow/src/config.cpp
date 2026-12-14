@@ -1,9 +1,9 @@
 #include "routes/dshow/src/config.h"
-#include "filter/src/PushMpcAdmission.h"
-#include "filter/src/PushMpcPacing.h"
+#include "routes/dshow/src/PushMpcAdmission.h"
+#include "routes/dshow/src/PushMpcPacing.h"
 #include <algorithm>
 #include <cstdlib>
-#include "pushmpc/include/pushmpc/pm_root.h"
+#include "engine/include/pushmpc/pm_root.h"
 #include "logic/settings/stored.h"   // the rows (keys) and Wide
 
 // ------------------------------------------------------------------------------------------------ config
