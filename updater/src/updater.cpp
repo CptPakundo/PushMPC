@@ -765,6 +765,11 @@ struct WinFs : update::Fs {
     void Remove(const fs::path& p) override { RemoveTree(W(p)); }
     bool RemoveFile(const fs::path& p) override { const DWORD e = DeleteFileW(W(p).c_str()) ? 0 : GetLastError(); return !e || e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND; }
     std::string Hash(const fs::path& p) override { std::string h; return Sha256File(W(p), h) ? h : std::string(); }
+    std::string Holders(const fs::path& d) override {
+        std::wstring who;
+        for (auto& h : FindHolders({ W(d) })) who += (who.empty() ? L"" : L", ") + h.name + Format(L" (pid %lu)", h.pid);
+        return Narrow(who);
+    }
 };
 // the check each row's check type names; Before runs on the installed unit (its own result is the baseline)
 struct WinChecks : update::Checks {
@@ -1081,8 +1086,8 @@ struct WinFetch : pm::components::Fetch {
 };
 // --components run --op <op> --id <id> --json --install-dir <dir> [--with-dependants]: the operation engine's executor
 // (logic/components/operations.h) on --install-dir, by the user: one JSON line per file step, then the result line. The rows' pins:
-// the generated pin data <install-dir>/<kPinsFolder>/pins.json (signed with that release row). Under the store's lock; a process
-// holding a module of --install-dir refuses it (the update loop's holder check). 64: bad arguments, 1: refused or failed, 2: in use.
+// the generated pin data <install-dir>/<kPinsFolder>/pins.json. Under the store's lock; a process holding a module in an acted
+// row's folder refuses it (Execute, WinFs::Holders). 64: bad arguments, 1: refused or failed, 2: in use.
 int ComponentsRun() {
     namespace pc = pm::components;
     pc::Request rq; rq.id = Narrow(g.id); rq.withDependants = g.withDependants;
@@ -1097,13 +1102,10 @@ int ComponentsRun() {
     rq.op = pc::Op(op);
     const StoreLock lock(g.installDir);
     if (!lock) { Out(Widen(pc::kLockFile) + L" in " + g.installDir + L" could not be locked"); return 1; }
-    std::wstring who;
-    for (auto& h : FindHolders({ g.installDir })) who += (who.empty() ? L"" : L", ") + h.name + Format(L" (pid %lu)", h.pid);
-    if (!who.empty()) { pc::Result in; in.why = "in use by " + Narrow(who); Out(Widen(pc::ResultJson(rq, in))); return 2; }
     WinFs fsys; WinFetch fetch;
     const pc::Result r = pc::Execute(g.installDir, rq, pc::kCatalogue, text, fsys, fetch, [](const char* step, const std::string& id, const std::string& rel) { Out(Widen(pc::ProgressJson(step, id, rel))); });
     Out(Widen(pc::ResultJson(rq, r)));
-    return r.ok ? 0 : 1;
+    return r.ok ? 0 : r.inUse ? 2 : 1;
 }
 
 // ------------------------------------------------------------------ CLI
