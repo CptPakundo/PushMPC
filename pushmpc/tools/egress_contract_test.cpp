@@ -43,11 +43,12 @@ struct Record final : Egress::Calls {
     void egressReleased(const Lease&, bool d) override { ++released; drawn = d; }
     void egressCurveOff() override { ++curveOff; }
 };
+// DIRECT without a device: every graph frame stands opened in D3D11 (no texture: no row draws it)
+struct NoDevice final : GpuWork { bool direct(ID3D12Resource*, ID3D11Texture2D*& t) override { t = nullptr; return true; } };
 struct Rig {
-    FakeGraph view; Record calls; GpuWork own; GpuWork* gpu; PlaybackShape shape; PushCoreStats stats{};
+    FakeGraph view; Record calls; NoDevice own; GpuWork* gpu; PlaybackShape shape; PushCoreStats stats{};
     Egress e;
     explicit Rig(GpuWork* g = nullptr) : gpu(g ? g : &own) { e.reads({&calls, gpu, &view, &shape, &stats, nullptr, nullptr, nullptr}); }
-    void directOpen() { gpu->opened[nullptr]; }   // DIRECT: the graph frame stands opened in D3D11 (no device here)
     int out(Lease l, const pushmpc::hdrcurve::Constants* k = nullptr, ID3D12Resource* src = nullptr,
             std::shared_ptr<veyra::pipeline::FrameLease>* graph = nullptr) {
         uint32_t n = 0; PushCoreFrame o{};
@@ -129,7 +130,7 @@ const Row kRows[] = {
              {&C::dmlVfgGraph, &C::dmlVfgTest, "DirectML VFG ran: 240 valid generated frames"},
              {&C::portGraph, &C::portTest, "DLSS-G ran on the community port: 240 valid generated frames"}};
          for (const auto& e : kEach) {
-             Rig r; r.directOpen();
+             Rig r;
              Flow f(r); auto& c = f.community; c.*e.graph = true;
              for (uint64_t i = 0; i < 2 * C::kPortSelfTestFrames; ++i) {
                  f.o.push(Flow::one(veyra::pipeline::FrameKind::Generated)); uint32_t n = 0;
@@ -158,7 +159,7 @@ const Row kRows[] = {
     // still goes out, and VPL is not asked again once the core turned it off
     {"outflow_vpl_fail", [] {
          for (const auto where : {FakeVpl::Start, FakeVpl::Finish}) {
-             Rig r; r.directOpen();
+             Rig r;
              Flow f(r); f.vpl.on = true; f.vpl.fails = where;
              for (int i = 0; i < 2; ++i) {
                  f.o.push(Flow::one(veyra::pipeline::FrameKind::Real)); uint32_t n = 0;

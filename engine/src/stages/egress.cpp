@@ -45,15 +45,11 @@ int Egress::handOut(PushCoreFrame* frames, uint32_t& count, PushCoreFrame o, Lea
         copyWaiting.push_back(count);
         if (graphLease) pendingCopyLeases.push_back(std::move(*graphLease));   // may go once the copy is queued (same queue, in order)
     } else if (graphLease) {
-        ID3D12Resource* src = (*graphLease)->texture.Get();
-        auto it = w.opened.find(src);
-        if (it == w.opened.end()) {
-            const auto to = Clock::now(); const bool od = w.openDirect(src);
-            openMs += std::chrono::duration<double, std::milli>(Clock::now() - to).count();
-            if (!od) return PUSHCORE_ERROR;   // e.g. an exclusion texture
-            it = w.opened.find(src);
-        }
-        o.texture = it->second.Get();
+        ID3D11Texture2D* t = nullptr;
+        const auto to = Clock::now(); const bool od = w.direct(src, t);
+        openMs += std::chrono::duration<double, std::milli>(Clock::now() - to).count();
+        if (!od) return PUSHCORE_ERROR;   // e.g. an exclusion texture
+        o.texture = t;
         l.graphLease = std::move(*graphLease);
     }
     o.width = on_.graph->width(); o.height = on_.graph->height();

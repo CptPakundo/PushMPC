@@ -10,7 +10,15 @@
 
 namespace pushmpc::core {
 
-struct GpuWork : Device11, Device12, Fences12 {
+// the D3D11 texture of a graph frame (DIRECT egress): found, or opened once and kept until the egress build; false = not opened
+// (logged). The seam the egress asks (the contract test answers it without a device)
+struct DirectOpen {
+    virtual bool direct(ID3D12Resource* r, ID3D11Texture2D*& t) = 0;
+protected:
+    ~DirectOpen() = default;
+};
+
+struct GpuWork : Device11, Device12, Fences12, DirectOpen {
     std::string error;   // the last failure (pushcore_lastError)
     std::unordered_map<ID3D12Resource*, ComPtr<ID3D11Texture2D>> opened;  // direct: graph pool in D3D11
 
@@ -64,6 +72,11 @@ struct GpuWork : Device11, Device12, Fences12 {
         CloseHandle(h);
         if (hrFail(hr, "D3D11 OpenSharedResource1(graph output)")) return false;
         opened.emplace(r, std::move(t));
+        return true;
+    }
+    bool direct(ID3D12Resource* r, ID3D11Texture2D*& t) override {
+        if (!openDirect(r)) return false;
+        t = opened[r].Get();
         return true;
     }
     uint64_t freeVideoMemory() const { uint64_t b = 0, u = 0; return ctx.videoMemoryInfo(b, u) && b > u ? b - u : 0; }
