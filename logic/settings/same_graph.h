@@ -18,20 +18,11 @@ inline bool NrSameDials(const PushCoreSettings& a, const PushCoreSettings& b)
     return a.nrIntensity == b.nrIntensity && a.nrSkin == b.nrSkin && a.nrResidualTotal == b.nrResidualTotal && a.nrStyle == b.nrStyle &&
            a.nrAutoMask == b.nrAutoMask && a.nrTemporal == b.nrTemporal && a.nrSize == b.nrSize && a.nrModel == b.nrModel;
 }
-// HDRC-2d6/2d7: the live-only class, defined once (this list): the fields pushcore takes through setSettings alone (PushCoreGpu.cpp
-// pushcore_setSettings resolves the curve and publishes the output info: a new generation when its content changed; the deband
-// reads its fields per submit; applySettingsLive checks none of them).
-// The hosts decide a reopen / reload / measured-cost pacing on GraphPart and a setSettings on LiveSame, so a change of these
-// alone (Veyra's HDR curve id or peak, deband, grain removal) never reopens, rebuilds or waits
-inline void CopyLivePart(PushCoreSettings& to, const PushCoreSettings& from)
-{
-    to.deband = from.deband; to.debandStrength = from.debandStrength; to.grainRemoval = from.grainRemoval; to.grainStrength = from.grainStrength;
-    to.extMask = (to.extMask & ~uint32_t(PUSHCORE_EXT_HDR_CURVE)) | (from.extMask & PUSHCORE_EXT_HDR_CURVE);
-    std::memcpy(to.hdrCurve, from.hdrCurve, sizeof(to.hdrCurve)); to.hdrCurvePeakNits = from.hdrCurvePeakNits;
-    wire::CopyLive(to, from);   // + the wire rows marked live (schema/settings.json)
-}
-template <class S> inline S GraphPart(S p) { CopyLivePart(p, PushCoreSettings{}); return p; }   // S keeps a host's own fields (the filter's PlanSettings: its plan)
-inline bool LiveSame(const PushCoreSettings& a, const PushCoreSettings& b) { PushCoreSettings x = a; CopyLivePart(x, b); return std::memcmp(&x, &a, sizeof(a)) == 0; }
+// HDRC-2d6/2d7: the live-only class = the rows with apply live (schema/settings.json; wire::CopyLive copies their fills and core
+// targets): pushcore takes them through setSettings alone. The hosts decide a reopen / reload / measured-cost pacing on GraphPart
+// and a setSettings on LiveSame, so a change of these alone never reopens, rebuilds or waits
+template <class S> inline S GraphPart(S p) { wire::CopyLive(p, PushCoreSettings{}); return p; }   // S keeps a host's own fields (the filter's PlanSettings: its plan)
+inline bool LiveSame(const PushCoreSettings& a, const PushCoreSettings& b) { PushCoreSettings x = a; wire::CopyLive(x, b); return std::memcmp(&x, &a, sizeof(a)) == 0; }
 template <class S> inline bool SamePlan(const S& a, const S& b) { return PlanMult(a.multiplier, a.plan) == PlanMult(b.multiplier, b.plan); }   // CAD-3b9: two settings run the same plan (SameGraph)
 template <class S> inline bool SameGraph(const S& a, const S& b)   // CAD-3b9: S = PlanSettings (+ the plan, SamePlan)
 {

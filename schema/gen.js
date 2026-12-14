@@ -438,6 +438,7 @@ function rows(t) {
         const f = r.field;
         if (seenF.has(f)) fail(`${f}: field twice`);
         if (!t.apply.includes(r.apply)) fail(`${f}: apply is one of ${t.apply.join(', ')}`);   // what a change of the row alone takes mid-stream
+        if ((r.fills || []).some((m) => !/^(ext:[A-Z0-9_]+|[a-z]\w*)$/.test(m)) || (r.fills && r.core)) fail(`${f}: fills = core members or ext:<bit>, on a row without a core column`);
         seenF.add(f);
         if (!CTYPES.has(r.ctype) || !STORES.has(r.store)) fail(`${f}: ctype or store unknown`);
         if ((r.store === 'none') !== (r.key === '')) fail(`${f}: a key exactly when stored`);
@@ -677,7 +678,7 @@ function genSettings(t) {
 const WHEAD = head('schema/settings.json (core column)', 'the JSON');
 function genCoreWire(t) {
     const R = rows(t), C = R.map((x, i) => ({ ...x, desc: i })).filter((x) => x.core.length);
-    const L = [`// ${WHEAD}`, '#pragma once', '#include <cstddef>', '#include <cstdint>', '#include "../../engine/include/pushmpc/eabi_gates.h"', '',
+    const L = [`// ${WHEAD}`, '#pragma once', '#include <cstddef>', '#include <cstdint>', '#include <cstring>', '#include "../../engine/include/pushmpc/eabi_gates.h"', '',
         'namespace pm { namespace wire {', '',
         'using Gate = pushmpc::eabi::Gate;   // the run fact a target needs (None: always); the core gates with the same table',
         'struct Target { uint32_t bit; size_t offset; uint32_t shift, mask; Gate gate; bool live; int64_t def; };   // mask = the slice, in place; def = the core default of the slice (core column "def"), -1 = none',
@@ -693,6 +694,9 @@ function genCoreWire(t) {
         `inline constexpr int kRowCount = ${C.length};`,
         '// the settings member of each row (S = pm::Settings; a template keeps this header free of the filter)',
         `template <class S> inline constexpr int S::* kMembers[kRowCount] = { ${C.map((x) => '&S::' + x.field).join(', ')} };`,
+        '// the live rows\' fills (settings.json fills, apply live): the members and extension bits setSettings alone takes', 'inline void CopyLiveFills(PushCoreSettings& to, const PushCoreSettings& from)', '{',
+        ...R.filter((x) => x.apply === 'live').flatMap((x) => x.fills || []).map((m) => (m.startsWith('ext:') ? `    to.extMask = (to.extMask & ~uint32_t(PUSHCORE_EXT_${m.slice(4)})) | (from.extMask & PUSHCORE_EXT_${m.slice(4)});`
+            : `    std::memcpy(&to.${m}, &from.${m}, sizeof(to.${m}));`)), '}',
         '', '} }  // namespace pm::wire', '');
     return L.join('\n');
 }
