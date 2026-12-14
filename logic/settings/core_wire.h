@@ -143,7 +143,8 @@ inline bool SameGraph(const PushCoreSettings& a, const PushCoreSettings& b) {
         if (!r.targets[k].live && Slice(a, r.targets[k]) != Slice(b, r.targets[k])) return false;
     return true;
 }
-inline void CopyLive(PushCoreSettings& to, const PushCoreSettings& from) {
+inline void CopyLive(PushCoreSettings& to, const PushCoreSettings& from) {   // every live row: its fills, then its core targets
+    CopyLiveFills(to, from);
     for (const Row& r : kRows) for (int k = 0; k < r.nTargets; ++k) {
         const Target& t = r.targets[k];
         if (t.live) { Put(to, t, Raw(from, t) >> t.shift); to.extMask = (to.extMask & ~t.bit) | (from.extMask & t.bit); }

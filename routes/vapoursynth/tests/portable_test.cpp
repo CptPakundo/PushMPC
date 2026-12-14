@@ -273,6 +273,35 @@ static void TestPlatform()
     pm::Settings five, seven; five.smoother = 5; seven.smoother = 7;
     CHECK(opt("smoother", "Auto", five).smoother == 0 && opt("smoother", "Off").smoother == 1 && opt("smoother", "x4").smoother == 4 && opt("smoother", "9").smoother == 9 && opt("smoother", "x16").smoother == 16 && opt("smoother", "17").smoother == 0 && opt("smoother", "", seven).smoother == 7
           && opt("smoother", "1x", five).smoother == 1 && opt("smoother", "junk", five).smoother == 5, "smoother words");
+    // the store's patch (platform/store/ini.h): only a changed key's value changes; every other line stays byte-equal; parse -> patch
+    // -> parse again reads the change and keeps the rest
+    struct PatchRow { const char* text; pm::ini::Changes changes; const char* want; };
+    const PatchRow rows[] = {
+        { "# PushMPC\r\n[PushMPC]\r\nSmoother = x4   ; note\r\nEnable=1 ; on\r\nUnknownKey=keep\r\n", { { "Enable", "0" } }, "# PushMPC\r\n[PushMPC]\r\nSmoother = x4   ; note\r\nEnable=0 ; on\r\nUnknownKey=keep\r\n" },
+        { "smoother=3\nSMOOTHER=5\n; c\nDedup=1", { { "Smoother", "4" }, { "Dedup", std::nullopt }, { "MlModels", "/a ; b" } }, "smoother=4\nSMOOTHER=4\n; c\nMlModels=\"/a ; b\"\n" },
+        { "MlModels=\"/a ; b\" ; note\nSmoother = x4\n", { { "MlModels", "/c" }, { "Smoother", "x4" } }, "MlModels=/c ; note\nSmoother = x4\n" },
+    };
+    for (const PatchRow& r : rows) {
+        const std::string got = pm::ini::Patch(r.text, r.changes);
+        auto want = ParseIni(r.text);
+        for (const auto& [k, v] : r.changes) { if (v) want[LowerAscii(k)] = *v; else want.erase(LowerAscii(k)); }
+        CHECK(got == r.want && ParseIni(got) == want, "ini patch row %d: [%s]", int(&r - rows), got.c_str());
+    }
+    pm::Settings six = pm::ini::Read("# mine\nCustomKey=1\nSmoother=x4 ; hand\n"); six.smoother = 6;
+    const std::string saved = pm::ini::Patched("# mine\nCustomKey=1\nSmoother=x4 ; hand\n", six);
+    CHECK(pm::ini::Read(saved) == six && saved.rfind("# mine\nCustomKey=1\nSmoother=6 ; hand\n", 0) == 0, "ini patch of settings reads back: [%s]", saved.c_str());
+    // players read settings.ini again when it changed (live 1:1 with the app), a same-size save within one clock tick too: this
+    // scratch file's time is set back to the first save's, as two saves in one tick leave it
+    const std::string live = (std::filesystem::temp_directory_path() / "pm-ini-reread.ini").string();
+    pm::ini::Replace(live, "Smoother=4\n"); const auto tick = std::filesystem::last_write_time(live); const std::string first = pm::ini::Get(live, "Smoother");
+    pm::ini::Replace(live, "Smoother=6\n"); std::filesystem::last_write_time(live, tick); const std::string second = pm::ini::Get(live, "Smoother");
+    // one load = one version: the app saves another version while the load looks keys up (the source writes it after its first read)
+    const char* kWas = "Enable=0\nSmoother=4\nDedup=0\n";
+    int reads = 0;
+    const pm::Settings loaded = pm::ini::Load([&] { pm::ini::Replace(live, reads++ ? "Enable=1\nSmoother=16\nDedup=1\n" : kWas); return pm::ini::Current(live); });
+    std::filesystem::remove(live);
+    CHECK(first == "4" && second == "6", "ini re-read: %s then %s", first.c_str(), second.c_str());
+    CHECK(loaded == pm::ini::Read(kWas), "one load, one version: Enable %d Smoother %d Dedup %d", int(loaded.enable), int(loaded.smoother), int(loaded.dedup));
     CHECK(ResolveSettingsIni("", "/home/u") == "/home/u/.config/pushmpc/settings.ini", "ini home");
     CHECK(ResolveSettingsIni("/x/cfg", "/home/u") == "/x/cfg/pushmpc/settings.ini", "ini xdg");
     CHECK(ResolveSettingsIni("relative", "/home/u") == "/home/u/.config/pushmpc/settings.ini", "relative XDG ignored (spec)");

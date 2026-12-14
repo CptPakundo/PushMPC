@@ -1,9 +1,7 @@
 // pushmpc.Enhance: settings and folders on every OS, for the portable backend (the nvidia backend keeps R1's own
 // Windows code in pushmpc_vs.cpp / autopick.h).
 //   Settings  Windows: HKCU\Software\PushMPC (the values MPC-HC's filter writes: Enable, Smoother, ...).
-//             Linux, macOS: $XDG_CONFIG_HOME/pushmpc/settings.ini, else ~/.config/pushmpc/settings.ini; the same names
-//             as keys ("Smoother=4"), any section, case-insensitive, # and ; comments
-//             (a line of its own, or behind a value after a space; a value in quotes is taken as it stands).
+//             Linux, macOS: settings.ini (platform/store/ini.h: where it is, how it reads and is patched).
 //   Logs      Windows: %LOCALAPPDATA%\PushMPC\logs (vslog.h). Linux: $XDG_STATE_HOME/pushmpc/logs, else
 //             ~/.local/state/pushmpc/logs. macOS: ~/Library/Logs/PushMPC. PUSHMPC_VS_LOG_DIR overrides it everywhere.
 // The resolvers are pure functions (portable_test checks them on any OS); the readers touch the OS.
@@ -18,6 +16,7 @@
 #include "../../../logic/settings/settings_abi.h"   // PM_SMOOTHER_AUTO
 #include "../../../logic/settings/unlocks.h"   // the unlocks' names and switch rules (every OS)
 #include "../../../platform/store/policy_files.h"   // Bind: the settings.ini loader binds the Auto policy set (registry.h's LoadSettings binds itself)
+#include "../../../platform/store/ini.h"       // settings.ini: where it is, how it reads (every OS compiles it)
 #ifdef _WIN32
 #include <windows.h>
 #include "../../../engine/include/pushmpc/pm_root.h"   // registry root and subkeys from the names table
@@ -27,43 +26,7 @@
 
 namespace pmvs {
 
-inline std::string LowerAscii(std::string s) { for (auto& c : s) c = char(std::tolower(static_cast<unsigned char>(c))); return s; }
-inline std::string TrimAscii(const std::string& s)
-{
-    size_t a = 0, b = s.size();
-    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
-    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
-    return s.substr(a, b - a);
-}
-// what stands behind the "=": a value in quotes as it stands, else up to the first ; or # after white space (a comment)
-inline std::string IniValue(const std::string& raw)
-{
-    const std::string v = TrimAscii(raw);
-    if (const size_t q = v.empty() || v[0] != '"' ? std::string::npos : v.find('"', 1); q != std::string::npos) return v.substr(1, q - 1);
-    for (size_t i = 1; i < raw.size(); ++i)
-        if ((raw[i] == ';' || raw[i] == '#') && std::isspace(static_cast<unsigned char>(raw[i - 1]))) return TrimAscii(raw.substr(0, i));
-    return v;
-}
-// key=value lines; keys lower-cased; sections, blank lines and comments skipped; the last value wins
-inline std::map<std::string, std::string> ParseIni(const std::string& text)
-{
-    std::map<std::string, std::string> m;
-    std::istringstream in(text);
-    std::string line;
-    while (std::getline(in, line)) {
-        const std::string t = TrimAscii(line);
-        if (t.empty() || t[0] == '#' || t[0] == ';' || t[0] == '[') continue;
-        const size_t eq = t.find('=');
-        if (eq == std::string::npos) continue;
-        m[LowerAscii(TrimAscii(t.substr(0, eq)))] = IniValue(t.substr(eq + 1));
-    }
-    return m;
-}
-inline std::string ResolveSettingsIni(const std::string& xdgConfigHome, const std::string& home)
-{
-    if (!xdgConfigHome.empty() && xdgConfigHome[0] == '/') return xdgConfigHome + "/pushmpc/settings.ini";
-    return home.empty() ? std::string() : home + "/.config/pushmpc/settings.ini";
-}
+using pm::ini::LowerAscii; using pm::ini::TrimAscii; using pm::ini::ParseIni; using pm::ini::ResolveSettingsIni;   // the store module's (platform/store/ini.h)
 inline std::string ResolvePosixLogDir(const std::string& overrideDir, const std::string& xdgStateHome, const std::string& home, bool mac)
 {
     if (!overrideDir.empty()) return overrideDir;
@@ -72,6 +35,7 @@ inline std::string ResolvePosixLogDir(const std::string& overrideDir, const std:
     return home.empty() ? std::string() : home + "/.local/state/pushmpc/logs";
 }
 inline std::string EnvA(const char* name) { const char* v = std::getenv(name); return v ? std::string(v) : std::string(); }
+inline std::string SettingsIni() { return ResolveSettingsIni(EnvA("XDG_CONFIG_HOME"), EnvA("HOME")); }   // off Windows: this user's settings.ini
 
 // one setting by its registry / ini name ("" when absent)
 inline std::string ReadSetting(const char* name)
@@ -83,14 +47,7 @@ inline std::string ReadSetting(const char* name)
     RegCloseKey(k);
     return v;
 #else
-    static const std::map<std::string, std::string> ini = [] {
-        const std::string path = ResolveSettingsIni(EnvA("XDG_CONFIG_HOME"), EnvA("HOME"));
-        std::ifstream f(path, std::ios::binary);
-        std::stringstream ss; ss << f.rdbuf();
-        return ParseIni(ss.str());
-    }();
-    auto it = ini.find(LowerAscii(name));
-    return it == ini.end() ? std::string() : it->second;
+    return pm::ini::Get(SettingsIni(), name);   // read again when the file changed
 #endif
 }
 
@@ -136,7 +93,7 @@ template <class Get> pm::Settings StoredSettings(Get&& get, pm::stored::Store st
 #ifdef _WIN32
 inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { return pm::LoadSettings(pm::stored::kRegistryTyped, route); }
 #else
-inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { pm::policy_files::Bind(); return StoredSettings(ReadSetting, pm::stored::kIni, route); }
+inline pm::Settings StoredSettings(pm::RouteId route = pm::kRouteCount) { pm::policy_files::Bind(); return pm::ini::Load([] { return pm::ini::Current(SettingsIni()); }, route); }   // one read per load
 #endif
 // this store, then a player's options or a plugin's arguments over it (stored.h WithOptions): opt(name) = the text given or ""
 template <class Opt> pm::Settings SettingsWith(Opt&& opt, pm::RouteId route = pm::kRouteCount, std::string* given = nullptr) { return pm::stored::WithOptions([](pm::RouteId r) { return StoredSettings(r); }, opt, route, given); }

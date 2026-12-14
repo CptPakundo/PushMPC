@@ -41,7 +41,7 @@
     "owner: finding and loading the installed core": 5,
     "owner: frame pacing timer": 5,
     "owner: graphics adapter read": 49,
-    "owner: parsing by hand": 81,
+    "owner: parsing by hand": 73,
     "owner: reading a stored setting by name": 53,
     "owner: reading the PCI vendor id": 33,
     "owner: registry access": 82,

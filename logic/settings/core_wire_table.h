@@ -2,6 +2,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include "eabi_gates.h"
 
 namespace pm { namespace wire {
@@ -60,5 +61,16 @@ inline constexpr Row kRows[] = {
 inline constexpr int kRowCount = 20;
 // the settings member of each row (S = pm::Settings; a template keeps this header free of the filter)
 template <class S> inline constexpr int S::* kMembers[kRowCount] = { &S::nrHdrProtect, &S::fgBorderGuard, &S::fgAntiFlicker, &S::vsrStrength, &S::upscalerSharpness, &S::smartSr, &S::deblur, &S::videoDenoise, &S::hudProtect, &S::vfgFlowRes, &S::vfgHighFlowRes, &S::vfgMixedTiers, &S::vfgFastFallback, &S::flowQuality, &S::nvidiaFlowGrid, &S::amdFlowHalfRes, &S::implHud, &S::implSubtitle, &S::implRife, &S::implNis };
+// the live rows' fills (settings.json fills, apply live): the members and extension bits setSettings alone takes
+inline void CopyLiveFills(PushCoreSettings& to, const PushCoreSettings& from)
+{
+    std::memcpy(&to.hdrCurve, &from.hdrCurve, sizeof(to.hdrCurve));
+    to.extMask = (to.extMask & ~uint32_t(PUSHCORE_EXT_HDR_CURVE)) | (from.extMask & PUSHCORE_EXT_HDR_CURVE);
+    std::memcpy(&to.hdrCurvePeakNits, &from.hdrCurvePeakNits, sizeof(to.hdrCurvePeakNits));
+    std::memcpy(&to.deband, &from.deband, sizeof(to.deband));
+    std::memcpy(&to.debandStrength, &from.debandStrength, sizeof(to.debandStrength));
+    std::memcpy(&to.grainRemoval, &from.grainRemoval, sizeof(to.grainRemoval));
+    std::memcpy(&to.grainStrength, &from.grainStrength, sizeof(to.grainStrength));
+}
 
 } }  // namespace pm::wire
