@@ -110,6 +110,7 @@ scripts/xess-fetch.ps1
 scripts/xess-pin.json
 scripts/dlssg-port-pin.json
 scripts/runtime-pins.json
+scripts/pins.json
 capture/**
 scripts/pushmpc-capture.sh
 scripts/anime-models-pin.json

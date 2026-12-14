@@ -26,6 +26,7 @@ const OUT = {
     psh: 'scripts/pm_players.sh',
     comp: 'pushmpc/include/pushmpc/pm_components.h',   // the component list (schema/components.json, round UPD-2)
     cat: 'logic/components/catalogue.h',   // the same file's whole catalogue + gpu.json's named facts (CM1)
+    pins: 'scripts/pins.json',   // every row with a part: its pinned files, install-root relative (notes-dr-cm3 D8; read by logic/components Resolve)
     js: 'app/ui/pm_names.js',   // the companion app's pages (classic script: PmNames in the page, module.exports in node)
     jsSet: 'app/ui/pm_settings.js',   // the same for the settings table: the player routes, the page's texts per row and its tabs (PmSettings)
 };
@@ -320,8 +321,8 @@ function gpuFacts() {
     const g = JSON.parse(fs.readFileSync(path.join(root, 'schema/gpu.json'), 'utf8')), skip = new Set(['id', 'name', 'vendor', 'first', 'last']);
     return new Set([...g.families, ...g.chips].flatMap((r) => Object.keys(r).filter((k) => !skip.has(k))));
 }
-// a pin file's part: the dotted key path inside the JSON (undefined = absent)
-const pinPart = (pin, key) => key.split('.').reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), JSON.parse(fs.readFileSync(path.join(root, 'scripts', pin), 'utf8')));
+// a pin file's part: the dotted key path inside the JSON ('' = the file itself; undefined = absent)
+const pinPart = (pin, key) => key.split('.').filter(Boolean).reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), JSON.parse(fs.readFileSync(path.join(root, 'scripts', pin), 'utf8')));
 function loadComponents(file) {
     const c = JSON.parse(fs.readFileSync(file || path.join(root, 'schema/components.json'), 'utf8')), E = c.enums, K = c.catalogue, facts = gpuFacts();
     const fail = (r, what) => { throw new Error(`components.json ${(r && r.id) || '?'}: ${what}`); };
@@ -343,8 +344,11 @@ function loadComponents(file) {
             slots.add(r.rollback);
         } else {
             const s = r.source || {}, a = r.applies || {};
-            if (!(s.pin && s.key && fs.existsSync(path.join(root, 'scripts', s.pin)) && pinPart(s.pin, s.key) !== undefined))
+            if (!(s.pin && typeof s.key === 'string' && fs.existsSync(path.join(root, 'scripts', s.pin)) && pinPart(s.pin, s.key) !== undefined))
                 fail(r, `source ${JSON.stringify(r.source)} is not a scripts/ pin file + key`);
+            const m = 'part' in s ? pinPart(s.pin, `${s.key}.${s.part}`) : null;   // a member map: {name: [zip member or url, 'SHA-256 size']}, not empty
+            if ('part' in s && !(m && typeof m === 'object' && Object.keys(m).length && Object.values(m).every((v) => Array.isArray(v) && typeof v[0] === 'string' && /^[0-9A-F]{64} \d+$/.test(v[1]))))
+                fail(r, `part '${s.part}' names no member map of '${s.key}'`);
             if (!K.provision.includes(r.provision)) fail(r, `provision '${r.provision}' not in catalogue.provision`);
             for (const k of Object.keys(a)) if (!['fact', 'package', 'unlocks'].includes(k)) fail(r, `applies.${k} is not a selector`);
             const named = [a.fact && a.fact.split('=')[0], ...(a.unlocks || []).filter((u) => u.startsWith('@')).map((u) => u.slice(1))].filter(Boolean);
@@ -389,8 +393,26 @@ function loadComponents(file) {
     }
     for (const r of c.components.filter((x) => !isRelease(x)))
         if (named.get(r.id) !== 1) fail(r, 'is not named by exactly one upstream entry of its pin');
+    // the pinned files of every row with a part (read.md D8, D-c; OUT.pins): an archive object (url + pin) gives the row's url/sha256/size and
+    // its members' from; else each member's url. Rels: folder/<name>; an override row's = the owner's table key of that file name ({vendor} =
+    // the row's one package), so an override swaps only owner files (O3). No file is claimed by two rows.
+    const claimed = new Map(), hs = (t) => ({ sha256: t.split(' ')[0], size: Number(t.split(' ')[1]) });
+    c.pinRows = {};
+    for (const r of c.components.filter((x) => !isRelease(x) && 'part' in x.source)) {
+        const { pin, key, part } = r.source, arc = pinPart(pin, key), o = c.components.find((x) => x.id === r.overrides);
+        const tbl = o && o.table && (r.applies.package || []).length === 1 ? pinPart(o.table.pin, o.table.key.replace('{vendor}', r.applies.package[0])) : null;
+        const rel = (name) => { if (!o) return `${r.folder}/${name}`; const k = Object.keys(tbl || {}).filter((x) => x.split('/').pop() === name); return k.length === 1 ? `${o.folder}/${k[0]}` : fail(r, `${name} is not one file of ${o.id}'s table`); };
+        const row = arc.url && arc.pin ? { url: arc.url, ...hs(arc.pin), files: [] } : { files: [] };
+        for (const [name, [at, p]] of Object.entries(pinPart(pin, `${key}.${part}`))) {
+            const f = { rel: rel(name), ...(row.url ? { from: at } : { url: at }), ...hs(p) };
+            if (claimed.has(f.rel)) fail(r, `rows '${claimed.get(f.rel)}' and '${r.id}' claim one file ${f.rel}`);
+            claimed.set(f.rel, r.id); row.files.push(f);
+        }
+        c.pinRows[r.id] = row;
+    }
     return c;
 }
+const genPins = (c) => `${JSON.stringify({ about: 'GENERATED by schema/gen.js from schema/components.json and its pin files - do not edit; edit those and regenerate.', ...c.pinRows }, null, 2)}\n`;
 
 // A release.json (parsed) against the entry contract: "" = valid, else the first problem. Every entry names a listed
 // component; a vendor-variant unit has one entry per vendor; hashes are 64 hex; files = [{path, sha256, size}].
@@ -449,7 +471,7 @@ function genCatalogueH(c) {
     const val = (v) => (v === true ? '1' : v === false || v === 0 || v === '' ? null : String(v));
     const facts = [...g.families.flatMap((f, i) => Object.entries(f).filter(([k, v]) => !skip.has(k) && val(v)).map(([k, v]) => `    { ${i}, "", ${q(k)}, ${q(val(v))} },`)),
         ...g.chips.flatMap((ch) => Object.entries(ch).filter(([k, v]) => !skip.has(k) && val(v)).map(([k, v]) => `    { -1, ${q(ch.name)}, ${q(k)}, ${q(val(v))} },`))];
-    const src = (r) => (isRelease(r) ? 'release' : `pin:${r.source.pin}#${r.source.key}`);
+    const src = (r) => (isRelease(r) ? 'release' : `pin:${r.source.pin}#${[r.source.key, r.source.part].filter(Boolean).join('.')}`);   // the path AT the member map
     const prov = (r) => (isRelease(r) ? (r.install === 'required' ? 'required' : 'offer') : r.provision);
     return [`// ${CHEAD}`, '// The component catalogue (CM1): every row of schema/components.json in apply order, and the named facts its applies',
         '// selectors read (every schema/gpu.json family / chip column; a chip row wins over its family\'s). Read by logic/components/components.h.',
@@ -468,7 +490,7 @@ function genCatalogueH(c) {
 
 function generate(j, p = loadPlayers(), c = loadComponents()) {
     return { [OUT.h]: genH(j), [OUT.ps1]: genPs1(j), [OUT.sh]: genSh(j), [OUT.ch]: genC(j), [OUT.cmake]: genCmake(j),
-        [OUT.ph]: genPlayersH(p), [OUT.pps1]: genPlayersPs1(p), [OUT.psh]: genPlayersSh(p), [OUT.comp]: genComponentsH(c), [OUT.cat]: genCatalogueH(c), [OUT.js]: genJs(j) };
+        [OUT.ph]: genPlayersH(p), [OUT.pps1]: genPlayersPs1(p), [OUT.psh]: genPlayersSh(p), [OUT.comp]: genComponentsH(c), [OUT.cat]: genCatalogueH(c), [OUT.pins]: genPins(c), [OUT.js]: genJs(j) };
 }
 
 // ---- settings table (schema/settings.json): a descriptor array plus four templates over the settings struct type

@@ -24,7 +24,7 @@ inline constexpr Item kCatalogue[] = {
     { "helixsr-fg", Type::Engine, Provision::Auto, "runtime", "hlxFg", "", "HelixFg", "pin:runtime-pins.json#HelixSR.parts.Fg", true, "runtime/runtime_local/community/helixsr", "" },
     { "helixsr-fsr4lite", Type::Engine, Provision::Auto, "runtime", "hlxFsr4=1", "", "HlxFsr4", "pin:runtime-pins.json#HelixSR.parts.Fsr4Lite", true, "runtime/runtime_local/community/helixsr", "" },
     { "helixsr-fsr4full", Type::Engine, Provision::Auto, "runtime", "hlxFsr4=2", "", "HlxFsr4", "pin:runtime-pins.json#HelixSR.parts.Fsr4Full", true, "runtime/runtime_local/community/helixsr", "" },
-    { "fsr-sdk", Type::Engine, Provision::Auto, "runtime", "", "AMD", "Fsr4Int8", "pin:runtime-pins.json#FidelityFX", false, "", "runtime" },
+    { "fsr-sdk", Type::Engine, Provision::Auto, "runtime", "", "AMD", "Fsr4Int8", "pin:runtime-pins.json#FidelityFX.files", false, "", "runtime" },
 };
 inline constexpr const char* kPinsFolder = "filter";   // the pin files' folder (components.json pins)
 // family >= 0: that family's row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)

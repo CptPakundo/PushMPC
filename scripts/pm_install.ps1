@@ -681,7 +681,7 @@ function Get-UserChoices {
     $c -join ','
 }
 function Test-ComponentPicked([string]$id) { [bool]@((Get-ComponentPlan).want | Where-Object id -eq $id).Count }
-# the wanted rows' parts, by their pin key's last name (helixsr-* -> Fg, Fsr4Lite, Fsr4Full), in catalogue order
+# the wanted rows' parts, by the last name of their member map (source "pin:<pin>#<key>.<part>"; helixsr-* -> Fg, Fsr4Lite, Fsr4Full), in catalogue order
 function Get-WantedParts([string]$like) { @((Get-ComponentPlan).want | Where-Object id -like $like | ForEach-Object { ($_.source -split '\.')[-1] }) }
 function Add-XessSdk([string]$dest) {
     if (-not (Test-ComponentPicked 'xess')) { return }
