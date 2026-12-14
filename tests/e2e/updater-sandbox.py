@@ -200,6 +200,7 @@ def own_record(how, own_lav):   # row j: what uninstall leaves is what was there
         write(os.path.join(INS, 'vlc', 'pushmpc-vlc.ps1'), b'param($Action, $PluginDir) [IO.File]::WriteAllText("$PluginDir.back", $Action)')   # a stand-in for VLC's own installer
         write(os.path.join(INS, 'pmml', 'ort', 'x.txt' if own_lav else 'manifest.txt'), b'component=pmml\\ort\n')
         write(os.path.join(INS, 'components-state.keep'), b'foreign')   # not ours: the uninstall removes only the files PushMPC writes
+        write(os.path.join(INS, 'pending.json.tmp'), b'[')   # ours: the updater's write of pending.json, stopped before its rename
         damage(); r = script(*[a for a in flags if a not in ('install', '-NoVlc')], 'uninstall', ps1=os.path.join(fd, 'pushmpc-install.ps1')); rcs.append(r.returncode)
         end, svp = listed(), how == 'cut'   # a cut file still names SVP's entry; otherwise nobody knows who switched it off: it stays off, and Setup says so
         if not svp: was = [tuple(('Disabled', '0x1') if x == ('Disabled', '0x0') and 'VapourSynth' in str(e) else x for x in e) for e in was]

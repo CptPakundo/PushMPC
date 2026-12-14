@@ -86,6 +86,7 @@ $PmInstallFiles = @(
     'state.json.new'
     'pending.json'
     'pending.json.new'
+    'pending.json.tmp'
     'auto-plan.json'
     'recheck-declined.txt'
     'components-state.json'
