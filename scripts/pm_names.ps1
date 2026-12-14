@@ -123,6 +123,8 @@ $PmShipFiles = @(
 $PmShipBuilt = [ordered]@{
     'PushMP.exe' = 'app\host'
 }
+# the programs of the filter unit that run from the install root (names.json ship.root): the stage writes them as root=
+$PmShipRoot = @('PushMpcUpdater.exe', 'PushMP.exe')
 $PmEnvNames = @(
     'PUSHMPC_AB_SWAP'
     'PUSHMPC_ANIME_SR_STREAM'

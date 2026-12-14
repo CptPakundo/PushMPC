@@ -1108,7 +1108,9 @@ function Invoke-Stage {
         if ($p) { Copy-Item -LiteralPath $p[0] (Join-Path $StageDir $PmShipFolder); Join-Path $StageDir "$PmShipFolder\$n" } else { Warn "$n is not built (no -Built file, nothing at $def): this stage does not carry it" }
     })
     Invoke-CodeSign (@((Join-Path $f 'PushMpcFilter.ax'), (Join-Path $f 'PushMpcExit.dll'), (Join-Path $f 'PushMpcUpdater.exe')) + $progs)
-    Write-Manifest $f @{ component = 'filter'; version = $filterVersion; repo = $PushMpcRepo; clsid = $FilterClsid }
+    # root = the programs the updater keeps at <InstallDir>\ (pm_names.ps1 $PmShipRoot); written again below when the mpv builds join
+    $filterKeys = @{ component = 'filter'; version = $filterVersion; repo = $PushMpcRepo; clsid = $FilterClsid; root = $PmShipRoot -join '|' }
+    Write-Manifest $f $filterKeys
     Copy-Item $CoreDll $c
     $preflight = Join-Path (Split-Path $CoreDll) 'pushcore_hip_preflight.exe'   # the AMD HIP self-test child (RX 9000 NR)
     if (Test-Path $preflight) { Copy-Item $preflight $c }
@@ -1159,7 +1161,7 @@ function Invoke-Stage {
             ConvertTo-Json | Set-Content -LiteralPath (Join-Path $f 'mpvbuild.json') -Encoding ASCII
         $ni = Join-Path $repo 'mpvnative\install\pushmpc-native.ps1'; if (Test-Path -LiteralPath $ni) { Copy-Item -LiteralPath $ni $f }
         Copy-Item -LiteralPath $MpvBuildZip (Join-Path $StageDir (Split-Path $MpvBuildZip -Leaf))
-        Write-Manifest $f @{ component = 'filter'; version = $filterVersion; repo = $PushMpcRepo; clsid = $FilterClsid }
+        Write-Manifest $f $filterKeys
         Info "PushMPC's mpv build: $(Split-Path $MpvBuildZip -Leaf) (an optional download; mpvbuild.json in the filter component)"
     }
     if ($MpvBuildArm64Zip -and (Test-Path -LiteralPath $MpvBuildArm64Zip) -and $MpvBuildArm64Url) {
@@ -1168,7 +1170,7 @@ function Invoke-Stage {
             ConvertTo-Json | Set-Content -LiteralPath (Join-Path $f 'mpvbuild-arm64.json') -Encoding ASCII
         $ni = Join-Path $repo 'mpvnative\install\pushmpc-native.ps1'; if (Test-Path -LiteralPath $ni) { Copy-Item -LiteralPath $ni $f }
         Copy-Item -LiteralPath $MpvBuildArm64Zip (Join-Path $StageDir (Split-Path $MpvBuildArm64Zip -Leaf))
-        Write-Manifest $f @{ component = 'filter'; version = $filterVersion; repo = $PushMpcRepo; clsid = $FilterClsid }
+        Write-Manifest $f $filterKeys
         Info "PushMPC's mpv build for Windows on Arm: $(Split-Path $MpvBuildArm64Zip -Leaf) (mpvbuild-arm64.json in the filter component)"
     }
     Step 'Staged'

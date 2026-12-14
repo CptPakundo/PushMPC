@@ -34,7 +34,11 @@ APPS = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\PushMPC'   # read o
 ctypes.windll.kernel32.SetErrorMode(0x8003)   # no error boxes for us or the updater's children
 os.environ.update(PUSHMPC_TEST_GPU='10DE:2B85:test GPU', PUSHMPC_DISABLE_XESSFG='1', PUSHMPC_DISABLE_XESSSR='1')   # every script run, the updater's too
 sha = lambda b: hashlib.sha256(b).hexdigest().upper()
+has = lambda p: open(p, 'rb').read() if os.path.exists(p) else None
 fails = []
+NAMES = json.load(open(os.path.join(REPO, 'schema', 'names.json'), encoding='utf-8'))
+VAL = {e['id']: e['value'] for g in NAMES['groups'].values() for e in g}
+APP, ROOTS = VAL['kAppExeWin'], [VAL[i] for i in NAMES['ship']['root']]   # the companion app; the programs run from the install root (names.json ship.root)
 
 def build_stubs():
     vs = subprocess.run([os.path.expandvars(r'%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe'), '-latest', '-products', '*',
@@ -44,6 +48,7 @@ def build_stubs():
           f'cl /nologo /O1 /LD "{SRC}\\fakefilter.c" /Fe:filter-bad.ax /link /NOLOGO ole32.lib /EXPORT:DllGetClassObject',
           f'cl /nologo /O1 /LD /DPUSHCORE_BUILD /I"{inc}" "{SRC}\\fakecore.c" /Fe:pushcore.dll']
     write(os.path.join(STUBS, 'dep.c'), b'__declspec(dllexport) int dep(void) { return 1; }'); write(os.path.join(STUBS, 'use.c'), b'int dep(void); __declspec(dllexport) int use(void) { return dep(); }')
+    write(os.path.join(STUBS, 'app.c'), b'__declspec(dllimport) void __stdcall Sleep(unsigned long); int main(void) { Sleep(120000); return 0; }'); cl.append('cl /nologo /O1 app.c /Fe:app.exe')   # the companion app's stand-in: it runs, bounded
     for d in ('pm-driver', 'pm-part', 'vcruntime999'): cl += [f'cl /nologo /LD dep.c /Fe:{d}.dll', f'cl /nologo /LD use.c {d}.lib /Fe:needs-{d}.dll']   # rows h, i: pm-*.dll itself is never installed
     bat = os.path.join(STUBS, 'b.cmd')
     open(bat, 'w').write(f'@call "{vs}\\VC\\Auxiliary\\Build\\vcvars64.bat" >nul || exit /b 1\n' + ''.join(c + ' || exit /b 1\n' for c in cl))
@@ -53,13 +58,14 @@ def build_stubs():
 def unit_files(unit, ver, bad, setup=False):
     f = {'unit.txt': f'{unit} {ver}\n'.encode()}
     if setup and unit == 'filter': f['PushMpcUpdater.exe'] = open(EXE, 'rb').read()   # a release's filter carries the updater
+    if setup and unit == 'filter': f.update({VAL[i]: open(os.path.join(STUBS, 'app.exe'), 'rb').read() + ver.encode() for i in NAMES['ship']['built']})   # and the built programs (names.json ship.built), one copy per version
     if unit == 'filter': f['PushMpcFilter.ax'] = open(os.path.join(STUBS, f'filter-{"bad" if bad else "good"}.ax'), 'rb').read()
     if unit == 'core': f['pushcore.dll'] = open(os.path.join(STUBS, 'pushcore.dll'), 'rb').read()
     return f
 
-def put(d, unit, ver, bad=False, setup=False):   # a unit's files and its manifest in folder d
+def put(d, unit, ver, bad=False, setup=False):   # a unit's files and its manifest in folder d (a release's filter: root= as the stage writes it)
     files = unit_files(unit, ver, bad, setup)
-    for p, b in {**files, 'manifest.txt': manifest(unit, ver, files)}.items(): write(os.path.join(d, p), b)
+    for p, b in {**files, 'manifest.txt': manifest(unit, ver, files, f'root={"|".join(ROOTS)}\n' if setup and unit == 'filter' else '')}.items(): write(os.path.join(d, p), b)
 
 def manifest(unit, ver, files, extra=''):   # plexnative names a downloaded package: its cleanup is part of the per-unit step
     extra += f'package={unit}-cache.bin\n' if unit == 'plexnative' else ''
@@ -93,7 +99,7 @@ def runtime_stubs():   # after build_stubs: the package's copy and the offline o
     os.makedirs(os.path.join(WORK, 'scripts')); scripts(os.path.join(WORK, 'scripts'))
 def scripts(d, ov=None, vc=None):   # the installer script and the files it reads (as Invoke-Package copies them); the copied pins carry OV
     os.makedirs(d, exist_ok=True)
-    for n in json.load(open(os.path.join(REPO, 'schema', 'names.json'), encoding='utf-8'))['ship']['files']: shutil.copy(os.path.join(REPO, 'scripts', n), d)   # the ship list, flat
+    for n in NAMES['ship']['files']: shutil.copy(os.path.join(REPO, 'scripts', n), d)   # the ship list, flat
     json.dump(dict(PINS, overlay={OVR: ov or OV}, VcRuntime=vc or PINS['VcRuntime']), open(os.path.join(d, 'runtime-pins.json'), 'w'))
 RTE = {'name': 'runtime', 'vendor': 'NVIDIA', 'format': 'veyra-package', 'url': 'https://github.com/stub/stub/releases/download/stub/stub.zip'}   # the package of the stub runtimes
 def stage(ver, bad):   # an unpacked release: the installer script and the two files it reads beside filter\ core\ runtime\
@@ -134,6 +140,10 @@ def holding(run):   # run() while a process holds the installed core's dll (a pl
     h.stdout.readline()
     try: return run()
     finally: h.stdin.close(); h.wait()
+def app_open(run):   # run() while the app's root copy runs as Setup left it (its stand-in), stopped by its own handle after
+    h = subprocess.Popen([os.path.join(INS, APP)], creationflags=0x08000000)
+    try: return run()
+    finally: h.kill(); h.wait()
 
 def refused(case, r, st0, left):   # an apply refused in use: exit 1 naming the holder, status as before, nothing left pending or staged
     left = [k for k, v in {**st0, **reg()}.items() if reg().get(k) != st0.get(k)] + [p for p in left if os.path.exists(p)]
@@ -230,7 +240,6 @@ def ms_files(part):   # row i: 'i-update' = the update that waits for the file, 
         for p, b in (at or {}).items(): write(os.path.join(os.path.dirname(os.path.join(INS, 'runtime', rel)), p), b)
         scripts(os.path.join(INS, 'filter'), pins, vc)
         return os.path.join(os.path.dirname(os.path.join(INS, 'runtime', rel)), 'vcruntime999.dll')
-    has = lambda p: open(p, 'rb').read() if os.path.exists(p) else None
     write(os.path.join(WORK, 'vc', 'need.dll'), need); row = dict(OV, url='file:///' + os.path.join(WORK, 'vc', 'need.dll').replace('\\', '/'), pin=f'{sha(need)} {len(need)}')
     keep, RTE['overlay'] = RTE['overlay'], f'{rel} {row["pin"]}'; fd = feed('3.0.0', ('core',), None, True); rj = os.path.join(fd, 'release.json')
     try:
@@ -322,7 +331,7 @@ try:
         if mode == 'tamper':
             st = os.path.join(INS, 'staging', f'plexnative-{ver}', 'unit.txt'); b = bytearray(open(st, 'rb').read()); b[0] ^= 1; write(st, bytes(b))
         before, log0, apps0 = tree(), os.path.getsize(os.path.join(INS, 'logs', 'updater.log')) if os.path.exists(os.path.join(INS, 'logs', 'updater.log')) else 0, reg(key=APPS)
-        r = script('update', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-AllowUnsigned', '-Xess', 'No') if mode == 'script' else (holding(setup) if newer else setup()) if mode == 'setup' else None
+        r = script('update', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-AllowUnsigned', '-Xess', 'No') if mode == 'script' else (holding(setup) if newer else app_open(setup) if case == 'f' and os.path.exists(os.path.join(INS, APP)) else setup()) if mode == 'setup' else None
         expect(case, f'apply exit {rc}', (r.returncode if r else upd('--apply', fd)) == rc)
         if r and 'DisplayName' not in apps0: print(f'{case} NOT ASSERTED --no-register (no Apps entry in this hive)')
         elif r: expect(case, '-NoRegister reached the updater: the Apps entry kept its version and size', reg(key=APPS) == apps0)
@@ -344,7 +353,12 @@ try:
         else: expect(case, 'staying units: Failed value cleared, package cleaned', 'plexnative' not in reg(r'\Failed') and not os.path.exists(pkg))
         if case in 'adef': expect(case, f'runtime has the overlay ({OV["url"]}), its pin in the manifest, fetched once', overlay_ok())
         if case == 'a': upd('--check', fd); expect(case, f'a second automatic run: up to date ("{reg().get("Message")}")', reg().get('Status') == 'UpToDate')
-        if case == 'f': expect(case, 'a re-run: the runtime is current', f'@@info|runtime {pin["Version"]} (subset {pin["Subset"]}) is already installed' in out)
+        if case == 'f':
+            expect(case, 'a re-run: the runtime is current', f'@@info|runtime {pin["Version"]} (subset {pin["Subset"]}) is already installed' in out)
+            a, old = os.path.join(INS, APP), os.path.join(INS, re.sub(r'(\.[^.]*)$', r'.old\1', APP)); new = unit_files('filter', ver, None, True)[APP]
+            expect(case, f'root copy {APP}: Setup while it runs (exit {r.returncode}) leaves it equal to the new filter copy', r.returncode == 0 and has(a) == has(os.path.join(INS, 'filter', APP)) == new)
+            os.path.exists(a) and os.remove(a); r2 = setup()
+            expect(case, f'root copy {APP}: a repair with every unit installed (exit {r2.returncode}) makes the missing one, no {os.path.basename(old)} left', r2.returncode == 0 and has(a) == new and not os.path.exists(old))
         if mode == 'script':
             r = script('prepare-runtime', '-ReleaseManifest', os.path.join(fd, 'release.json'), '-Xess', 'No', '-Machine'); expect(case, 'a re-run: prepare-runtime says current', '@@result|current=1' in r.stdout)
         if bad and mode != 'setup':

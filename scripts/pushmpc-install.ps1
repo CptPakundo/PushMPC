@@ -1298,7 +1298,8 @@ switch ($Action) {
                 } catch { }
             }
         }
-        foreach ($u in @($rootUpd, (Join-Path $InstallDir 'PushMpcUpdater.old.exe'))) { if ((Test-Path $u) -and -not $DryRun) { Remove-Item $u -Force -ErrorAction SilentlyContinue } }
+        # the programs run from the install root (pm_names.ps1 $PmShipRoot) and what an update renamed of them (<stem>.old<ext>)
+        foreach ($u in @($PmShipRoot | ForEach-Object { $_; $_ -replace '(\.[^.]*)$', '.old$1' })) { $p = Join-Path $InstallDir $u; if ((Test-Path $p) -and -not $DryRun) { Remove-Item $p -Force -ErrorAction SilentlyContinue } }
         if (-not $NoRegister -and -not $DryRun -and (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PushMPC')) {
             Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PushMPC' -Recurse -Force; Info 'Windows Apps entry removed'
         }

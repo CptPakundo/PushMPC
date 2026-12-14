@@ -606,9 +606,9 @@ int SelfTestCore(const std::wstring& dll, const std::wstring& runtimeRoot = L"")
 // is unknown). 0 no fault; 29 one; 30 no manifest or no list file. Loaded, not exercised: a fault that shows only in a playback
 // session is not seen here.
 using Names = std::set<std::wstring>;
-Names ManifestList(const Manifest& m, const char* key) {   // a |-separated manifest key, lower case
+Names ManifestList(const Manifest& m, const char* key, bool lower = true) {   // a |-separated manifest key, lower case unless asked
     Names r;
-    const std::wstring v = Lower(Widen(m.get(key)));
+    const std::wstring v = lower ? Lower(Widen(m.get(key))) : Widen(m.get(key));
     for (size_t p = 0; p <= v.size();) {
         const size_t e = (std::min)(v.find(L'|', p), v.size());
         if (e > p) r.insert(v.substr(p, e - p));
@@ -850,6 +850,24 @@ int Kept() {
     return 0;
 }
 
+std::wstring OldName(const std::wstring& n) {   // <stem>.old<ext>: where an update moves a running root program
+    const size_t dot = n.rfind(L'.');
+    return dot == std::wstring::npos ? n + L".old" : n.substr(0, dot) + L".old" + n.substr(dot);
+}
+// The programs a unit runs from the install root (its installed manifest's root=: the updater, the companion app), so an open one
+// never holds the unit's folder: each root copy is kept equal to the unit's (a missing one is made). A running exe can be renamed,
+// not overwritten: the old one moves to OldName (deleted at the next start), the copy goes in, a failed copy moves it back.
+void SyncRootCopies() {
+    for (auto& r : kUnits) for (auto& n : ManifestList(ReadManifest(UnitDir(r)), "root", false)) {
+        const std::wstring src = JoinPath(UnitDir(r), n), dst = JoinPath(InstallDir(), n), old = JoinPath(InstallDir(), OldName(n));
+        if (!FileExists(src) || FilesEqual(src, dst)) continue;
+        DeleteFileW(old.c_str());
+        if (FileExists(dst)) MoveFileExW(dst.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING);
+        if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) Log::Write(n + L" at the install root replaced by the " + Widen(r.id) + L" unit's copy");
+        else { Log::Write(n + L" at the install root could not be replaced (" + Format(L"%lu", GetLastError()) + L")"); MoveFileExW(old.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING); }
+    }
+}
+
 int Apply() {
     std::vector<Pending> pend = ReadPending();
     const std::wstring pending = Dir(pm::install_root::kPendingJson);
@@ -936,17 +954,9 @@ int Apply() {
         const std::wstring dir = UnitDir(r);
         kept += (kept.empty() ? L"" : L" and ") + Widen(r.id) + (res.outcome == update::Outcome::RolledBack ? L" " + Widen(s.version) : L"");
         Log::Write(L"installed " + Widen(r.id) + L" " + Widen(s.version));
-        // the updater updates itself from the unit that ships it (a running exe can be renamed, not overwritten)
-        const std::wstring newUpd = JoinPath(dir, kUpdaterExe), rootUpd = JoinPath(InstallDir(), kUpdaterExe);
-        if (FileExists(newUpd) && !FilesEqual(newUpd, rootUpd)) {
-            std::wstring old = JoinPath(InstallDir(), L"PushMpcUpdater.old.exe");
-            DeleteFileW(old.c_str());
-            if (FileExists(rootUpd)) MoveFileExW(rootUpd.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING);
-            if (CopyFileW(newUpd.c_str(), rootUpd.c_str(), FALSE)) Log::Write(L"updater replaced by the new release's copy");
-            else MoveFileExW(old.c_str(), rootUpd.c_str(), MOVEFILE_REPLACE_EXISTING);
-        }
         dropPackage(dir);
     }
+    SyncRootCopies();   // every apply that got here, a repair with nothing staged too
     for (int i : res.cleared) RegDeleteKeyValueW(HKEY_CURRENT_USER, FailedKey().c_str(), Widen(kUnits[i].id).c_str());   // what passed here is no longer held
     DeleteFileW(pending.c_str());
     if (res.outcome == update::Outcome::RolledBack) {
@@ -1182,8 +1192,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     SetUserAgent(L"PushMpcUpdater/" PUSHMPC_UPDATER_VERSION_W);
     Log::Open(JoinPath(Dir(L"logs"), L"updater.log"));
-    // leftovers of a self-update
-    DeleteFileW(JoinPath(InstallDir(), L"PushMpcUpdater.old.exe").c_str());
+    // leftovers of a root copy's update (the renamed old program, once it has closed)
+    for (auto& r : kUnits) for (auto& n : ManifestList(ReadManifest(UnitDir(r)), "root", false)) DeleteFileW(JoinPath(InstallDir(), OldName(n)).c_str());
 
     if (g.command == L"--status") {
         for (auto n : { L"Status", L"Message", L"AvailableVersion", L"LatestVersion", L"InstalledVersion", L"LastCheck", L"LastApply", L"Channel", L"FeedUrl" })
