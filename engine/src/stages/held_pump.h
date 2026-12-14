@@ -30,6 +30,7 @@ public:
     };
     void reads(Reads on) { on_ = std::move(on); }
     int pump(bool final, bool noRead = false, bool deadlineOnly = false);
+    void detectorRead(uint64_t upTo = UINT64_MAX);   // the disarmed route's test results up to upTo, in source order
     // what the route's gates read (HeldRoute::Reads), taken at each ask: the gate and warming change while a pump runs
     HeldRoute::Reads routeReads() const;
     // repair mode (VFG, the span stream running): held frames are repaired in place, every source frame goes to the graph with k outputs

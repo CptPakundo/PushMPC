@@ -66,6 +66,7 @@
 #include "pushmpc/hud_scene.h"
 #include "engine/src/frame_spans.h"   // the span block's rule (SpanFault)
 #include "routes/vapoursynth/third_party/pushfps-portable/include/veyra/pipeline/PushOverlay.h"   // subtitleZoneFor (SUBZONE)
+#include "engine/tools/warp_adapter.h"   // --adapter warp: the one WARP pick
 
 #define NOMINMAX
 #include <windows.h>
@@ -610,12 +611,11 @@ int wmain(int argc, wchar_t** argv) {
     // --- D3D11 device on the NVIDIA adapter (or --adapter's), as LAV/MPC-VR would have it ---
     const bool warpAdapter = adapterPick == L"warp";
     const bool synthetic = input.rfind(L"synthetic:", 0) == 0;
-    if (warpAdapter) SetEnvironmentVariableW(L"PUSHMPC_TEST_WARP", L"1");   // pushcore's D3D12 side may then take WARP (by LUID)
     ComPtr<IDXGIFactory1> factory;
     CreateDXGIFactory1(IID_PPV_ARGS(&factory));
     ComPtr<IDXGIAdapter1> adapter, best;
     SIZE_T bestMem = 0;
-    if (warpAdapter) { ComPtr<IDXGIFactory4> f4; if (SUCCEEDED(factory.As(&f4))) f4->EnumWarpAdapter(IID_PPV_ARGS(&best)); }
+    if (warpAdapter) best = WarpAdapter();   // warp_adapter.h: pushcore's D3D12 side may then take WARP (by LUID)
     else for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
         DXGI_ADAPTER_DESC1 d{}; adapter->GetDesc1(&d);
         const uint32_t want = adapterPick == L"intel" ? 0x8086u : adapterPick == L"amd" ? 0x1002u : adapterPick == L"any" ? 0u : 0x10DEu;
@@ -1446,14 +1446,14 @@ int wmain(int argc, wchar_t** argv) {
         std::cout << "WARM reopen open " << (again ? "ok" : "FAILED") << std::endl;
         if (again) api->close(again);
         std::ifstream log(logFile, std::ios::binary);
-        size_t prewarmed = 0, coreHit = 0, poolHit = 0;
+        size_t prewarmed = 0, coreHit = 0, coreInit = 0;
         for (std::string l; std::getline(log, l);) {
             prewarmed += l.find("fast start: D3D12 device ready") != std::string::npos;
             coreHit += l.find("ngx-core-cache") != std::string::npos && l.find("event=hit") != std::string::npos;
-            poolHit += l.find("VideoSuperRes ") != std::string::npos && l.find("reused: model already loaded") != std::string::npos;
+            coreInit += l.find("NGX core initialised and kept for the graph") != std::string::npos;
         }
-        warmOk = warmRc == PUSHCORE_OK && again && prewarmed >= 1 && coreHit + poolHit >= 1;
-        std::cout << "WARM prewarm done " << prewarmed << "\nWARM NGX core reused " << coreHit << "\nWARM pool hit " << poolHit << "\nWARM " << (warmOk ? "PASS" : "FAIL") << std::endl;
+        warmOk = warmRc == PUSHCORE_OK && again && prewarmed >= 1 && coreInit == 1 && coreHit == 2;
+        std::cout << "WARM prewarm done " << prewarmed << "\nWARM NGX core reused " << coreHit << "\nWARM NGX init " << coreInit << "\nWARM " << (warmOk ? "PASS" : "FAIL") << std::endl;
     }
     av_frame_free(&decoded); av_packet_free(&pkt);
     avcodec_free_context(&dec); av_buffer_unref(&hwdev); avformat_close_input(&fmt);
