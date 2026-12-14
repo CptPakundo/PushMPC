@@ -15,7 +15,7 @@
 #include <windows.h>
 #include <wincodec.h>
 #include "wic_png.h"   // VRR-W7: the tools' one PNG writer
-#include <dxgi.h>
+#include "../../../platform/gpu/adapter.h"   // the one adapter read
 #include <d3d11.h>
 #include "d3d11_built.h"   // the filter's own shader arrays (engine/shaders/d3d11.cmake)
 #include <wrl/client.h>
@@ -49,21 +49,16 @@ static std::wstring FileVer(const std::wstring& path, const wchar_t* key)
 }
 static void Driver(std::wstring& ver, std::wstring& vendor)
 {
-    IDXGIFactory1* f = nullptr;
-    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&f)))) return;
-    IDXGIAdapter1* a = nullptr;
-    if (SUCCEEDED(f->EnumAdapters1(0, &a))) {   // the primary adapter (the filter reads the one it runs on)
-        DXGI_ADAPTER_DESC1 ad{}; a->GetDesc1(&ad);
-        LARGE_INTEGER umd{};
-        if (SUCCEEDED(a->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd))) {
-            const unsigned v3 = LOWORD(umd.LowPart), v2 = HIWORD(umd.LowPart);
-            ver = ad.VendorId == 0x10DE ? std::format(L"{}.{:02}", (v2 % 10) * 100 + v3 / 100, v3 % 100)
-                                        : std::format(L"{}.{}.{}.{}", HIWORD(umd.HighPart), LOWORD(umd.HighPart), v2, v3);
-        }
-        vendor = ad.VendorId == 0x10DE ? L"NVIDIA" : ad.VendorId == 0x1002 ? L"AMD" : ad.VendorId == 0x8086 ? L"Intel" : L"";
-        a->Release();
+    const std::vector<GpuAdapter> all = GpuAdapters();
+    if (all.empty()) return;
+    const GpuAdapter& a = all.front();   // the primary adapter (the filter reads the one it runs on)
+    if (a.driver) {
+        LARGE_INTEGER umd{}; umd.QuadPart = LONGLONG(a.driver);
+        const unsigned v3 = LOWORD(umd.LowPart), v2 = HIWORD(umd.LowPart);
+        ver = a.vendor == 0x10DE ? std::format(L"{}.{:02}", (v2 % 10) * 100 + v3 / 100, v3 % 100)
+                                 : std::format(L"{}.{}.{}.{}", HIWORD(umd.HighPart), LOWORD(umd.HighPart), v2, v3);
     }
-    f->Release();
+    vendor = a.vendor == 0x10DE ? L"NVIDIA" : a.vendor == 0x1002 ? L"AMD" : a.vendor == 0x8086 ? L"Intel" : L"";
 }
 // P864: a still to draw on (read only), converted to 24-bit BGR; it must be exactly w x h
 static bool LoadPng(const std::wstring& path, std::vector<uint8_t>& bgr, UINT w, UINT h)
@@ -92,10 +87,10 @@ static bool GpuRender(const OsdCb& cb, const std::vector<uint8_t>& atlas, int aw
     if (FAILED(hr)) { warp = true; hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, &ctx); }
     if (FAILED(hr)) { dev = "no D3D11 device"; return false; }
     {
-        ComPtr<IDXGIDevice> xd; ComPtr<IDXGIAdapter> ad; DXGI_ADAPTER_DESC desc{};
-        if (SUCCEEDED(d3d.As(&xd)) && SUCCEEDED(xd->GetAdapter(&ad)) && SUCCEEDED(ad->GetDesc(&desc))) {
+        GpuAdapter ad;
+        if (AdapterOfDevice(d3d.Get(), ad)) {
             dev = warp ? "WARP: " : "hardware: ";
-            for (const wchar_t* p = desc.Description; *p; ++p) dev += char(*p < 128 ? *p : '?');
+            for (const wchar_t c : ad.name) dev += char(c < 128 ? c : '?');
         }
     }
     ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps;

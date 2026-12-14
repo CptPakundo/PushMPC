@@ -6,6 +6,7 @@
 #include <format>
 #include <thread>
 #include "vslog.h"
+#include "../../../platform/gpu/adapter.h"   // the one adapter read
 #include "pushmpc/pushcore_outinfo.h"   // SyncOutputInfo: the one re-read of the output info by its generation
 #include "../../dshow/src/PushMpcNrWire.h"   // HDRC-2d6: pm::GraphPart, the live-only class (DecideReuse: Live)
 
@@ -89,7 +90,7 @@ bool CoreHost::EnsureDevice(uint64_t luid, AdapterPick pick, std::string& err)
         }
         if (ad) {
             hr = D3D11CreateDevice(ad.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, levels, UINT(std::size(levels)), D3D11_SDK_VERSION, &dev, nullptr, &ctx);
-            if (SUCCEEDED(hr)) { DXGI_ADAPTER_DESC1 d{}; ad->GetDesc1(&d); m_deviceName = Narrow(d.Description); m_luid = (uint64_t(uint32_t(d.AdapterLuid.HighPart)) << 32) | d.AdapterLuid.LowPart; }
+            if (SUCCEEDED(hr)) { const pm::GpuAdapter a = pm::GpuAdapterOf(ad.Get()); m_deviceName = Narrow(a.name); m_luid = a.luid; m_vendor = a.vendor; }
         }
     }
     if (FAILED(hr)) {
@@ -123,12 +124,9 @@ bool CoreHost::AdoptDevice(ID3D11Device* dev, std::string& err)
     ctx.As(&m_ctx4);
     m_dev = dev; m_ctx = ctx;
     m_warp = false; m_luid = 0; m_deviceName = "the player's device";
-    ComPtr<IDXGIDevice> dd; ComPtr<IDXGIAdapter> ad;
-    if (SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&dd))) && SUCCEEDED(dd->GetAdapter(&ad))) {
-        DXGI_ADAPTER_DESC d{}; ad->GetDesc(&d);
-        m_deviceName = Narrow(d.Description); m_luid = (uint64_t(uint32_t(d.AdapterLuid.HighPart)) << 32) | d.AdapterLuid.LowPart;
-        m_warp = d.VendorId == 0x1414 && d.DeviceId == 0x8c;
-    }
+    pm::GpuAdapter ad;   // the adapter of the player's device (one read: the quick start reads its vendor)
+    if (pm::AdapterOfDevice(dev, ad)) { m_deviceName = Narrow(ad.name); m_luid = ad.luid; m_warp = ad.vendor == 0x1414 && ad.device == 0x8c; }
+    m_vendor = ad.vendor;
     Log(std::format("D3D11 device adopted: {} (LUID {:016X}){}", m_deviceName, m_luid, m_ctx4 ? "" : ", no ID3D11DeviceContext4 (fences unusable)"));
     return true;
 }
@@ -191,8 +189,7 @@ bool CoreHost::QuickWanted(const PushCoreSettings& ps, std::string& why)
     // PUSHMPC_TEST_QUICK_ANY_GPU=1 (tests only: the stub core on WARP): no GPU and no warm-core condition
     wchar_t anyGpu[8] = {};
     const bool test = GetEnvironmentVariableW(L"PUSHMPC_TEST_QUICK_ANY_GPU", anyGpu, 8) && anyGpu[0] == L'1';
-    ComPtr<IDXGIDevice> dd; ComPtr<IDXGIAdapter> ad; DXGI_ADAPTER_DESC d{};
-    if (!test && (m_warp || !m_dev || FAILED(m_dev.As(&dd)) || FAILED(dd->GetAdapter(&ad)) || FAILED(ad->GetDesc(&d)) || d.VendorId != 0x10DE)) { why = "not an NVIDIA GPU"; return false; }
+    if (!test && (m_warp || !m_dev || m_vendor != 0x10DE)) { why = "not an NVIDIA GPU"; return false; }
     if (ps.multiplier < 2) { why = "no frame generation"; return false; }
     if (ps.fgBackend != PUSHCORE_FG_VFG && ps.fgBackend != PUSHCORE_FG_NVOF && ps.fgBackend != PUSHCORE_FG_FSR) { why = "the frame generation method needs NGX"; return false; }
     if (ps.videoHdr) { why = "RTX Video HDR sets the output signal"; return false; }

@@ -83,6 +83,7 @@ scripts/slang-pin.json
 scripts/pushmpc-capture.ps1
 scripts/pm_names.ps1
 scripts/pm_players.ps1
+scripts/pm_gpu.ps1
 scripts/pm_fetch.ps1
 scripts/test-autoplan.ps1
 scripts/pmml-fetch.ps1
@@ -106,6 +107,7 @@ scripts/cmake-configure.cmd
 cmake/**
 scripts/test-vfg16-mpchc.ps1
 scripts/xess-fetch.ps1
+scripts/xess-pin.json
 scripts/dlssg-port-pin.json
 scripts/runtime-pins.json
 routes/capture/**

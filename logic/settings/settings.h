@@ -25,6 +25,13 @@ template <class E, size_t N> E FromWord(const settings::Word (&list)[N], std::ws
     const settings::Word* w = wire::FindWord(list, int(N), v);
     return w ? E(int(w->v)) : def;
 }
+// what a person reads for a value: the row's say, else its canonical word (schema/settings.json); "" = the list has no such value
+template <size_t N> std::wstring ShownWord(const settings::Word (&list)[N], double v)
+{
+    const auto w = std::find_if(std::begin(list), std::end(list), [&](const settings::Word& o) { return !o.means && o.v == v; });
+    const std::string_view t = w == std::end(list) ? "" : w->say ? w->say : w->word;
+    return { t.begin(), t.end() };   // ASCII words
+}
 
 inline constexpr int kAuto = -1, kOff = 0, kDisplayPeakMin = 100, kDisplayPeakMax = 10000;
 inline constexpr int kNrCustom = 1, kNrAuto = 2;   // Settings.cleanUp: Neural Rendering's own drop-down (never kAuto)
@@ -221,8 +228,8 @@ inline const wchar_t* FgMethodLabel(FgMethod m) { switch (m) { case FgMethod::Vf
 inline const wchar_t* VrrStr(VrrMode v) { return v == VrrMode::On ? L"On" : v == VrrMode::Off ? L"Off" : L"Auto"; }
 inline const wchar_t* UpscalerStr(Upscaler u) { return u == Upscaler::Rtx ? L"RTX" : u == Upscaler::Fsr ? L"FSR" : u == Upscaler::Nis ? L"NIS" : u == Upscaler::Xess ? L"XeSS" : u == Upscaler::IntelVsr ? L"IntelVSR" : u == Upscaler::Anime ? L"Anime" : u == Upscaler::Dlss ? L"DLSS" : L"Auto"; }
 inline const wchar_t* TargetStr(UpscaleTarget t) { return t == UpscaleTarget::P1440 ? L"1440p" : t == UpscaleTarget::K4 ? L"4K" : t == UpscaleTarget::K5 ? L"5K" : L"Screen"; }
-// W4a: what the page and the logs show for Custom's strength (no preset name reused: Subtle / Balanced are NR Auto presets)
-inline const wchar_t* StrengthLabel(CleanStrength s) { return s == CleanStrength::Subtle ? L"Light" : s == CleanStrength::Balanced ? L"Medium" : L"Strong"; }
+// W4a: what the page and the logs show for Custom's strength: the row's say (no preset name reused: Subtle / Balanced are NR Auto presets)
+inline std::wstring StrengthLabel(CleanStrength s) { return ShownWord(settings::kWords_strength, int(s)); }
 // Custom's strength from a stored or option word: Subtle / Light, Balanced / Medium, anything else Strong (as before)
 inline CleanStrength ParseStrength(std::wstring_view v) { return FromWord(settings::kWords_strength, v, CleanStrength::Strong); }
 inline const wchar_t* VsrStyleStr(VsrStyle v) { return v == VsrStyle::HighBitrate ? L"HighBitrate" : v == VsrStyle::Streaming ? L"Streaming" : v == VsrStyle::Standard ? L"Standard" : L"Auto"; }
@@ -280,8 +287,6 @@ inline void ParseNrMenu(const std::wstring& s, int& mode, NrPreset& preset)
 // W4a: the page's Neural Rendering combo: 0 Off, 1..4 the presets Subtle / Balanced / Transformative / Maximum (each runs
 // NR's own Auto), 5 Custom
 inline constexpr int kNrPageCustom = 5;
-// W4d (user's words): what the combo shows, in NrPageIndex order; no "Auto - " prefix. Stored / option words are unchanged
-inline const wchar_t* NrPageLabel(int idx) { return idx >= 1 && idx <= 4 ? NrPresetStr(NrPreset(idx - 1)) : idx == kNrPageCustom ? L"Custom" : L"Off"; }
 inline int NrPageIndex(int mode, NrPreset preset) { return mode == kNrAuto ? 1 + int(preset) : mode == kNrCustom ? kNrPageCustom : 0; }
 // The combo back to the settings. Off and Custom keep the stored preset (storedPreset), so an Apply never resets it
 inline void NrFromPageIndex(int idx, NrPreset storedPreset, int& mode, NrPreset& preset)
@@ -289,6 +294,12 @@ inline void NrFromPageIndex(int idx, NrPreset storedPreset, int& mode, NrPreset&
     if (idx >= 1 && idx <= 4) { mode = kNrAuto; preset = NrPreset(idx - 1); return; }
     mode = idx == kNrPageCustom ? kNrCustom : kOff;
     preset = storedPreset;
+}
+// W4d (user's words): what the combo shows, in NrPageIndex order: the preset's word, else Neural Rendering's (Off / Custom); no "Auto - " prefix
+inline std::wstring NrPageLabel(int idx)
+{
+    int mode = kOff; NrPreset p = NrPreset::Balanced; NrFromPageIndex(idx, p, mode, p);
+    return mode == kNrAuto ? ShownWord(settings::kWords_nrPreset, int(p)) : ShownWord(settings::kWords_cleanUp, mode);
 }
 // HDRC-2e: the NR rows under the combo: strength for Custom only, highlight protection whenever Neural Rendering is on
 struct NrRows { bool strength, hdrProtect; };

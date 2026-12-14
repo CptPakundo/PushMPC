@@ -379,6 +379,9 @@ private:
     // method changes, and while not yet loaded (a module lookup, no file read until it is there)
     static std::wstring LoadedDllVersion(const wchar_t* name);
     void ReadOsdMethodVersions(const pm::OsdState& st);
+    // the OSD's lines for this Auto tick (osd.cpp): the facts the Auto loop measured in, m_osdText / m_osdSegs out (under m_osdLock)
+    void ComposeOsd(const pm::Settings& s, const pm::Choice& c, const pm::Display& d, const pm::Source& src, const PushCoreSettings& applied,
+                    const pm::Gpu& labelGpu, int64_t q, double fps, double interval, const pm::OsdNowItem& osdPicture);
     std::atomic<double> m_osdUntilMs = 0.0;          // Brief: shown until this QpcMs
     std::atomic<bool> m_updateTried = false;         // the automatic update check ran in this playback
     void BuildOsdAtlas(ID3D11Device* dev);

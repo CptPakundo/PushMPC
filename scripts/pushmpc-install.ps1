@@ -169,7 +169,8 @@ param(
     [string]$PmmlRuntime = '',
     [switch]$Apply,
     # PushFlow's runtime for this GPU (pmml: TensorRT-RTX on RTX, OpenVINO on Intel) into <InstallDir>\pmml: Auto | Yes | No.
-    # Auto on a repair or update follows the first install (Use-EarlierChoices); Yes asks for it then
+    # Auto on a repair or update follows the first install (Use-EarlierChoices); Yes asks for it then. -Xess, -FidelityFx and
+    # -ExperimentalExtras No are kept as the component engine's by:user records (Auto at a repair keeps them)
     [ValidateSet('Auto', 'Yes', 'No')]
     [string]$Pmml = 'Auto',
     # the anime upscalers (ArtCNN MIT, CuNNy LGPL-3.0, AnimeSR Apache-2.0) for pmml: their weights from the authors' own
@@ -219,13 +220,17 @@ if (-not $NamesFile) { Fail "pm_names.ps1 is missing next to ${PSCommandPath} (a
 $PlayersFile = Join-Path (Split-Path -Parent $NamesFile) 'pm_players.ps1'
 if (-not (Test-Path -LiteralPath $PlayersFile)) { Fail "pm_players.ps1 is missing next to ${NamesFile}: run the Setup again" }
 . $PlayersFile
+# the GPU family table (schema/gpu.json via gen.js, the core's own rows), staged beside the names table: Get-GpuFamily
+$GpuFile = Join-Path (Split-Path -Parent $NamesFile) 'pm_gpu.ps1'
+if (-not (Test-Path -LiteralPath $GpuFile)) { Fail "pm_gpu.ps1 is missing next to ${NamesFile}: run the Setup again" }
+. $GpuFile
 # the pinned downloads (hash, pin check, fetch, unpack), staged beside the names table; the workflows load the same file
 $FetchFile = Join-Path (Split-Path -Parent $NamesFile) 'pm_fetch.ps1'
 if (-not (Test-Path -LiteralPath $FetchFile)) { Fail "pm_fetch.ps1 is missing next to ${NamesFile}: run the Setup again" }
 . $FetchFile
 # what travels with this script in every package (flat, beside it; paths from the repo's scripts folder), and Setup's parts,
 # loaded here into this scope: the shared part (scripts/pm_install*.ps1) and one part per player route (routes/<host>/install)
-$InstallerFiles = @('pushmpc-install.ps1', 'pm_names.ps1', 'pm_players.ps1', 'pm_fetch.ps1', 'runtime-pins.json', 'pm_install.ps1', '..\routes\dshow\install\pm_install_dshow.ps1')
+$InstallerFiles = @('pushmpc-install.ps1', 'pm_names.ps1', 'pm_players.ps1', 'pm_gpu.ps1', 'pm_fetch.ps1', 'runtime-pins.json', 'pm_install.ps1', '..\routes\dshow\install\pm_install_dshow.ps1')
 foreach ($setupPart in @($InstallerFiles -like '*pm_install*.ps1')) {
     $setupPartFile = @((Join-Path $PSScriptRoot (Split-Path -Leaf $setupPart)), (Join-Path $PSScriptRoot $setupPart)) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (-not $setupPartFile) { Fail "$(Split-Path -Leaf $setupPart) is missing next to ${PSCommandPath}: run the Setup again" }
@@ -1123,7 +1128,7 @@ switch ($Action) {
                 }
             }
         }
-        if (-not $DryRun) { Save-Choices $state }
+        if (-not $DryRun) { $null = Get-ComponentPlan -Save; Save-Choices $state }   # the user's choices: the engine's records, the rest in state.json
         Set-StateValue $state 'installed' (Get-Date).ToString('s')
         Write-State $state
         Progress 100 'Installed'
@@ -1374,7 +1379,7 @@ switch ($Action) {
         if ($ReleaseManifest) { $r = Get-ReleaseRuntime (Read-Json (Resolve-Path $ReleaseManifest).Path); if ($r) { $pkg = $r } }
         $out = [ordered]@{ vendor = $GpuVendor; 'runtime-version' = $pkg.Version; 'runtime-asset' = $pkg.Asset; 'runtime-url' = $pkg.Url; 'runtime-sha256' = $pkg.Sha256
                            'runtime-file' = (Join-Path $InstallDir "download\$($pkg.Asset)") }
-        if (Test-RuntimeCurrent (Join-Path $InstallDir 'runtime') $pkg -Package) { $out.runtime = 'current' }   # the overlays: a small fetch by install
+        if (Test-RuntimeCurrent (Join-Path $InstallDir 'runtime') $pkg -Package) { $out.runtime = 'current' }   # the overlays and add-ons: a small fetch by install
         elseif ((Test-RuntimeCurrent (Get-StagedRuntime $pkg) $pkg) -or (Test-RuntimeCurrent (Join-Path $StageDir 'runtime') $pkg -Package)) { $out.runtime = 'staged' }
         else {
             $ex = Find-ExistingRuntimeDir

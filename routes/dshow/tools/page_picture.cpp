@@ -8,7 +8,7 @@
 // own empty-note rule (pm::CollapseEmptyRow) on that row; crop is in dialog units.
 // Prints: the size, "clip <id>" for a visible text that needs more height than it has or a combo item wider than the combo's
 // text box, "overlap <id> <id>" for visible controls that intersect (group boxes excepted), and "blank" when the picture has
-// one colour. Exit 0 = PNG written. WM_PRINT leaves a drop-down list's selection empty off screen, so the tool draws each
+// one colour. Exit 0 = PNG written and no clip / overlap line, 3 = PNG written with such lines (a layout fault), 1 = no PNG. WM_PRINT leaves a drop-down list's selection empty off screen, so the tool draws each
 // selection itself in the combo's own text box and font (grey when disabled), clipped to that box.
 #include <windows.h>
 #include <commctrl.h>
@@ -69,6 +69,7 @@ int wmain(int argc, wchar_t** argv)
 
     // checks on the laid-out page: text that does not fit its box, visible controls that overlap
     HDC probe = CreateCompatibleDC(nullptr);
+    int faults = 0;
     for (HWND c = GetWindow(dlg, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
         if (!Shown(c)) continue;
         wchar_t cls[32] = {}; GetClassNameW(c, cls, 32);
@@ -78,7 +79,7 @@ int wmain(int argc, wchar_t** argv)
             HGDIOBJ old = SelectObject(probe, HFONT(SendMessageW(c, WM_GETFONT, 0, 0)));
             RECT need{ 0, 0, r.right - r.left, 0 }; DrawTextW(probe, t, -1, &need, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
             SelectObject(probe, old);
-            if (need.bottom > r.bottom - r.top) printf("clip %d (needs %ld px, has %ld)\n", GetDlgCtrlID(c), need.bottom, r.bottom - r.top);
+            if (need.bottom > r.bottom - r.top && ++faults) printf("clip %d (needs %ld px, has %ld)\n", GetDlgCtrlID(c), need.bottom, r.bottom - r.top);
         }
         COMBOBOXINFO ci{ sizeof(ci) };
         if (!lstrcmpiW(cls, L"ComboBox") && GetComboBoxInfo(c, &ci)) {   // every item against the combo's text box
@@ -87,7 +88,7 @@ int wmain(int argc, wchar_t** argv)
             for (LRESULT i = 0, n = SendMessageW(c, CB_GETCOUNT, 0, 0); i < n; ++i) {
                 wchar_t t[512] = {}; SendMessageW(c, CB_GETLBTEXT, i, LPARAM(t));
                 SIZE sz{}; GetTextExtentPoint32W(probe, t, lstrlenW(t), &sz);
-                if (sz.cx > has) printf("clip %d item %d (needs %ld px, has %ld)\n", GetDlgCtrlID(c), int(i), sz.cx, has);
+                if (sz.cx > has && ++faults) printf("clip %d item %d (needs %ld px, has %ld)\n", GetDlgCtrlID(c), int(i), sz.cx, has);
             }
             SelectObject(probe, old);
         }
@@ -99,7 +100,7 @@ int wmain(int argc, wchar_t** argv)
             if (!lstrcmpiW(dc, L"ComboBox")) { COMBOBOXINFO ci{ sizeof(ci) }; if (GetComboBoxInfo(d, &ci)) a.bottom = a.top + (ci.rcItem.bottom + ci.rcItem.top); }
             RECT b = r;
             if (!lstrcmpiW(cls, L"ComboBox")) { COMBOBOXINFO ci{ sizeof(ci) }; if (GetComboBoxInfo(c, &ci)) b.bottom = b.top + (ci.rcItem.bottom + ci.rcItem.top); }
-            if (IntersectRect(&x, &a, &b)) printf("overlap %d %d\n", GetDlgCtrlID(c), GetDlgCtrlID(d));
+            if (IntersectRect(&x, &a, &b) && ++faults) printf("overlap %d %d\n", GetDlgCtrlID(c), GetDlgCtrlID(d));
         }
     }
     DeleteDC(probe);
@@ -140,5 +141,5 @@ int wmain(int argc, wchar_t** argv)
     const bool ok = y1 > y0 && SavePng(argv[4], bgr, UINT(w), UINT(y1 - y0));
     printf("%dx%d%s %s\n", w, y1 - y0, blank ? " blank" : "", ok ? "PNG-OK" : "FAIL");
     DestroyWindow(dlg); DestroyWindow(host); FreeLibrary(mod);
-    return ok && !blank ? 0 : 1;
+    return ok && !blank ? (faults ? 3 : 0) : 1;
 }

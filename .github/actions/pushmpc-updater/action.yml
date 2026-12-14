@@ -1,0 +1,20 @@
+# The one updater build of every job (PushMpcUpdater.exe, release build: -DPUSHMPC_UPDATER_DEV=OFF, /Brepro): pushmpc-core (beside the
+# filter, with its deps folder and compiler cache) and the jobs that run Setup's scripts from the repository without a staged package
+# (Setup plans its components through this exe: --components plan). Sets UPD (the exe's path) for the job's later steps.
+name: pushmpc-updater
+description: Build PushMpcUpdater.exe (release build) and set UPD to its path
+inputs:
+  repo: { description: 'the repository folder in the workspace', default: '.' }
+  deps: { description: 'PUSHMPC_DEPS for the build (empty = not set)', default: '' }
+  cache: { description: 'PUSHMPC_COMPILER_CACHE for the build (empty = not set)', default: '' }
+runs:
+  using: composite
+  steps:
+    - name: PushMpcUpdater.exe (release build)
+      shell: pwsh
+      env: { CFLAGS: /Brepro, CXXFLAGS: /Brepro, LDFLAGS: /Brepro, IN_DEPS: '${{ inputs.deps }}', IN_CACHE: '${{ inputs.cache }}' }
+      run: |
+        if ($env:IN_DEPS) { $env:PUSHMPC_DEPS = $env:IN_DEPS }; if ($env:IN_CACHE) { $env:PUSHMPC_COMPILER_CACHE = $env:IN_CACHE }
+        $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\updater-build"; $env:PUSHMPC_UPDATER_CMAKE_ARGS = '-DPUSHMPC_UPDATER_DEV=OFF'
+        cmd /c "${{ inputs.repo }}\scripts\build-pushmpc.cmd updater"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        "UPD=$env:RUNNER_TEMP\updater-build\bin\PushMpcUpdater.exe" >> $env:GITHUB_ENV

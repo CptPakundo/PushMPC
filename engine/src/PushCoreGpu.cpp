@@ -903,7 +903,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         return PUSHCORE_OK;
     }
     LUID adapterLuid() const { const uint64_t v = ctx.adapter().luid; LUID l{}; l.LowPart = DWORD(v & 0xFFFFFFFFu); l.HighPart = LONG(v >> 32); return l; }
-    pmu::Unlock portUnlock() const { return portUnlockFor(ctx.adapter().vendorId, ctx.adapter().deviceId, family); }
+    pmu::Unlock portUnlock() const { return pmu::DlssgPortUnlock(ctx.adapter().vendorId, ctx.adapter().deviceId, family); }
     bool portDlssgAllowed() const {
         const pmu::Unlock u = portUnlock();
         if (u == pmu::Unlock::Count) return false;
@@ -1270,7 +1270,7 @@ struct PushCore : pushmpc::egress::Egress<PushCore>,   // the egress rings + the
         // FsrSrBackend); after a failed self-test the process goes back to AMD's FidelityFX DLL (FSR 3.1 there)
         hlxGraph = false;
         {
-            const int hk = pm::FactsOf(family).hlxFsr4;
+            const int hk = pm::HlxFsr4Of(family);
             const bool wantHlx = hk && options.sr && runSr == PUSHCORE_SR_METHOD_FSR && gHlxFsr4Process.load() != 2 && !hlxFsrTest.recorded
                                  ? communityAllowed(pmu::Unlock::HlxFsr4, hlxFsr4Files(hk)) : (hk && options.sr && runSr == PUSHCORE_SR_METHOD_FSR && gHlxFsr4Process.load() == 1);
             if (wantHlx && testBegin(hlxFsrTest, adapterKey())) {

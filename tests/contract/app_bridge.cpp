@@ -47,6 +47,14 @@ LOGIC_MODULE(app_bridge) {
     CHECK(SettingsKey() == scratch.root);
     if (SettingsKey() != scratch.root) return;
     SetRoot(L"Software\\PushMPC-test-x"); CHECK(ScopedName(L"n") == L"n-303864c8"); SetRoot(scratch.root);   // the same name as Setup's Get-PmScopedName (scripts/pm_names.ps1) gives
+    // the player's measured GPU: none = the adapter read's seed; saved = read back whole, shown by settings.read, kept by a settings save
+    const auto gpuOf = [] { const std::string r = Ask(R"([{"v":1,"name":"settings.read"}])"); return r.substr(r.find(R"("gpu":)")); };
+    CHECK(!LoadMeasuredGpu() && gpuOf().ends_with(R"(,"measured":false}}})"));
+    const MeasuredGpu mg{ 3, 0x5u, 0xFFFFFFFFu, 0x123456789ull, L"GPU \"x\" 1 2 ;\tend " };
+    CHECK(SaveMeasuredGpu(mg) && UpdateSettings([](Settings& s) { s.osd = OsdMode::Off; }) == StoreSave::Ok);
+    const std::optional<MeasuredGpu> back = LoadMeasuredGpu();
+    CHECK(back && back->family == mg.family && back->available == mg.available && back->hardware == mg.hardware && back->luid == mg.luid && back->name == mg.name);
+    CHECK(gpuOf().ends_with(R"(,"family":3,"measured":true}}})"));
     Settings want;
     want.osd = OsdMode::Always;
     CHECK(UpdateSettings([&](Settings& s) { s = want; }) == StoreSave::Ok);   // the seeded value

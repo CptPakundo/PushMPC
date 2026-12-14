@@ -49,19 +49,6 @@ static pmu::UnlockDecision gtx16VsrDecision(const DXGI_ADAPTER_DESC1& d, bool fi
     const pmu::SelfTest t = pmu::ReadSelfTest(pmu::Unlock::Gtx16Vsr, pmu::SelfTestKey(d.VendorId, d.DeviceId, driverVersionOf(d.AdapterLuid)));
     return pmu::DecideUnlock(pmu::Unlock::Gtx16Vsr, mode, files, L"nvngx_vsr.dll is not installed", t, false, src);
 }
-// The GPUs the community DLSS-G port serves: Turing (compute capability 7.5), i.e. RTX 20 and the GTX 16 chips TU116 /
-// TU117 (no tensor cores: the same SM 7.5 instruction set, the matrix work runs on their FP16 units, as for Gtx16Vsr;
-// unproven upstream, so only the self-test decides)
-static bool turingPortGpu(uint32_t vendor, uint32_t device, uint32_t fam) {
-    return fam == PUSHCORE_FAMILY_RTX20 || pmu::IsTu116(vendor, device) || pmu::IsTu117(vendor, device);
-}
-// The port's unlock on this GPU: TuringDlssg (RTX 20 / GTX 16: the port is the only DLSS-G), AmpereDlssg (RTX 30: the port
-// next to DlssgTransfusion, pmu::ChooseDlssgRoute), Count = the port does not serve this GPU
-pmu::Unlock portUnlockFor(uint32_t vendor, uint32_t device, uint32_t fam) {
-    if (turingPortGpu(vendor, device, fam)) return pmu::Unlock::TuringDlssg;
-    if (fam == PUSHCORE_FAMILY_RTX30) return pmu::Unlock::AmpereDlssg;
-    return pmu::Unlock::Count;
-}
 static pmu::SelfTest readSelfTest(pmu::Unlock u, const std::wstring& key) {   // logs the one-time clear of a pre-12-08 crash FAIL
     const pmu::SelfTest t = pmu::ReadSelfTest(u, key);
     if (t.retest) veyra::log::info("pushcore", std::format("self-test {}: an earlier \"did not finish\" failure was cleared (before 12-08 two graphs of one player read as a crash): it runs again", pm::stored::Bytes(pmu::UnlockName(u))));
@@ -92,7 +79,7 @@ pmu::UnlockDecision portDlssgDecision(pmu::Unlock u, uint32_t vendor, uint32_t d
 // Both are unproven on these cards by their author ("expected"), so each runs only after its self-test on this adapter
 // + driver (unlocks HelixFg / HlxFsr4; off: PUSHMPC_DISABLE_HELIXFG=1 / PUSHMPC_DISABLE_HLXFSR4=1 or Unlocks\<Name> = 0).
 bool helixFgGpu(uint32_t vendor, uint32_t fam) {
-    return pm::HardwareGpu(vendor) && !pm::Rtx(fam);
+    return pm::HardwareGpu(vendor) && pm::FamilyRow(fam).hlxFg;   // schema/gpu.json hlxFg (the catalogue's helixsr-fg row reads it too)
 }
 std::filesystem::path helixRoot() { return pmhelix::Root(veyra::runtime::localDataDirectory()); }
 std::filesystem::path hlxFsr4Dir(int kind) { return helixRoot() / (kind == 2 ? L"fsr4-full" : L"fsr4"); }
@@ -192,7 +179,8 @@ static void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& r
         set(PUSHCORE_CAP_VFG, dv.hardware, dv.available, dv.reason, dv.reason);
         if (dv.route) veyra::log::info("pushcore", std::format("unlock DmlVfg: {}", dv.available ? "available (Experimental)" : dv.reason));
     }
-    if (turingPortGpu(v, d.DeviceId, fam)) {
+    const pmu::Unlock port = pmu::DlssgPortUnlock(v, d.DeviceId, fam);   // the community DLSS-G port's unlock here (schema/gpu.json)
+    if (port == pmu::Unlock::TuringDlssg) {
         // RTX 20 / GTX 16: the community port (unlock TuringDlssg); available while its self-test is pending (the first DLSS-G
         // open runs it; a failure falls back to the next method and turns it off for this adapter + driver) or passed
         const bool files = pmport::PortFilesPresent(runtimeDir);
@@ -204,12 +192,12 @@ static void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& r
             files ? why.c_str() : "the community DLSS-G port is not installed (Setup fetches it on RTX 20 and GTX 16 cards)");
     } else {
         // RTX 30: Transfusion's runtime, or the community port (unlock AmpereDlssg) when only that is installed
-        const bool portOnly = fam == PUSHCORE_FAMILY_RTX30 && pmport::PortFilesPresent(runtimeDir)
+        const bool portOnly = port == pmu::Unlock::AmpereDlssg && pmport::PortFilesPresent(runtimeDir)
                            && pmu::ReadUnlockMode(pmu::Unlock::AmpereDlssg) != pmu::UnlockMode::Off;
         set(PUSHCORE_CAP_DLSSG, nvidia && rtx, fileExists(runtimeDir / L"nvngx_dlssg.dll") || portOnly, "needs an NVIDIA RTX 20, 30, 40 or 50 card",
             "the DLSS-G files are not installed (nvngx_dlssg.dll)");
     }
-    if (nvidia && fam == PUSHCORE_FAMILY_RTX30) {
+    if (nvidia && port == pmu::Unlock::AmpereDlssg) {
         // RTX 30: FG Lite is the community port's DLSS-G preset C (unlock AmpereDlssg); offered once the port's self-test
         // passed on this card + driver (Auto's FG Lite tier then runs on the port, pmu::ChooseDlssgRoute)
         const bool files = pmport::PortFilesPresent(runtimeDir);
@@ -229,7 +217,7 @@ static void fillCaps(const DXGI_ADAPTER_DESC1& d, const std::filesystem::path& r
         const pmu::UnlockDecision uf = communityDecision(pmu::Unlock::HelixFg, v, d.DeviceId, d.AdapterLuid, fgFiles, L"HelixSR is not installed (Setup fetches it)");
         const std::string wf = pm::stored::Bytes(uf.why);
         set(PUSHCORE_CAP_HELIX_FG, fgHw, fgFiles && (uf.on || uf.runSelfTest), "RTX cards run DLSS-G / VFG instead", fgFiles ? wf.c_str() : "HelixSR is not installed (Setup fetches it)");
-        const int hk = pm::FactsOf(fam).hlxFsr4;   // which HLX network the family tries (caps.h kFamilies); the self-test decides
+        const int hk = pm::HlxFsr4Of(fam);   // which HLX network the family tries (schema/gpu.json); the self-test decides
         const bool srFiles = hlxFsr4Files(hk);
         const pmu::UnlockDecision us = communityDecision(pmu::Unlock::HlxFsr4, v, d.DeviceId, d.AdapterLuid, srFiles, L"HLX FSR 4 is not installed (Setup fetches it)");
         const std::string ws = pm::stored::Bytes(us.why);

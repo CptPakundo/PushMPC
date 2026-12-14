@@ -24,6 +24,7 @@
 #include "../../../engine/include/pushmpc/pushcore_abi.h"   // the core's start-up check (SelfTestCore with a runtime root)
 #include "../../../platform/gpu/nvidia/drs_profile.h"   // --nv-gate: the elevated G-SYNC step (vrr::NvGateMain)
 #include "../../../logic/update/update.h"                   // the one update loop over the component list
+#include "../../../logic/components/operations.h"           // --components plan | run: the component engine's plan (Setup reads it), its executor
 
 #include <objbase.h>
 #include <shellapi.h>
@@ -35,6 +36,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <iterator>
+#include <optional>
 #include <set>
 #include <sstream>
 
@@ -53,7 +55,8 @@ const std::wstring PN = names::kProductName;   // the one product name (names ta
 struct Options {
     std::wstring command;
     std::wstring installDir, regKey = UpdateKeyDefault(), feed, channel, releasesApi = kRepoApiReleases;
-    std::wstring arg1, arg2;
+    std::wstring arg1, arg2, gpu, package, unlocksOff, user, op, id;   // gpu .. user: --components plan; op, id: --components run
+    bool save = false, withDependants = false;   // --components plan --save: the --user choices are written into --install-dir's state
     bool machine = false, noRegister = false, allowUnsigned = false, force = false, fromTask = false, testLoopback = false, quiet = false, setup = false;   // setup: Setup's own install (--setup: nothing staged = check all)
     std::string supersededBy;   // Setup's own units (id=version|...): --apply drops a waiting unit not newer; --kept names the kept ones (logic/update)
     DWORD parentPid = 0;
@@ -760,6 +763,7 @@ struct WinFs : update::Fs {
     bool Move(const fs::path& a, const fs::path& b) override { EnsureDir(ParentDir(W(b))); return MoveDir(W(a), W(b)); }
     bool Exists(const fs::path& p) override { return DirExists(W(p)); }
     void Remove(const fs::path& p) override { RemoveTree(W(p)); }
+    bool RemoveFile(const fs::path& p) override { const DWORD e = DeleteFileW(W(p).c_str()) ? 0 : GetLastError(); return !e || e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND; }
     std::string Hash(const fs::path& p) override { std::string h; return Sha256File(W(p), h) ? h : std::string(); }
 };
 // the check each row's check type names; Before runs on the installed unit (its own result is the baseline)
@@ -1032,12 +1036,85 @@ int RegisterTask(bool remove) {
     return rc;
 }
 
+// the component store's lock (logic/components: held from Load to Save by every writer): LockFileEx on <dir>\components-state.lock,
+// which is never deleted; it waits for another holder and is released when the handle closes or the process ends (never stale)
+struct StoreLock {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    explicit StoreLock(const std::wstring& dir) {
+        EnsureDir(dir);
+        h = CreateFileW((dir + L"\\" + Widen(pm::components::kLockFile)).c_str(), GENERIC_READ | GENERIC_WRITE,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        OVERLAPPED o{};
+        if (h != INVALID_HANDLE_VALUE && !LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &o)) { CloseHandle(h); h = INVALID_HANDLE_VALUE; }
+    }
+    ~StoreLock() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
+    explicit operator bool() const { return h != INVALID_HANDLE_VALUE; }
+};
+// --components plan --json: the component engine's plan for the adapter, package and unlocks switched off Setup passes, with the
+// records of --install-dir's components-state.json (none without it; a damaged file: its .bak's user records) and the user's
+// choices (--user id=removed|wanted,...) over them; --save writes that state into --install-dir (the store's one writer) before
+// the plan is printed, under the store's lock from Load to Save. stdout = PlanJson. 64: bad arguments, 1: the state could not be written.
+int ComponentsPlan() {
+    namespace pc = pm::components;
+    pc::Facts f; f.package = Narrow(g.package);
+    const bool args = g.arg1 == L"plan" && pc::AdapterFacts(g.gpu, f) && !(g.save && g.installDir.empty());
+    std::optional<StoreLock> lock;
+    if (args && g.save && !lock.emplace(g.installDir)) { Out(L"components-state.lock in " + g.installDir + L" could not be locked"); return 1; }
+    pc::State s = g.installDir.empty() ? pc::State{} : pc::Load(g.installDir);
+    if (!args || !pc::UserChoices(Narrow(g.user), s)) {
+        Out(L"--components plan --json --gpu <vendor hex:device hex:name> [--package ...] [--unlocks-off a,b] [--install-dir <dir>] [--user id=removed|wanted,...] [--save]"); return 64;
+    }
+    const std::string off = Narrow(g.unlocksOff);
+    for (std::string_view u : pm::ListArg(off)) f.unlocksOff.emplace_back(u);
+    if (g.save && !pc::Save(g.installDir, s)) { Out(L"components-state.json in " + g.installDir + L" could not be written"); return 1; }
+    Out(Widen(pc::PlanJson(f, pc::PlanProvision(f, s))));
+    return 0;
+}
+// a pinned file through the updater's one download (SHA-256 checked); file:// and loopback only for developer tests (--test-loopback)
+struct WinFetch : pm::components::Fetch {
+    bool Get(const pm::components::Pinned& p, const fs::path& to) override {
+        const std::wstring u = Widen(p.url); std::wstring err;
+        if (!StartsWithI(u, L"https://") && !(g.testLoopback && (IsFileUrl(u) || StartsWithI(u, L"http://127.0.0.1:")))) return false;
+        EnsureDir(ParentDir(W(to)));
+        return pm::Download(u, W(to), p.sha256, {}, err) == DlResult::Ok;
+    }
+};
+// --components run --op <op> --id <id> --json --install-dir <dir> [--with-dependants]: the operation engine's executor
+// (logic/components/operations.h) on --install-dir, by the user: one JSON line per file step, then the result line. The rows' pins:
+// the generated pin data <install-dir>/<kPinsFolder>/pins.json (signed with that release row). Under the store's lock; a process
+// holding a module of --install-dir refuses it (the update loop's holder check). 64: bad arguments, 1: refused or failed, 2: in use.
+int ComponentsRun() {
+    namespace pc = pm::components;
+    pc::Request rq; rq.id = Narrow(g.id); rq.withDependants = g.withDependants;
+    int op = -1;
+    for (int i = 0; i < int(std::size(pc::kOps)); i++) if (Narrow(g.op) == pc::kOps[i]) op = i;
+    if (op < 0 || rq.id.empty() || g.installDir.empty()) {
+        Out(L"--components run --op install|repair|uninstall|reinstall|fresh --id <id> --json --install-dir <dir> [--with-dependants]"); return 64;
+    }
+    std::string text;
+    const std::wstring pinsFile = g.installDir + L"\\" + Widen(pc::kPinsFolder) + L"\\pins.json";
+    if (!ReadFileBytes(pinsFile, text)) { Out(L"no pin data: " + pinsFile); return 1; }
+    rq.op = pc::Op(op);
+    const StoreLock lock(g.installDir);
+    if (!lock) { Out(L"components-state.lock in " + g.installDir + L" could not be locked"); return 1; }
+    std::wstring who;
+    for (auto& h : FindHolders({ g.installDir })) who += (who.empty() ? L"" : L", ") + h.name + Format(L" (pid %lu)", h.pid);
+    if (!who.empty()) { pc::Result in; in.why = "in use by " + Narrow(who); Out(Widen(pc::ResultJson(rq, in))); return 2; }
+    WinFs fsys; WinFetch fetch;
+    const pc::Result r = pc::Execute(g.installDir, rq, pc::kCatalogue, text, fsys, fetch, [](const char* step, const std::string& id, const std::string& rel) { Out(Widen(pc::ProgressJson(step, id, rel))); });
+    Out(Widen(pc::ResultJson(rq, r)));
+    return r.ok ? 0 : 1;
+}
+
 // ------------------------------------------------------------------ CLI
 void Usage() {
     Out(L"PushMpcUpdater " PUSHMPC_UPDATER_VERSION_W L" - " + PN + L"'s updater\r\n"
         L"  --check | --download | --apply | --auto | --status | --register-task | --unregister-task | --sync-task | --kept <id=version|...>\r\n"
         L"  options: --force (ignore the 24 h limit and a failed version), --channel Stable|Beta, --feed <url|file|folder>,\r\n"
         L"           --install-dir <dir>, --no-register, --allow-unsigned, --machine, --parent-pid <pid>\r\n"
+        L"  --components plan --json --gpu <vendor hex:device hex:name> [--package NVIDIA|AMD] [--unlocks-off a,b] [--install-dir <dir>]\r\n"
+        L"           [--user id=removed|wanted,...] [--save]\r\n"
+        L"  --components run --op install|repair|uninstall|reinstall|fresh --id <id> --json --install-dir <dir> [--with-dependants]\r\n"
         L"  status:  HKCU\\" + RegKey(names::kRegSubUpdate) + L" (LastCheck, Status, AvailableVersion, Message)");
 }
 bool Parse(int argc, wchar_t** argv) {
@@ -1048,6 +1125,16 @@ bool Parse(int argc, wchar_t** argv) {
             a == L"--unregister-task" || a == L"--sync-task" || a == L"--version" || a == L"--help" || a == L"/?") g.command = a;
         else if (a == L"--selftest-filter" || a == L"--selftest-runtime") { g.command = a; next(g.arg1); next(g.arg2); }
         else if (a == L"--selftest-core") { g.command = a; next(g.arg1); if (i + 1 < argc && std::wstring(argv[i + 1]).rfind(L"--", 0) != 0) next(g.arg2); }
+        else if (a == L"--components") { g.command = a; next(g.arg1); }
+        else if (a == L"--json") {}   // --components plan: JSON is its one form
+        else if (a == L"--gpu") next(g.gpu);
+        else if (a == L"--package") next(g.package);
+        else if (a == L"--unlocks-off") next(g.unlocksOff);
+        else if (a == L"--user") next(g.user);
+        else if (a == L"--save") g.save = true;
+        else if (a == L"--op") next(g.op);
+        else if (a == L"--id") next(g.id);
+        else if (a == L"--with-dependants") g.withDependants = true;
         else if (a == L"--install-dir") next(g.installDir);
         else if (a == L"--feed") next(g.feed);
         else if (a == L"--channel") next(g.channel);
@@ -1089,6 +1176,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (g.command == L"--selftest-core") return SelfTestCore(g.arg1, g.arg2);
     if (g.command == L"--selftest-runtime") return SelfTestRuntime(g.arg1, g.arg2);
     if (!g.installDir.empty()) { wchar_t full[MAX_PATH * 4]; if (GetFullPathNameW(g.installDir.c_str(), MAX_PATH * 4, full, nullptr)) g.installDir = full; }
+    if (g.command == L"--components") return g.arg1 == L"run" ? ComponentsRun() : ComponentsPlan();   // no log or registry change; the install folder: plan --save, run
 
     SetUserAgent(L"PushMpcUpdater/" PUSHMPC_UPDATER_VERSION_W);
     Log::Open(JoinPath(Dir(L"logs"), L"updater.log"));

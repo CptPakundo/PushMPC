@@ -3,14 +3,12 @@
 #include "engine/include/pushmpc/pm_data_root.h"
 #include <shlobj.h>
 #include <KnownFolders.h>
-#include <dxgi1_6.h>
-#include <wrl/client.h>
+#include "platform/gpu/adapter.h"   // the one adapter read
 #include <algorithm>
 #include <atomic>
 #include <format>
 #include <fstream>
 #include <sstream>
-using Microsoft::WRL::ComPtr;
 
 static constexpr size_t kPushFpsNameLen = 7, kUtf8BomLen = 3, kFileTagLen = 5;   // "PushFPS", the byte order mark, a manifest's "file "
 static constexpr int kFilesNamed = 3;   // an incomplete runtime: this many files by name, the rest as a count
@@ -183,16 +181,12 @@ Runtime ResolveRuntime(const Config& cfg)
     if (static std::atomic<bool> said{ false }; !said.exchange(true)) {
         const std::wstring rv = run.Get(L"vendor");
         bool any = false, nv = false, amd = false;
-        ComPtr<IDXGIFactory1> f;
-        if (!rv.empty() && SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) {
-            ComPtr<IDXGIAdapter1> a;
-            for (UINT i = 0; SUCCEEDED(f->EnumAdapters1(i, &a)); i++, a.Reset()) {
-                DXGI_ADAPTER_DESC1 d = {};
+        if (!rv.empty())
+            for (const pm::GpuAdapter& a : pm::GpuAdapters()) {
                 // known cards only (NVIDIA, AMD, Intel), as pushmpc-install.ps1 Resolve-GpuVendor: a remote or virtual adapter alone says nothing
-                if (FAILED(a->GetDesc1(&d)) || (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || (d.VendorId != 0x10DE && d.VendorId != 0x1002 && d.VendorId != 0x8086)) continue;
-                any = true; nv = nv || d.VendorId == 0x10DE; amd = amd || d.VendorId == 0x1002;
+                if (a.software || (a.vendor != 0x10DE && a.vendor != 0x1002 && a.vendor != 0x8086)) continue;
+                any = true; nv = nv || a.vendor == 0x10DE; amd = amd || a.vendor == 0x1002;
             }
-        }
         if (any && ((rv == L"NVIDIA" && !nv) || (rv == L"AMD" && nv && !amd)))
             LogW(std::format(L"the installed runtime is the {} package and this PC has no {} graphics card now: PushMPC's next update or a "
                              L"Repair in PushMPC setup installs the {} package", rv, rv, nv ? L"NVIDIA" : L"AMD"));

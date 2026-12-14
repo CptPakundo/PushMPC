@@ -18,12 +18,12 @@
 #include "resource.h"
 #include "../../../engine/include/pushmpc/pm_names_c.h"   // PM_kProductName_W, PM_DATA_FOLDER_W (names table)
 #include "../../../engine/include/pushmpc/pm_players.h"   // the players table (schema/players.json): how each player is found
+#include "../../../platform/gpu/adapter.h"   // the graphics adapters (DXGI) and their family
 
 #include <windowsx.h>
 #include <commctrl.h>
 #include <algorithm>
 #include <shellapi.h>
-#include <dxgi.h>
 #include <thread>
 #include <cwctype>
 
@@ -39,7 +39,7 @@ namespace {
 // ================================================================== options and state
 enum class Op { Install, Repair, Update, Uninstall };
 struct Options {
-    bool uninstall = false, repair = false, update = false, quiet = false, dryRun = false, noExisting = false, sandbox = false;
+    bool uninstall = false, repair = false, update = false, quiet = false, dryRun = false, noExisting = false, sandbox = false, gpu = false;
     std::wstring installDir, packageCache, mirror;
 } opt;
 
@@ -222,32 +222,11 @@ std::wstring FoundLog(const std::vector<Found>& all, bool dshow) {
     for (auto& f : all) if (GroupOf(*f.row) == Group::Mpv) s += (s.empty() ? L"" : L", ") + Label(f, all) + L" (" + f.exe + L")";
     return L"mpv-family players: " + (s.empty() ? std::wstring(L"none") : s) + (g_payload.vsplugin ? L"" : L"; this setup has no mpv route component");
 }
-std::wstring GpuName() {
-    IDXGIFactory1* f = nullptr;
-    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&f)))) return {};
-    std::wstring name;
-    IDXGIAdapter1* a = nullptr;
-    for (UINT i = 0; f->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
-        DXGI_ADAPTER_DESC1 d{}; a->GetDesc1(&d); a->Release();
-        if (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
-        name = d.Description; break;
-    }
-    f->Release();
-    return name;
-}
 // size of Veyra's runtime package a first install downloads: the script takes the NVIDIA package when any video
 // controller is NVIDIA's, else the AMD one (pushmpc-install.ps1 Resolve-GpuVendor and its download step)
 std::wstring RuntimeDownloadSize() {
-    IDXGIFactory1* f = nullptr;
-    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&f)))) return L"about 760 to 960 MB";
     bool any = false, nvidia = false;
-    IDXGIAdapter1* a = nullptr;
-    for (UINT i = 0; f->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
-        DXGI_ADAPTER_DESC1 d{}; a->GetDesc1(&d); a->Release();
-        if (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
-        any = true; if (d.VendorId == 0x10DE) nvidia = true;
-    }
-    f->Release();
+    for (const GpuAdapter& a : GpuAdapters()) if (!a.software) { any = true; nvidia = nvidia || NvidiaRuntimes(a.family); }
     return !any ? L"about 760 to 960 MB" : nvidia ? L"about 760 MB" : L"about 960 MB";
 }
 std::string InstalledVersion() { return ReadManifest(JoinPath(g_installDir, L"filter")).get("version"); }
@@ -996,6 +975,7 @@ bool ParseArgs() {
         else if (a == L"--dry-run") opt.dryRun = true;
         else if (a == L"--sandbox") { opt.sandbox = true; pm::SetRoot(pm::Root() + L"-Sandbox"); }   // the whole run and its children
         else if (a == L"--no-existing") opt.noExisting = true;
+        else if (a == L"--gpu") opt.gpu = true;   // prints the GPU Setup plans for and exits (no window, nothing written)
         else if (a == L"--mpv-build") g_mpvBuild = g_mpvBuildForce = true;   // scripted installs: PushMPC's own mpv in any case
         else if (a == L"--no-mpv-build") g_mpvBuild = g_mpvBuildForce = false;
         else if (a == L"--install-dir") next(opt.installDir);
@@ -1016,8 +996,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     g_payload.load();
     g_installed = IsInstalled();
 
-    if (opt.quiet) {
-        // no window: install (or repair), update or uninstall; output to the parent console and the log
+    if (opt.quiet || opt.gpu) {
+        // no window: install (or repair), update or uninstall, or the GPU line; output to the parent console and the log
         HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
         if (!out || out == INVALID_HANDLE_VALUE || GetFileType(out) == FILE_TYPE_UNKNOWN) {
             out = nullptr;
@@ -1029,6 +1009,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             if (GetConsoleMode(out, &mode)) WriteConsoleW(out, s.c_str(), DWORD(s.size()), &n, nullptr);
             else { std::string u = Narrow(s); WriteFile(out, u.data(), DWORD(u.size()), &n, nullptr); }
         });
+        if (opt.gpu) {   // the pick the page names and the runtime size it plans for (no log file: Log::Open not called)
+            const GpuAdapter g = FirstGpu();
+            Log::Write(Format(L"GPU: %s (vendor %04X, device %04X, family %u); runtime download %s", g.name.c_str(), g.vendor, g.device, g.family, RuntimeDownloadSize().c_str()));
+            return 0;
+        }
         Op op = opt.uninstall ? Op::Uninstall : opt.update ? Op::Update : (g_installed ? Op::Repair : Op::Install);
         if (!EnsurePlayersClosed(nullptr)) { Log::Write(L"MPC-HC, MPC-BE or PotPlayer is running: close it and run setup again."); return 5; }
         Result r = RunOp(op, RegGetDword(HKEY_CURRENT_USER, UpdateKeyDefault(), L"Enabled", 1) != 0);
@@ -1045,7 +1030,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     g_titleFont = CreateFontIndirectW(&lf);
     g_white = CreateSolidBrush(RGB(255, 255, 255));
     g_found = DetectPlayers();
-    g_gpu = GpuName();
+    g_gpu = FirstGpu().name;
 
     WNDCLASSEXW wc{ sizeof(wc) };
     wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = L"PushMpcSetup";

@@ -12,8 +12,7 @@ namespace pushmpc::core {
 bool fileExists(const std::filesystem::path& p);
 std::filesystem::path system32();
 std::wstring driverVersionOf(const LUID& luid);   // the user-mode driver version ("32.0.15.9140"), the self-test cache's key
-// the community DLSS-G port: its unlock on this GPU (Count = it does not serve it), its self-test key and decision
-pmu::Unlock portUnlockFor(uint32_t vendor, uint32_t device, uint32_t fam);
+// the community DLSS-G port (its unlock on a GPU: pmu::DlssgPortUnlock, schema/gpu.json): its self-test key and decision
 std::wstring portVersionW();
 std::wstring portSelfTestKey(uint32_t vendor, uint32_t device, const LUID& luid);
 pmu::UnlockDecision portDlssgDecision(pmu::Unlock u, uint32_t vendor, uint32_t device, const LUID& luid, bool files);

@@ -733,7 +733,7 @@ inline Choice PlanBest(const LadderOrder& ord, const Settings& s, const Source& 
     Choice best; const UpRank* at = nullptr;
     std::wstring why, animeWhy; int lost = 0;   // why a better one gave way; the multiplier a kept one costs
     for (const UpRank& u : kUpRanks) {
-        if (u.v != usual && (!g.has(UpRowOf(u.v).cap) || (u.only && !(FactsOf(g.family).*u.only)))) continue;
+        if (u.v != usual && (!g.has(UpRowOf(u.v).cap) || (u.only && !(FamilyRow(g.family).*u.only)))) continue;
         Choice c = plan(u.v);
         if (c.srMethod != u.v) continue;
         if (ChooseSharpness(s, c)) c.sharperNote += L", without sharpening";

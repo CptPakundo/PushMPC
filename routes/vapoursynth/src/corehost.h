@@ -140,7 +140,7 @@ private:
     ComPtr<ID3D11Device> m_dev;
     ComPtr<ID3D11DeviceContext> m_ctx;
     ComPtr<ID3D11DeviceContext4> m_ctx4;
-    uint64_t m_luid = 0; bool m_warp = false; std::string m_deviceName;
+    uint64_t m_luid = 0; bool m_warp = false; std::string m_deviceName; uint32_t m_vendor = 0;   // the device adapter's PCI vendor
     PushCore* m_core = nullptr;
     CoreKey m_key;
     // fast start: m_core is the quick graph while m_quick; the full graph arrives in m_next (m_nextLock: the worker never

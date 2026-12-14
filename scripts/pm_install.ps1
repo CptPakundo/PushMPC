@@ -624,14 +624,10 @@ function Complete-RuntimeVc([string]$dir) {
 # AMD FSR SDK 2.4.0's signed DLLs (runtime-pins.json "FidelityFX") over the package's 2.3.0 set (unlock Fsr4Int8; the self-test is
 # the pin and AMD-signature check, recorded in SelfTest\Fsr4Int8). A failure keeps the package's set.
 function Add-FidelityFxSdk([string]$dest) {
-    $want = $FidelityFx
-    if ($want -eq 'Auto') {
-        $off = $env:PUSHMPC_DISABLE_FSR4INT8 -match '^(1|true|yes|on)$'
-        try { if ((Get-ItemProperty "$PmKey\Unlocks" -Name Fsr4Int8 -ErrorAction Stop).Fsr4Int8 -eq 0) { $off = $true } } catch {}
-        $want = if ($GpuVendor -eq 'AMD' -and -not $off) { 'Sdk240' } else { 'Package' }
-        if ($GpuVendor -eq 'AMD' -and $off) { Info 'FSR SDK 2.4.0: switched off (unlock Fsr4Int8): the package''s FidelityFX 2.3.0 stays' }
+    if (-not (Test-ComponentPicked 'fsr-sdk')) {
+        if ($FidelityFx -eq 'Auto' -and @((Get-ComponentPlan).skipped | Where-Object { $_.id -eq 'fsr-sdk' -and $_.why -like 'switched off*' }).Count) { Info 'FSR SDK 2.4.0: switched off (unlock Fsr4Int8): the package''s FidelityFX 2.3.0 stays' }
+        return
     }
-    if ($want -ne 'Sdk240') { return }
     $x = $pinsJson.FidelityFX
     if ($DryRun) { Dry "would replace runtime_local\amd\fidelityfx with AMD FSR SDK $($x.version)'s signed DLLs (pinned)"; return }
     Step 'AMD FSR SDK 2.4.0 (FSR 4.1 upscaling on RX 6000 / 7000 / 9000), from AMD''s repository, pinned'
@@ -642,22 +638,53 @@ function Add-FidelityFxSdk([string]$dest) {
 }
 # Intel's XeSS DLLs (G10: XeSS SR, XeSS frame generation): fetched pinned and checked by xess-fetch.ps1; pushcore decides
 # per GPU and driver by their self-tests. A failure leaves them out (XeSS then says "not installed"; everything else runs).
-function Test-XessWanted {
-    if ($Xess -eq 'No') { return $false }
-    if ($Xess -eq 'Yes') { return $true }
-    $off = 0
-    foreach ($u in 'XessFg', 'XessSr') {
-        $o = [Environment]::GetEnvironmentVariable("PUSHMPC_DISABLE_$($u.ToUpper())") -match '^(1|true|yes|on)$'
-        try { if ((Get-ItemProperty "$PmKey\Unlocks" -Name $u -ErrorAction Stop).$u -eq 0) { $o = $true } } catch {}
-        if ($o) { $off++ }
-    }
-    if ($off -ge 2) { return $false }
-    if ($GpuVendor -eq 'Intel') { return $true }
-    # no RTX (DLSS-G / VFG / RTX VSR) and no RX 6000+ (FSR 4.1 upscaling): XeSS is a candidate there, measured by Auto
-    return (Get-GpuFamily (Get-GpuInfo)) -in @('GTX', 'RX 5000', 'Radeon', 'other')
+# An unlock's off switch: PUSHMPC_DISABLE_<UNLOCK>=1 (or true / yes / on) or HKCU\Software\PushMPC\Unlocks <unlock> = 0
+function Test-UnlockOff([string]$u) {
+    if ([Environment]::GetEnvironmentVariable("PUSHMPC_DISABLE_$($u.ToUpperInvariant())") -match '^(1|true|yes|on)$') { return $true }
+    try { return (Get-ItemProperty "$PmKey\Unlocks" -Name $u -ErrorAction Stop).$u -eq 0 } catch { return $false }
 }
+# every unlock switched off here (the same two switches, read whole: the names as given, the engine matches them in any case)
+function Get-UnlocksOff {
+    $e = @(Get-ChildItem Env: | Where-Object { $_.Name -like 'PUSHMPC_DISABLE_*' -and $_.Value -match '^(1|true|yes|on)$' } | ForEach-Object { $_.Name.Substring(16) })
+    $r = @(try { $k = Get-Item "$PmKey\Unlocks" -ErrorAction Stop; $k.GetValueNames() | Where-Object { $k.GetValue($_) -eq 0 } } catch { })
+    @($e + $r | Sort-Object -Unique)
+}
+# The component engine's plan for this PC (logic/components over schema/components.json): PushMpcUpdater.exe --components plan --json
+# for the adapter (Get-GpuInfo: the PUSHMPC_TEST_GPU stand-in or this PC's), the runtime package ($GpuVendor), the unlocks switched off
+# the install folder's records (a damaged file: its .bak's user records) and the user's Setup choices over them (Get-UserChoices; -Save
+# writes them there: install). The exe: -UpdaterExe, else the one next to this script (the package's), else the installed one; none, or
+# no plan from it, stops Setup. One run per input.
+$ComponentPlans = @{}
+function Get-ComponentPlan([string]$Choices = (Get-UserChoices), [switch]$Save) {
+    $g = Get-GpuInfo; $off = @(Get-UnlocksOff) -join ','
+    $a = @('--components', 'plan', '--json', '--gpu', ('{0:X4}:{1:X4}:{2}' -f [int]$g.Vendor, [int]$g.Device, $g.Name), '--package', "$GpuVendor") + @(if ($off) { '--unlocks-off', $off }) +
+         @(if ($InstallDir) { '--install-dir', $InstallDir }) + @(if ($Choices) { '--user', $Choices }) + @(if ($Save) { '--save' })
+    $key = $a -join '|'
+    if ($ComponentPlans.ContainsKey($key)) { return $ComponentPlans[$key] }
+    $exe = @($UpdaterExe, (Join-Path $PSScriptRoot 'PushMpcUpdater.exe'), $(if ($InstallDir) { Join-Path $InstallDir 'PushMpcUpdater.exe' })) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    if (-not $exe) { Fail "PushMpcUpdater.exe not found (-UpdaterExe, next to Setup's script or in the install folder): Setup cannot plan the components" }
+    $p = New-Object Diagnostics.Process
+    $p.StartInfo = New-Object Diagnostics.ProcessStartInfo $exe, (($a | ForEach-Object { if ("$_" -match '[\s"]') { '"' + ("$_" -replace '"', '\"') + '"' } else { "$_" } }) -join ' ')
+    $p.StartInfo.UseShellExecute = $false; $p.StartInfo.RedirectStandardOutput = $true; $p.StartInfo.CreateNoWindow = $true
+    [void]$p.Start(); $out = $p.StandardOutput.ReadToEnd(); $p.WaitForExit()
+    $plan = $null; try { $plan = $out | ConvertFrom-Json } catch { }
+    if ($p.ExitCode -ne 0 -or -not $plan -or $null -eq $plan.want) { Fail "PushMpcUpdater.exe --components plan gave no plan (exit $($p.ExitCode)): $out" }
+    if ($Save) { $ComponentPlans.Clear() }   # the state changed: every plan read before it is stale
+    $ComponentPlans[$key] = $plan
+    return $plan
+}
+# The user's Setup choices as the engine's by:user records (id=removed|wanted): -Xess Yes / No, -FidelityFx Sdk240 / Package, and
+# -ExperimentalExtras No = every community row of the catalogue removed; Auto = no record (an earlier choice stays).
+function Get-UserChoices {
+    $c = @(@(@{ Yes = 'xess=wanted'; No = 'xess=removed' }["$Xess"], @{ Sdk240 = 'fsr-sdk=wanted'; Package = 'fsr-sdk=removed' }["$FidelityFx"]) | Where-Object { $_ })
+    if ($ExperimentalExtras -eq 'No') { $p = Get-ComponentPlan ''; $c += @(@($p.want) + @($p.skipped) | Where-Object community | ForEach-Object { "$($_.id)=removed" }) }
+    $c -join ','
+}
+function Test-ComponentPicked([string]$id) { [bool]@((Get-ComponentPlan).want | Where-Object id -eq $id).Count }
+# the wanted rows' parts, by their pin key's last name (helixsr-* -> Fg, Fsr4Lite, Fsr4Full), in catalogue order
+function Get-WantedParts([string]$like) { @((Get-ComponentPlan).want | Where-Object id -like $like | ForEach-Object { ($_.source -split '\.')[-1] }) }
 function Add-XessSdk([string]$dest) {
-    if (-not (Test-XessWanted)) { return }
+    if (-not (Test-ComponentPicked 'xess')) { return }
     $fetch = Join-Path $PSScriptRoot 'xess-fetch.ps1'
     if (-not (Test-Path $fetch)) { Warn 'xess-fetch.ps1 is not next to the installer: Intel XeSS is left out'; return }
     if ($DryRun) { Dry "would add Intel's XeSS SDK 3.0.2 DLLs to runtime_local\intel\experimental (xess-fetch.ps1, about 100 MB)"; return }
@@ -672,12 +699,8 @@ function Add-XessSdk([string]$dest) {
 # (runtime\amd-nr-rdna3\zluda). pushcore self-tests the route before it uses it (FSR until then). Off switch: Unlocks
 # ZludaVsr = 0 / PUSHMPC_DISABLE_ZLUDAVSR=1 (then nothing is fetched).
 function Add-ZludaVsrFile([string]$dest) {
-    if ($GpuVendor -ne 'AMD') { return }
+    if (-not (Test-ComponentPicked 'zluda-vsr')) { return }
     $fam = Get-GpuFamily (Get-GpuInfo)
-    if ($fam -notin 'RX 7000', 'RX 9000') { return }
-    $off = $env:PUSHMPC_DISABLE_ZLUDAVSR -match '^(1|true|yes|on)$'
-    try { if ((Get-ItemProperty "$PmKey\Unlocks" -Name ZludaVsr -ErrorAction Stop).ZludaVsr -eq 0) { $off = $true } } catch {}
-    if ($off) { Info 'RTX VSR on AMD (ZLUDA): switched off (unlock ZludaVsr)'; return }
     $fetch = Join-Path $PSScriptRoot 'nvidia-vfx-fetch.ps1'
     if (-not (Test-Path $fetch)) { Warn 'nvidia-vfx-fetch.ps1 is not next to the installer: RTX VSR on AMD is not installed (FSR upscaling)'; return }
     if ($DryRun) { Dry "would fetch nvngx_vsr.dll from NVIDIA's wheel into runtime\zluda-vsr (RTX VSR on $fam through ZLUDA)"; return }
@@ -694,17 +717,11 @@ function Add-ZludaVsrFile([string]$dest) {
 # the runtime package's dlssg-lite DLSS-G runtime. pushcore's first DLSS-G open on the port is the
 # self-test; a failure falls back to the next method. Off: -ExperimentalExtras No, PUSHMPC_DISABLE_TURINGDLSSG=1 /
 # PUSHMPC_DISABLE_AMPEREDLSSG=1, or HKCU\Software\PushMPC\Unlocks TuringDlssg / AmpereDlssg = 0.
+# The port's unlock on this GPU: the plan's dlssg-port row (its chip's row, GTX 16 Turing: TU116 / TU117, else its family's: schema/gpu.json
+# dlssgPort, as the core's DlssgPortUnlock); '' when not fetched here.
 function Add-DlssgPort([string]$dest) {
-    if ($GpuVendor -ne 'NVIDIA') { return }
-    # RTX 20, the GTX 16 chips (TU116 / TU117: the same Turing instruction set; pushcore's self-test decides) and RTX 30
-    $gi = Get-GpuInfo
-    $fam = Get-GpuFamily $gi
-    $tu11x = ($gi.Device -ge 0x2180 -and $gi.Device -le 0x21DF) -or ($gi.Device -ge 0x1F80 -and $gi.Device -le 0x1FBF)
-    if ($fam -ne 'RTX 20' -and $fam -ne 'RTX 30' -and -not $tu11x) { return }
-    $unlock = if ($fam -eq 'RTX 30') { 'AmpereDlssg' } else { 'TuringDlssg' }
-    $off = $ExperimentalExtras -eq 'No' -or [Environment]::GetEnvironmentVariable("PUSHMPC_DISABLE_$($unlock.ToUpperInvariant())") -match '^(1|true|yes|on)$'
-    try { if ((Get-ItemProperty "$PmKey\Unlocks" -Name $unlock -ErrorAction Stop).$unlock -eq 0) { $off = $true } } catch {}
-    if ($off) { Info "DLSS-G port: switched off (unlock $unlock or -ExperimentalExtras No)"; return }
+    $unlock = "$(((Get-ComponentPlan).want | Where-Object id -eq 'dlssg-port').unlock)"
+    if (-not $unlock) { return }
     $pinFile = Join-Path $PSScriptRoot 'dlssg-port-pin.json'
     if (-not (Test-Path $pinFile)) { Warn 'dlssg-port-pin.json is not next to the installer: no DLSS-G on this card'; return }
     $pin = Read-Json $pinFile
@@ -729,7 +746,8 @@ function Add-DlssgPort([string]$dest) {
 # HelixSR 3.4.1 (community, HelixSR Freeware License: free use; PushMPC does not redistribute it, Setup fetches the official
 # release on this PC, its pinned files only: runtime-pins.json HelixSR) into runtime_local\community\helixsr:
 #   its frame generation (2x-6x) on GPUs without DLSS-G / VFG (GTX, Radeon, Intel; unlock HelixFg);
-#   HLX FSR 4 (AMD's FSR 4 network as compute shaders) as the FSR upscaler on RX 5000 (Full) and GTX (Lite; unlock HlxFsr4).
+#   HLX FSR 4 (AMD's FSR 4 network as compute shaders) as the FSR upscaler where schema/gpu.json says (RX 5000 and older Radeons
+#   Full, GTX Lite; unlock HlxFsr4).
 # pushcore runs each only after its self-test on the card; a failure falls back (FSR FG / PushFlow; AMD's FSR 3.1).
 # Off: -ExperimentalExtras No, PUSHMPC_DISABLE_HELIXFG=1 / PUSHMPC_DISABLE_HLXFSR4=1, or HKCU\Software\PushMPC\Unlocks HelixFg / HlxFsr4 = 0.
 # RIFE (Veyra's DirectML RIFE, SDR, 2X / 3X): the engine looks for DirectML.dll + onnxruntime.dll and the models only in
@@ -772,14 +790,7 @@ function Add-RifeRuntime([string]$dest) {
     else { Warn "RIFE: $ok of $($RifeModels.Count) models in place; RIFE stays unavailable for the missing multiplier until the runtime is built again (its next update)" }
 }
 function Add-HelixSr([string]$dest) {
-    if ($ExperimentalExtras -eq 'No') { return }
-    $gi = Get-GpuInfo
-    $fam = Get-GpuFamily $gi
-    $isOff = { param($u) ([Environment]::GetEnvironmentVariable("PUSHMPC_DISABLE_$($u.ToUpperInvariant())") -match '^(1|true|yes|on)$') -or
-                         ($(try { (Get-ItemProperty "$PmKey\Unlocks" -Name $u -ErrorAction Stop).$u -eq 0 } catch { $false })) }
-    $parts = @()
-    if ($fam -in 'GTX', 'RX 9000', 'RX 7000', 'RX 6000', 'RX 5000', 'Radeon', 'Intel', 'other' -and -not (& $isOff 'HelixFg')) { $parts += 'Fg' }
-    if (-not (& $isOff 'HlxFsr4')) { if ($fam -eq 'RX 5000') { $parts += 'Fsr4Full' } elseif ($fam -eq 'GTX') { $parts += 'Fsr4Lite' } }
+    $parts = @(Get-WantedParts 'helixsr-*')   # the plan's helixsr rows: Fg, Fsr4Lite / Fsr4Full (schema/gpu.json hlxFg, hlxFsr4)
     if (-not $parts.Count) { return }
     $h = $pinsJson.HelixSR
     $target = Join-Path $dest 'runtime_local\community\helixsr'
@@ -855,14 +866,32 @@ function Write-RuntimeManifest([string]$dest, $pkg, [string]$extraNote, [string]
                             'data-only' = ($pinsJson.loadCheck.dataOnly -join '|').Replace('/', '\'); 'driver-dlls' = ($pinsJson.loadCheck.driverDlls -join '|'); unfetched = $unfetched   # the updater's load check
                             licence = 'LICENSE, THIRD_PARTY_NOTICES.md and licenses\ in this folder (NVIDIA components: licenses\nvidia-*; PushFlow: runtime\experimental\pushflow\licenses)' }
 }
-# Is the runtime in $dir this release's package with this installer's file list and the pins file's upstream overlays (manifest
-# overlay=)? -Package: the package part only (the overlays are then a small fetch, Prepare-Runtime).
+# The add-ons a runtime carries beside the package's files, one row each: Want = Setup fetches it on this PC (off switches included),
+# Needs = what the runtime must already hold for its step to succeed (without it the add-on is not missing: no fetch that cannot
+# succeed), Has = the files that show it is there, Add = its step; paths relative to the runtime. The one list read by
+# Test-RuntimeCurrent, Prepare-Runtime's small fetch and the plan's fetches line. AMD's FSR SDK 2.4.0 is no row: it replaces package files.
+function Get-RuntimeAddons {
+    $w = @((Get-ComponentPlan).want); $ids = @($w | ForEach-Object id); $pin = Join-Path $PSScriptRoot 'dlssg-port-pin.json'
+    $u = "$(($w | Where-Object id -eq 'dlssg-port').unlock)"; $hx = @(Get-WantedParts 'helixsr-*')
+    $p = if ($u -and (Test-Path $pin)) { Read-Json $pin }; $pd = if ($p) { 'runtime\experimental\' + ($p.folder -replace '/', '\') }
+    @([pscustomobject]@{ Name = 'XeSS'; Want = $ids -contains 'xess'; Needs = @(); Has = @('runtime_local\intel\experimental\libxess.dll'); Add = 'Add-XessSdk' }
+      [pscustomobject]@{ Name = 'ZLUDA VSR'; Want = $ids -contains 'zluda-vsr'; Needs = @(); Has = @('runtime\zluda-vsr\nvngx_vsr.dll'); Add = 'Add-ZludaVsrFile' }
+      [pscustomobject]@{ Name = "DLSS-G port ($u)"; Want = [bool]$p; Needs = @(if ($p) { 'runtime\experimental\' + ($p.runtime.path -replace '/', '\') })
+                         Has = @(if ($p) { @($p.backend, $p.kernels) + @($p.texts) | ForEach-Object { "$pd\$($_.path -replace '/', '\')" } }); Add = 'Add-DlssgPort' }
+      [pscustomobject]@{ Name = "HelixSR $($hx -join ' ')"; Want = [bool]$hx.Count; Needs = @(if ($hx -match '^Fsr4') { 'runtime_local\amd\fidelityfx\amd_fidelityfx_loader_dx12.dll' })
+                         Has = @(@('Common') + $hx | ForEach-Object { $pinsJson.HelixSR.parts.$_.PSObject.Properties.Name } | ForEach-Object { "runtime_local\community\helixsr\$($_ -replace '/', '\')" }); Add = 'Add-HelixSr' })
+}
+function Get-MissingAddons([string]$dir) {
+    $absent = { param($rel) @($rel | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dir $_)) }).Count }
+    @(Get-RuntimeAddons | Where-Object { $_.Want -and -not (& $absent $_.Needs) -and (& $absent $_.Has) })
+}
+# Is the runtime in $dir this release's package with this installer's file list, the pins file's upstream overlays (manifest
+# overlay=) and the add-ons wanted here? -Package: the package part only (the overlays and add-ons are then a small fetch, Prepare-Runtime).
 function Test-RuntimeCurrent([string]$dir, $pkg = $Runtime, [switch]$Package) {
     $m = Read-Manifest $dir
     if (-not $m) { return $false }
     if ($m.kv['version'] -ne $pkg.Version -or $m.kv['package-sha256'] -ne $pkg.Sha256 -or $m.kv['subset'] -ne $Runtime.Subset) { return $false }
-    if ((Test-XessWanted) -and -not (Test-Path -LiteralPath (Join-Path $dir 'runtime_local\intel\experimental\libxess.dll'))) { return $false }   # XeSS added later
-    if (-not $Package -and "$($m.kv['overlay'])" -ne (Get-OverlayPins)) { return $false }
+    if (-not $Package -and ("$($m.kv['overlay'])" -ne (Get-OverlayPins) -or @(Get-MissingAddons $dir).Count)) { return $false }
     return -not (Test-ComponentFiles $dir)
 }
 # the installed runtime's vendor= (NVIDIA or AMD), '' when there is none
@@ -899,22 +928,25 @@ function Use-EarlierChoices($state) {
     if ($again) { Info "graphics card changed: the FSR SDK and PushFlow runtime choices are made again for this PC's graphics card ($GpuVendor runtime package)" }
     # PushFlow's runtime: kept (and fetched again after a failed download) when the first install chose it for this card
     if (-not $again -and $Pmml -eq 'Auto' -and $c.pmml -ne 'Yes' -and -not (Get-StateValue $state 'pmmlInstalled')) { $script:Pmml = 'No'; Info 'PushFlow runtime: this install did not have it, so a repair or update does not download it (-Pmml Yes adds it)' }
-    if (-not $again -and $FidelityFx -eq 'Auto' -and $c.fsr -eq 'Package') { $script:FidelityFx = 'Package' }
+    # an earlier record's FSR SDK No (made on an AMD card: other cards always recorded Package) becomes the engine's fsr-sdk removed/by:user
+    # record at this install's save (Get-UserChoices); the choices record no longer holds it
+    if ($was -eq 'AMD' -and -not $again -and $FidelityFx -eq 'Auto' -and $c.PSObject.Properties['fsr'] -and $c.fsr -eq 'Package') { $script:FidelityFx = 'Package' }
     if ($PlexSwap -eq 'Auto' -and $c.plex -eq 'No') { $script:PlexSwap = 'No' }
     if ($MpvBuild -eq 'Auto' -and $c.PSObject.Properties['mpvbuild'] -and $c.mpvbuild -eq 'No') { $script:MpvBuild = 'No' }
     if ($LibmpvSwap -eq 'Auto' -and $c.PSObject.Properties['libmpv'] -and $c.libmpv -eq 'No') { $script:LibmpvSwap = 'No' }
 }
+# the choices that have no catalogue row yet (PushFlow runtime, Plex, PushMPC's mpv, libmpv: CM5 / CM8); the catalogue rows' choices are
+# the engine's by:user records (Get-ComponentPlan -Save)
 function Save-Choices($state) {
-    $fsr = if ($FidelityFx -eq 'Package' -or $GpuVendor -ne 'AMD') { 'Package' } else { 'Auto' }
     $gi = Get-GpuInfo
     $pm = if ($Pmml -ne 'No' -and @(Get-PmmlEps (Get-GpuFamily $gi) $gi).Count) { 'Yes' } else { 'No' }
-    Set-StateValue $state 'choices' ([pscustomobject][ordered]@{ vendor = $GpuVendor; pmml = $pm; fsr = $fsr; plex = $(if ($PlexSwap -eq 'No') { 'No' } else { 'Yes' })
+    Set-StateValue $state 'choices' ([pscustomobject][ordered]@{ vendor = $GpuVendor; pmml = $pm; plex = $(if ($PlexSwap -eq 'No') { 'No' } else { 'Yes' })
         mpvbuild = $(if ($MpvBuild -eq 'No') { 'No' } else { 'Yes' }); libmpv = $(if ($LibmpvSwap -eq 'No') { 'No' } else { 'Yes' }) })
 }
 function Get-StagedRuntime($pkg) { Join-Path $InstallDir "staging\runtime-$($pkg.Version)" }
 # The runtime for install/update: the first that is current, as it is: the installed one (nothing to do), the one an earlier run prepared
 # (an update that waits for Microsoft's files), this setup's copy; else into staging\runtime-<version>: a runtime of this package already here (installed, then this setup's) with the upstream
-# overlays it lacks laid over a copy, Microsoft's Visual C++ files it lacks added (a failed fetch: one warning, that runtime as it is), else an existing PushFPS / Veyra
+# overlays it lacks laid over a copy (the add-ons wanted and missing added there, Get-MissingAddons), Microsoft's Visual C++ files it lacks added (a failed fetch: one warning, that runtime as it is), else an existing PushFPS / Veyra
 # install's files or the package (cache, own download folder, or Veyra's release), completed by Complete-Runtime.
 function Prepare-Runtime($pkg = $Runtime) {
     $dest = Get-StagedRuntime $pkg; $ours = @((Join-Path $InstallDir 'runtime'), (Join-Path $StageDir 'runtime'))   # (not $here: the script's folder, read by what this calls)
@@ -924,12 +956,15 @@ function Prepare-Runtime($pkg = $Runtime) {
     foreach ($base in $ours) {
         if (-not (Test-RuntimeCurrent $base $pkg -Package)) { continue }
         Step "Runtime: $base with the upstream overlays"
-        if ((Add-UpstreamOverlay $base -FetchOnly) -or $DryRun) { if ($DryRun) { return $null }; Complete-RuntimeVc $base; return $base }   # first into the cache: a failed fetch (warned) copies nothing, the package's copy stays
+        $missing = @(Get-MissingAddons $base)
+        if ((Add-UpstreamOverlay $base -FetchOnly) -or $DryRun) { if ($DryRun) { foreach ($a in $missing) { & $a.Add $base }; return $null }; Complete-RuntimeVc $base; return $base }   # first into the cache: a failed fetch (warned) copies nothing, the package's copy stays
         if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
         $root = (Resolve-Path $base).Path.TrimEnd('\')
         foreach ($f in (Get-ChildItem $root -Recurse -File | Where-Object { $_.FullName -ne "$root\manifest.txt" })) { Copy-Existing $f.FullName (Join-Path $dest $f.FullName.Substring($root.Length + 1)) }
         [void](Add-UpstreamOverlay $dest)   # from the cache
+        $had = @(Get-RuntimeDlls $dest); foreach ($a in $missing) { & $a.Add $dest }   # an add-on DLL: optional= (the updater's drop rule)
         $kv = (Read-Manifest $base).kv; $kv['overlay'] = Get-OverlayPins $dest
+        $kv['optional'] = @(@("$($kv['optional'])" -split '\|') + @(Get-RuntimeDlls $dest | Where-Object { $had -notcontains $_ }) | Where-Object { $_ } | Sort-Object -Unique) -join '|'
         Write-Manifest $dest $kv   # a new file: manifest.txt is never a link into $base
         Complete-RuntimeVc $dest
         return $dest
@@ -1042,7 +1077,7 @@ function Invoke-Stage {
     Copy-Item (Join-Path $FilterBin 'PushMpcFilter.ax'), (Join-Path $FilterBin 'PushMpcExit.dll') $f
     Copy-Item @($InstallerFiles | ForEach-Object { Join-Path $here $_ }) $f   # the installer travels with the filter (uninstall, update)
     # its helpers for NVIDIA's wheel and AMD's FSR SDK 2.4.0 (fetched at install, pinned) travel with it
-    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'xess-fetch.ps1', 'dlssg-port-pin.json', 'pushmpc-capture.ps1', 'pmml-fetch.ps1', 'ml-runtime-pin.json', 'pushmpc-plex.ps1', 'vapoursynth-pin.json', 'pushmpc-libmpv.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
+    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'xess-fetch.ps1', 'xess-pin.json', 'dlssg-port-pin.json', 'pushmpc-capture.ps1', 'pmml-fetch.ps1', 'ml-runtime-pin.json', 'pushmpc-plex.ps1', 'vapoursynth-pin.json', 'pushmpc-libmpv.ps1') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
     # the anime upscalers: the pinned fetch and the graphs (no weights: Setup fetches those)
     foreach ($x in 'anime-models-fetch.ps1', 'anime-models-pin.json', 'content-model-pin.json') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $f } }
     $pg = $PmmlGraphs
@@ -1238,7 +1273,7 @@ function Invoke-Package {
     Copy-Item @($InstallerFiles | ForEach-Object { Join-Path $here $_ }) $out   # the installer and the files it reads
     # PushMPC's own mpv build (an optional release asset, not in Setup's payload)
     foreach ($z in @(Get-ChildItem -LiteralPath $StageDir -Filter 'PushMPC-mpv-windows-*.zip' -ErrorAction SilentlyContinue)) { Copy-Item -LiteralPath $z.FullName $ReleaseDir -Force }
-    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'xess-fetch.ps1', 'dlssg-port-pin.json') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $out } }
+    foreach ($x in 'nvidia-vfx-fetch.ps1', 'nvidia-vfx-pin.json', 'xess-fetch.ps1', 'xess-pin.json', 'dlssg-port-pin.json') { if (Test-Path (Join-Path $here $x)) { Copy-Item (Join-Path $here $x) $out } }
     $cmd = @('@echo off', 'rem PushMPC: installs for this Windows user (no administrator rights). Veyra''s runtime package is downloaded from Veyra''s GitHub release.',
              'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0pushmpc-install.ps1" install %*', 'pause')
     [IO.File]::WriteAllText((Join-Path $out 'Install-PushMPC.cmd'), ($cmd -join "`r`n") + "`r`n")
@@ -1413,33 +1448,14 @@ function Get-GpuInfo {
     if ($list.Count) { return $list[0] }   # e.g. Microsoft Basic Display Adapter (a runner, a VM)
     return [pscustomobject]@{ Name = ''; Vendor = 0; Device = 0; Driver = ''; Source = 'none' }
 }
-function Get-GpuFamily($g) {
-    $n = "$($g.Name)"
-    switch ([int]$g.Vendor) {
-        0x10DE {
-            if ($n -match 'RTX 50|Blackwell|RTX PRO') { return 'RTX 50' }
-            if ($n -match 'RTX 40|Ada') { return 'RTX 40' }
-            if ($n -match 'RTX 30|RTX A') { return 'RTX 30' }
-            if ($n -match 'RTX 20|TITAN RTX|Quadro RTX') { return 'RTX 20' }
-            if ($n -match 'RTX') { return 'RTX 40' }   # an unknown RTX name: a newer card (pushcore's rule)
-            return 'GTX'
-        }
-        0x1002 {
-            foreach ($m in [regex]::Matches($n, '(?i)rx\s*(\d)')) { switch ($m.Groups[1].Value) { '9' { return 'RX 9000' } '7' { return 'RX 7000' } '6' { return 'RX 6000' } '5' { return 'RX 5000' } } }
-            return 'Radeon'
-        }
-        0x8086 { return 'Intel' }
-        0 { return 'none' }
-        0x1414 { return 'none' }   # Microsoft Basic Display Adapter / WARP: no hardware GPU
-        default { return 'other' }
-    }
-}
-function Test-Gtx16($g) { $g.Vendor -eq 0x10DE -and (($g.Device -ge 0x2180 -and $g.Device -le 0x21DF) -or ($g.Device -ge 0x1F80 -and $g.Device -le 0x1FBF) -or "$($g.Name)" -match 'GTX ?16|MX[45]50') }
+function Get-GpuChip($g) { @($PmGpuChips | Where-Object { $_.Vendor -eq $g.Vendor -and $g.Device -ge $_.First -and $g.Device -le $_.Last })[0] }   # schema/gpu.json chips (the core's ChipOf)
+function Test-Gtx16($g) { $g.Vendor -eq 0x10DE -and ((Get-GpuChip $g).Name -in 'TU116', 'TU117' -or "$($g.Name)" -match 'GTX ?16|MX[45]50') }
 function Test-Nvofa($g, [string]$fam) {
     if ($g.Vendor -ne 0x10DE) { return $false }
     if ($fam -like 'RTX*') { return $true }
-    if ($g.Device -ge 0x1F80 -and $g.Device -le 0x1FBF) { return $false }   # TU117 has no optical-flow unit
-    return ($g.Device -ge 0x2180 -and $g.Device -le 0x21DF) -or "$($g.Name)" -match 'GTX 1660|1650 SUPER'
+    $chip = (Get-GpuChip $g).Name
+    if ($chip -eq 'TU117') { return $false }   # TU117 has no optical-flow unit
+    return $chip -eq 'TU116' -or "$($g.Name)" -match 'GTX 1660|1650 SUPER'
 }
 # the pmml runtime (PushFlow on other ONNX Runtime EPs; optional): the order of pm::MlRuntimeFolder (pm_data_root.h) after
 # the per-call -PmmlRuntime: a set -PmmlRuntime or PMML_RUNTIME is authoritative (that folder or none), HKCU MlRuntime,
@@ -1673,7 +1689,7 @@ function Get-AutoPlan {
         'RX 9000' { 'PushFlow, then FSR 3.1 / FSR 4 frame generation, AMD FRC' }
         { $_ -in 'RX 7000', 'RX 6000', 'RX 5000', 'Radeon' } { 'PushFlow, then FSR 3.1 FG, AMD FRC' }
         'Intel' { 'PushFlow, then FSR 3.1 FG (XeSS-FG and Intel VPL interpolation after their self-tests)' }
-        'other' { 'PushFlow, then FSR 3.1 FG' }
+        'other GPU' { 'PushFlow, then FSR 3.1 FG' }
         default { '' }
     }
     $sr = switch ($fam) {
@@ -1684,7 +1700,7 @@ function Get-AutoPlan {
         'RX 6000' { 'FSR 4.1 INT8 through AMD FSR SDK 2.4 (offered by Setup) with AMD driver 26.10.1 or newer; FSR 3.1 with an older driver or without the SDK' }
         { $_ -in 'RX 5000', 'Radeon' } { 'FSR' }
         'Intel' { 'NIS (Intel VPL super resolution after its self-test)' }
-        'other' { 'NIS' }
+        'other GPU' { 'NIS' }
         default { '' }
     }
     $pushflow = Test-Path -LiteralPath (Join-Path (Join-Path $InstallDir 'runtime') $PushFlow.Rel)
@@ -1706,7 +1722,8 @@ function Get-AutoPlan {
                 else { 'the VLC module on the portable engine (a Vulkan GPU, else the CPU)' })
         pushflow = $(if ($pushflow) { 'installed' } else { 'not installed' })
         pmmlRuntime = $rt; pmmlBackend = $pm.backend; pmmlWhy = $pm.why; pmmlEps = (@(Get-PmmlEps $fam $g) -join ',')
-        fsrSdk240 = $(if ($fsrOffer) { if ($FidelityFx -eq 'Package') { 'offered, declined (the package''s FSR SDK 2.3 set)' } else { 'on: AMD FSR SDK 2.4.0 (FSR 4.1 INT8 upscaling)' } } else { 'not for this GPU' })
+        fsrSdk240 = $(if ($fsrOffer) { if ($FidelityFx -eq 'Package' -or @((Get-ComponentPlan).skipped | Where-Object { $_.id -eq 'fsr-sdk' -and $_.why -eq 'removed by the user' }).Count) { 'offered, declined (the package''s FSR SDK 2.3 set)' } else { 'on: AMD FSR SDK 2.4.0 (FSR 4.1 INT8 upscaling)' } } else { 'not for this GPU' })
+        fetches = $(@(Get-RuntimeAddons | Where-Object Want | ForEach-Object Name) -join ', ' | ForEach-Object { if ($_) { $_ } else { 'none' } })   # the add-ons Setup fetches here
     }
 }
 function Show-AutoPlan($p) {
@@ -1715,6 +1732,7 @@ function Show-AutoPlan($p) {
     Info "Engine for mpv and mpv-based players: $($p.mpv)"
     Info "PushFlow's ONNX Runtime EP: $(if ($p.pmmlBackend) { $p.pmmlBackend } else { 'DirectML' }) ($($p.pmmlWhy))"
     Info "AMD FSR SDK 2.4: $($p.fsrSdk240)"
+    Info "Setup also fetches: $($p.fetches)"
 }
 # pmml.txt beside PushFlow's models (<InstallDir>\runtime\runtime\experimental\pushflow: the runtime component keeps the
 # package's runtime\ folder): pushcore reads runtime= and backend= from it (the engine patch named in scripts/engine-pin.json,

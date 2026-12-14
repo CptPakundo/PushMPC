@@ -4,6 +4,7 @@
 #include "routes/dshow/src/filter.h"
 #include "routes/dshow/src/page_status.h"
 #include "routes/dshow/src/version.h"
+#include "platform/gpu/adapter.h"   // the device's video memory (one read)
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -53,9 +54,8 @@ void CPushMpcFilter::CloseRetired(const char* why)
 }
 bool CPushMpcFilter::VideoMemoryShort()
 {
-    ComPtr<IDXGIDevice> dd; ComPtr<IDXGIAdapter> a; ComPtr<IDXGIAdapter3> a3; DXGI_QUERY_VIDEO_MEMORY_INFO mi = {};
-    if (!m_device || FAILED(m_device.As(&dd)) || FAILED(dd->GetAdapter(&a)) || FAILED(a.As(&a3)) || FAILED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mi))) return false;
-    return mi.CurrentUsage + (1024ull << 20) > mi.Budget;
+    uint64_t budget = 0, usage = 0;
+    return pm::VideoMemoryOfDevice(m_device.Get(), budget, usage) && usage + (1024ull << 20) > budget;
 }
 void CPushMpcFilter::SwapDrainOld()
 {
@@ -400,13 +400,12 @@ bool CPushMpcFilter::QuickStartWanted(const PushCoreSettings& ps, std::string& w
     }
     // two graphs live for a moment: room for both on the GPU (estimate: the graph's pools at the output size plus the
     // frame generation buffers and the SDK contexts; 1.7 GB + 0.5 GB + ~0.4 GB at 3840x2080 8x, measured)
-    ComPtr<IDXGIDevice> dd; ComPtr<IDXGIAdapter> a; ComPtr<IDXGIAdapter3> a3;
-    DXGI_QUERY_VIDEO_MEMORY_INFO mi = {};
-    if (m_device && SUCCEEDED(m_device.As(&dd)) && SUCCEEDED(dd->GetAdapter(&a)) && SUCCEEDED(a.As(&a3)) && SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mi))) {
+    uint64_t budget = 0, usage = 0;
+    if (pm::VideoMemoryOfDevice(m_device.Get(), budget, usage)) {
         UINT w = 0, h = 0; { std::lock_guard<std::mutex> lk(m_fmtLock); w = m_outFmt.w; h = m_outFmt.h; }
         const double frame = double(std::max(w, 640u)) * std::max(h, 360u) * 4.0;
         const double graph = frame * (200.0 + 4.0 * ps.multiplier) + 600.0 * 1048576.0;
-        const double room = mi.Budget > mi.CurrentUsage ? double(mi.Budget - mi.CurrentUsage) : 0.0;
+        const double room = budget > usage ? double(budget - usage) : 0.0;
         if (room < 2.0 * graph + 512.0 * 1048576.0) { why = std::format("not enough free video memory for two graphs ({:.1f} GB free, {:.1f} GB needed)", room / 1073741824.0, (2.0 * graph + 512.0 * 1048576.0) / 1073741824.0); return false; }
     }
     return true;
@@ -560,10 +559,10 @@ bool CPushMpcFilter::TryStartSwap(bool noSwap)
     UINT w = 0, h = 0; { std::lock_guard<std::mutex> lk(m_fmtLock); w = m_outFmt.w; h = m_outFmt.h; }
     in.needBytes = pm::reload::GraphVideoBytes(w, h, uint32_t(std::max<int>(int(ps.multiplier), 1)));
     {
-        ComPtr<IDXGIDevice> dd; ComPtr<IDXGIAdapter> a; ComPtr<IDXGIAdapter3> a3; DXGI_QUERY_VIDEO_MEMORY_INFO mi = {};
-        if (m_device && SUCCEEDED(m_device.As(&dd)) && SUCCEEDED(dd->GetAdapter(&a)) && SUCCEEDED(a.As(&a3)) && SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mi))) {
+        uint64_t budget = 0, usage = 0;
+        if (pm::VideoMemoryOfDevice(m_device.Get(), budget, usage)) {
             in.memoryKnown = true;
-            in.roomBytes = mi.Budget > mi.CurrentUsage ? double(mi.Budget - mi.CurrentUsage) : 0.0;
+            in.roomBytes = budget > usage ? double(budget - usage) : 0.0;
         }
     }
     pm::reload::SwapStep v = pm::reload::SwapVerdict(in);

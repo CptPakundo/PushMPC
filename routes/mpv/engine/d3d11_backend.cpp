@@ -37,6 +37,8 @@
 #include "pushmpc/pm_data_root.h"   // registry root and the data root from the names table
 #include "d3d11_content.h"
 #include "core_out_map.h"
+#include "assumed_gpu.h"   // what Auto assumes of the adapter when pushcore_capabilities does not answer
+#include "../../../platform/gpu/adapter.h"   // the adapter behind mpv's device and its family
 
 using Microsoft::WRL::ComPtr;
 
@@ -176,49 +178,6 @@ int SehCaps(PushCoreCapabilitiesFn fn, uint64_t luid, const wchar_t* root, PushC
     __try { return fn(luid, root, c); } __except (EXCEPTION_EXECUTE_HANDLER) { return PUSHCORE_ERROR; }
 }
 
-// The adapter behind mpv's D3D11 device (the decoder's): the one Auto must judge, not DXGI's first adapter
-bool AdapterOf(ID3D11Device* dev, DXGI_ADAPTER_DESC& d)
-{
-    ComPtr<IDXGIDevice> dx; ComPtr<IDXGIAdapter> ad;
-    return dev && SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&dx))) && SUCCEEDED(dx->GetAdapter(&ad)) && SUCCEEDED(ad->GetDesc(&d));
-}
-
-// pushcore's family rule (PushCoreGpu.cpp familyOf), for when pushcore_capabilities cannot answer
-uint32_t FamilyOfAdapter(uint32_t vendor, const std::wstring& name)
-{
-    std::wstring a = name; for (auto& c : a) c = wchar_t(towupper(c));
-    auto has = [&](const wchar_t* s) { return a.find(s) != std::wstring::npos; };
-    if (vendor == 0x10DE) {
-        if (has(L"RTX 50") || has(L"BLACKWELL") || has(L"RTX PRO")) return pm::kRtx50;
-        if (has(L"RTX 40") || has(L"ADA")) return pm::kRtx40;
-        if (has(L"RTX 30") || has(L"RTX A")) return pm::kRtx30;
-        if (has(L"RTX 20") || has(L"TITAN RTX") || has(L"QUADRO RTX")) return pm::kRtx20;
-        return has(L"RTX") ? pm::kRtx40 : pm::kGtx;
-    }
-    if (vendor == 0x1002) {
-        for (size_t i = 0; i + 3 < a.size(); ++i) {
-            if (a[i] != L'R' || a[i + 1] != L'X') continue;
-            size_t n = i + 2;
-            while (n < a.size() && a[n] == L' ') ++n;
-            if (n >= a.size() || !iswdigit(a[n])) continue;
-            switch (a[n]) { case L'9': return pm::kRdna4; case L'7': return pm::kRdna3; case L'6': return pm::kRdna2; case L'5': return pm::kRdna1; default: break; }
-        }
-        return pm::kAmdOther;
-    }
-    if (vendor == 0x8086) return pm::kIntel;
-    return pm::kOtherGpu;
-}
-
-// What Auto assumes when pushcore_capabilities fails: what the GPU class can run with the files Setup installs, so
-// frame generation stays on (an open that then fails is retried once without frame generation, see Init)
-uint32_t AssumedCaps(uint32_t fam)
-{
-    uint32_t c = (1u << pm::kCapPushFlow) | (1u << pm::kCapFsrFg) | (1u << pm::kCapFsrSr) | (1u << pm::kCapNis);
-    if (fam == pm::kRtx50 || fam == pm::kRtx40 || fam == pm::kRtx30) c |= (1u << pm::kCapVfg) | (1u << pm::kCapDlssg);
-    if (fam >= pm::kRtx50 && fam <= pm::kRtx20) c |= (1u << pm::kCapRtxVsr) | (1u << pm::kCapVsrFamilies) | (1u << pm::kCapRtxHdr);
-    return c;
-}
-
 // ------------------------------------------------------------------------------------------------ the copy pass
 const char kShader[] = R"(
 Texture2D<float4> src : register(t0);
@@ -292,9 +251,9 @@ public:
         // the GPU and the display as Auto sees them
         // R-MN1: the query once ran with structSize 0 and the core folder as the root, so it always failed and Auto
         // fell to x1 with frame generation off. Now: the right struct, the runtime root, mpv's own adapter.
-        DXGI_ADAPTER_DESC ad{};
-        const bool haveAdapter = AdapterOf(m_dev.Get(), ad);
-        const uint64_t luid = haveAdapter ? (uint64_t(uint32_t(ad.AdapterLuid.HighPart)) << 32) | ad.AdapterLuid.LowPart : 0;
+        pm::GpuAdapter ad;   // mpv's own adapter (the decoder's): the one Auto must judge, not DXGI's first
+        pm::AdapterOfDevice(m_dev.Get(), ad);   // none: ad's defaults (other GPU, LUID 0)
+        const uint64_t luid = ad.luid;
         const std::wstring runtimeRoot = RuntimeRoot(o, coreDir);
         PushCoreCaps caps{};
         caps.structSize = sizeof(caps);
@@ -310,14 +269,14 @@ public:
                 pm::stored::Bytes(pm::FamilyName(g.family)), caps.vendorId, caps.deviceId, g.available));
         } else {
             // no answer: judge mpv's adapter by its name and vendor, assume what that class runs with Setup's files
-            g.name = haveAdapter ? std::wstring(ad.Description) : L"";
-            g.family = haveAdapter ? FamilyOfAdapter(ad.VendorId, g.name) : uint32_t(pm::kOtherGpu);
-            g.hardware = g.available = AssumedCaps(g.family);
+            g.name = ad.name;
+            const AssumedGpu a = AssumeGpu(ad.family);
+            g.family = a.family; g.hardware = g.available = a.caps;
             for (uint32_t i = 0; i < pm::kCapCount; ++i) if (!g.has(i)) g.reason[i] = L"capabilities unknown (pushcore did not answer)";
             m_assumedCaps = true;
             Log(std::format("d3d11: capabilities: pushcore_capabilities {} ({}); judged by the adapter: {} ({}, vendor {:04X}), assumed 0x{:X}",
                 w.caps ? "failed" : "missing", caps.reason[0][0] ? caps.reason[0] : "no reason given", pm::stored::Bytes(g.name),
-                pm::stored::Bytes(pm::FamilyName(g.family)), haveAdapter ? uint32_t(ad.VendorId) : 0u, g.available));
+                pm::stored::Bytes(pm::FamilyName(g.family)), ad.vendor, g.available));
         }
         pm::Costs costs;
         costs.card = pm::CardFactor(g.name, g.family);
@@ -854,8 +813,8 @@ private:
         // PUSHMPC_TEST_QUICK_ANY_GPU=1 (tests only: the stub core on WARP): no GPU and no warm-core condition
         wchar_t anyGpu[8] = {};
         const bool test = GetEnvironmentVariableW(L"PUSHMPC_TEST_QUICK_ANY_GPU", anyGpu, 8) && anyGpu[0] == L'1';
-        DXGI_ADAPTER_DESC ad{};
-        if (!test && (!AdapterOf(m_dev.Get(), ad) || ad.VendorId != 0x10DE)) { why = "not an NVIDIA GPU"; return false; }
+        pm::GpuAdapter ad;
+        if (!test && (!pm::AdapterOfDevice(m_dev.Get(), ad) || !pm::NvidiaRuntimes(ad.family))) { why = "not an NVIDIA GPU"; return false; }
         if (m_ps.multiplier < 2) { why = "no frame generation"; return false; }
         if (m_ps.fgBackend != PUSHCORE_FG_VFG && m_ps.fgBackend != PUSHCORE_FG_NVOF && m_ps.fgBackend != PUSHCORE_FG_FSR) { why = "the frame generation method needs NGX"; return false; }
         if (m_ps.videoHdr) { why = "RTX Video HDR sets the output signal"; return false; }
