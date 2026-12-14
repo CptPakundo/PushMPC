@@ -80,7 +80,15 @@
     },
     "osx-arm64": {
       "what": "Homebrew's bottles: mpv is built with VapourSynth and depends on Homebrew's vapoursynth",
-      "homebrew": ["mpv", "vapoursynth"]
+      "homebrew": ["mpv", "vapoursynth"],
+      "player": {"formula": "mpv", "exe": "bin/mpv"},
+      "runtime": {"formula": "vapoursynth"}
+    },
+    "linux-x64": {
+      "what": "Homebrew on Linux (the formula's Linux route): the same formulae as on Apple silicon",
+      "homebrew": ["mpv", "vapoursynth"],
+      "player": {"formula": "mpv", "exe": "bin/mpv"},
+      "runtime": {"formula": "vapoursynth"}
     }
   },
   "shinchiroMpv": {

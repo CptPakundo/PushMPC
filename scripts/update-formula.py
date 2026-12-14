@@ -7,7 +7,8 @@
 
 --check: the formula's copies of the project's pins (Homebrew needs them as literals) equal the pins: IINA_FFMPEG
 (tag => sha256, in order) = routes/mpv/pins.json iinaBridge.tags, resource "onnxruntime-headers" url / sha256 =
-scripts/ml-runtime-pin.json onnxruntime.core. Exit 1 with each difference, else 0 (apple.yml's homebrew job runs it first).
+scripts/ml-runtime-pin.json onnxruntime.core, "vapoursynth-headers" = vapoursynth-pin.json vapoursynth.source,
+"mpv-headers" = routes/mpv/pins.json mpv.archive. Exit 1 with each difference, else 0 (apple.yml's homebrew job runs it first).
 
 Sets the formula's url / version / sha256 (the source tarball), the pmml-graphs resource, the plex-mac resource
 (Plex for Mac) and the kodi-mac resource (the Kodi add-on for Kodi on the Mac). Without --plex / --kodi, or when that
@@ -52,11 +53,13 @@ def check_pins(formula):
     have = re.findall(r'"([^"]+)"\s*=>\s*"([0-9a-f]{64})"', table[1] if table else '')
     want = [(t['tag'], t['sha256'].lower()) for t in pin('routes/mpv/pins.json')['iinaBridge']['tags']]
     ort = pin('scripts/ml-runtime-pin.json')['onnxruntime']['core']
-    res = re.search(r'resource "onnxruntime-headers" do\n\s*url "([^"]*)"\n\s*sha256 "([^"]*)"', text)
     diff = [] if have == want else [f'IINA_FFMPEG {have} differs from routes/mpv/pins.json iinaBridge {want}']
-    if not res or (res[1], res[2]) != (ort['url'], ort['sha256'].lower()):
-        diff.append(f'resource "onnxruntime-headers" {res and (res[1], res[2])} differs from ml-runtime-pin.json '
-                    f'onnxruntime.core {(ort["url"], ort["sha256"])}')
+    # the header resources: resource name -> the pin entry with its url and sha256
+    for name, p in (('onnxruntime-headers', ort), ('vapoursynth-headers', pin('scripts/vapoursynth-pin.json')['vapoursynth']['source']),
+                    ('mpv-headers', pin('routes/mpv/pins.json')['mpv']['archive'])):
+        res = re.search(r'resource "' + name + r'" do\n\s*url "([^"]*)"\n\s*sha256 "([^"]*)"', text)
+        if not res or (res[1], res[2]) != (p['url'], p['sha256'].lower()):
+            diff.append(f'resource "{name}" {res and (res[1], res[2])} differs from its pin {(p["url"], p["sha256"])}')
     for d in diff:
         print('update-formula --check:', d)
     print(f'update-formula --check: {len(diff)} differences ({len(want)} FFmpeg tags, ONNX Runtime {ort["version"]})')

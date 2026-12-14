@@ -69,7 +69,8 @@
     { "tag": "n9.0.3", "commit": "76c070aa057b590b75343e848f8b98b03c496572" },
     { "tag": "n9.1", "commit": "74e4393595cf2b5857f0da925c4e0dd74ea306e5" }
   ],
-  "mpv": { "repo": "https://github.com/mpv-player/mpv.git", "tag": "v0.42.0", "commit": "b0841e8c4d156b8403dc1876c4cbd9011eb583f3" },
+  "mpv": { "repo": "https://github.com/mpv-player/mpv.git", "tag": "v0.42.0", "commit": "b0841e8c4d156b8403dc1876c4cbd9011eb583f3",
+           "archive": { "what": "the tag's source archive: the formula's mpv-headers resource (client API headers, 2026-12-14)", "url": "https://github.com/mpv-player/mpv/archive/refs/tags/v0.42.0.tar.gz", "sha256": "bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd" } },
   "libplacebo": { "repo": "https://code.videolan.org/videolan/libplacebo.git", "tag": "v7.387.0", "commit": "275f7dea27924cdd34ab2e6c20e448b6bc4fab65" },
   "vulkanHeaders": { "repo": "https://github.com/KhronosGroup/Vulkan-Headers.git", "tag": "vulkan-sdk-1.4.363.0", "commit": "6802bb4733b63ed5efd3adb308a6c885ef180ea1" },
   "appimageRuntime": { "what": "AppImage type 2 runtime (MIT), checked against the SHA-256 digest GitHub publishes for the release asset", "repo": "AppImage/type2-runtime", "tag": "20251108", "asset": "runtime-x86_64", "sha256": "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d" },

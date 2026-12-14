@@ -34,9 +34,9 @@ class Pushmpc < Formula
 
   depends_on "cmake" => :build
   depends_on "pkgconf" => :build
-  # Homebrew's mpv is built with VapourSynth (it depends on the vapoursynth formula)
-  depends_on "mpv"
-  depends_on "vapoursynth"
+  # no mpv / vapoursynth here: pushmpc-setup sets up the player and the VapourSynth runtime for this machine from
+  # scripts/vapoursynth-pin.json "providers" (scripts/vs-provision.py); macOS's own python3 runs the build tools and setup
+  uses_from_macos "python"
   # capture mode on macOS (pushmpc-capture: QuickTime Player, Infuse, browsers): its shaders, and Vulkan on Metal;
   # the portable GPU engine's Vulkan driver (Apple silicon and Intel Macs): the engine finds Homebrew's
   # libMoltenVK.dylib by itself
@@ -79,6 +79,18 @@ class Pushmpc < Formula
   resource "onnxruntime-headers" do
     url "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.30.0/microsoft.ml.onnxruntime.1.30.0.nupkg"
     sha256 "30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2"
+  end
+
+  # VapourSynth's SDK headers (include/VapourSynth4.h): the source of the runtime's tag (vapoursynth-pin.json
+  # vapoursynth.source); mpv's client API headers (include/mpv/client.h) for the IINA bridge: the source of the tag
+  # routes/mpv/pins.json "mpv" pins (the same tag as the osx-x64 player). Headers only, nothing built.
+  resource "vapoursynth-headers" do
+    url "https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R82.tar.gz"
+    sha256 "8994fbcfa2fcaa5dc94109e547060521f60829a0899747e98e351bed72bd9611"
+  end
+  resource "mpv-headers" do
+    url "https://github.com/mpv-player/mpv/archive/refs/tags/v0.42.0.tar.gz"
+    sha256 "bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd"
   end
 
   # pmml's graphs (pmml/scripts/make_graphs.py output, GPL-3.0), a release asset: release.yml builds it; at release
@@ -125,30 +137,11 @@ class Pushmpc < Formula
     sha256 "f773bce6cf5fe7e5e5d599a695edd40df5cd7a20c3d08c4d164d07591d5bead3"
   end
 
-  # the Python that Homebrew's vapoursynth is built for (its plugin folder lives in that Python's site-packages)
-  def vs_python
-    Formula["vapoursynth"].deps.map(&:name).grep(/^python@\d/).first || "python@3.15"
-  end
-
-  def vs_site_packages
-    "lib/python#{vs_python.delete_prefix("python@")}/site-packages"
-  end
-
   def install
-    # the SDK headers (VapourSynth4.h) from Homebrew's vapoursynth: pkg-config first, then a search
-    inc = begin
-      Utils.safe_popen_read("pkgconf", "--variable=includedir", "vapoursynth").chomp
-    rescue ErrorDuringExecution
-      ""
-    end
-    inc = File.join(inc, "vapoursynth") if !inc.empty? && !File.exist?(File.join(inc, "VapourSynth4.h"))
-    if inc.empty? || !File.exist?(File.join(inc, "VapourSynth4.h"))
-      vs_prefix_real = formula_opt_prefix("vapoursynth").realpath
-      hdr = Dir["#{vs_prefix_real}/**/VapourSynth4.h"].first
-      odie "VapourSynth4.h not found in the vapoursynth formula" unless hdr
-      inc = File.dirname(hdr)
-    end
-    ohai "VapourSynth headers: #{inc}"
+    py = which("python3") # macOS's own (uses_from_macos "python"); Homebrew's on Linux
+    resource("vapoursynth-headers").stage(buildpath/"vs-src")
+    resource("mpv-headers").stage(buildpath/"mpv-src")
+    inc = buildpath/"vs-src/include"
 
     apple = OS.mac? ? "ON" : "OFF"
     # macOS: also the IINA bridge (pushmpc-iina.so, an mpv C plugin), built against mpv's headers and each pinned
@@ -167,7 +160,7 @@ class Pushmpc < Formula
       end
       older = ffinc.drop(1).join(";")
       ["-DPUSHMPC_IINA_BRIDGE=ON", "-DFFMPEG_INCLUDE=#{ffinc.first}",
-       "-DMPV_INCLUDE=#{formula_opt_include("mpv")}", "-DPUSHMPC_IINA_FFMPEG_INCLUDES=#{older}"]
+       "-DMPV_INCLUDE=#{buildpath}/mpv-src/include","-DPUSHMPC_IINA_FFMPEG_INCLUDES=#{older}"]
     else
       []
     end
@@ -254,14 +247,17 @@ class Pushmpc < Formula
       SH
     end
 
-    # VapourSynth autoloads plugins from <site-packages>/vapoursynth/plugins (Homebrew links it into its prefix)
+    # the plugin next to pushmpc.vpy, which loads it from its own folder (no runtime's autoload folder is ours)
     plugin = Dir["routes/vapoursynth/bin/pushmpc_vs.*"].reject { |f| f.end_with?(".pdb") }.first
-    (prefix/vs_site_packages/"vapoursynth/plugins").install plugin
+    pkgshare.install plugin
     # macOS: MoltenVK's first instance runs in this helper before the plugin uses Vulkan (Metal can abort a process
     # inside vkCreateInstance on some GPUs; mac_vk_probe.h); it must sit next to the plugin
     probe = "routes/vapoursynth/bin/pushmpc-vulkan-probe"
-    (prefix/vs_site_packages/"vapoursynth/plugins").install probe if OS.mac? && File.exist?(probe)
+    pkgshare.install probe if OS.mac? && File.exist?(probe)
     pkgshare.install "routes/vapoursynth/scripts/pushmpc.vpy"
+    # the player + VapourSynth runtime provisioner and its pin (pushmpc-setup runs it); fetch_runtime.py goes beside it
+    libexec.install "scripts/vs-provision.py"
+    pkgshare.install "scripts/vapoursynth-pin.json"
     # pushmpc.lua adds the filter at run time (the mpv.conf block names it, next to pushmpc.vpy)
     pkgshare.install "integrations/mpv/pushmpc.lua"
     pkgshare.install "build-content/pushmpc-content" # next to pushmpc.lua (it looks there)
@@ -282,19 +278,17 @@ class Pushmpc < Formula
     libexec.install "pmml/scripts/pmml-models.py", "pmml/scripts/fetch_runtime.py"
     # VFG-EMA's weight table (Experimental): packaging/homebrew/vfg-table.py makes the same cut as pmml_cli
     # vfg-weights --extract; pushmpc-setup links it into the pmml models folder, where pmml looks first
-    vfg_py = formula_opt_bin(vs_python)/"python#{vs_python.delete_prefix("python@")}"
     resource("nvidia-vfx-wheel").stage do
       # Homebrew stages a .whl as is (copied, not unpacked): take only the library out of it first
       vfg_lib = "nvvfx/libs/libnvVFXVideoFrameGeneration.so"
       system "/usr/bin/unzip", "-q", "-o", Dir["*.whl"].first, vfg_lib unless File.exist?(vfg_lib)
-      system vfg_py, "-I", buildpath/"packaging/homebrew/vfg-table.py", vfg_lib, pkgshare/"pmml/models/fgxema32.table"
+      system py, "-I", buildpath/"packaging/homebrew/vfg-table.py", vfg_lib, pkgshare/"pmml/models/fgxema32.table"
     end
 
     # ArtCNN (MIT): the pinned ONNX files become the Metal engine's .pmnn weights (next to the plugin, where the
     # apple backend looks first) and fragment-shader GLSL (OpenGL-only renderers); the upstream compute GLSL is used
     # by the gpu-next / Vulkan profile below. routes/vapoursynth/models/artcnn.lock.json has the same pins.
-    py = formula_opt_bin(vs_python)/"python#{vs_python.delete_prefix("python@")}"
-    models = prefix/vs_site_packages/"vapoursynth/plugins/pushmpc-models"
+    models = pkgshare/"pushmpc-models"
     models.mkpath
     (pkgshare/"shaders").mkpath
     %w[C4F16 C4F32].each do |m|
@@ -323,31 +317,16 @@ class Pushmpc < Formula
       profile=pushmpc-artcnn
     CONF
 
-    # Homebrew's mpv (0.41+) dlopen()s the VSScript library (libvsscript.dylib) by leaf name, but Homebrew's
-    # vapoursynth keeps it inside its virtualenv, and dyld's fallback search is only /usr/lib: mpv's vf=vapoursynth
-    # fails ("Failed to load VapourSynth VSScript library"). mpv honours VSSCRIPT_PATH, so a LuaJIT-FFI script in
-    # Homebrew mpv's global scripts folder (<prefix>/etc/mpv/scripts: mpv is built with --sysconfdir=<prefix>/etc and
-    # LuaJIT) sets it inside mpv itself. mpv runs every script's top level before it opens the first file (loadfile.c
-    # waits until all clients are initialised), and vf_vapoursynth reads the variable later, at filter init. No
-    # launchctl, no LaunchAgent, nothing for other apps. With --no-config / --load-scripts=no, set VSSCRIPT_PATH
+    # mpv dlopen()s the VSScript library (libvsscript) by leaf name, but the provisioned runtime keeps it inside its
+    # Python's site-packages (Homebrew's vapoursynth: its virtualenv), and dyld's fallback search is only /usr/lib.
+    # mpv honours VSSCRIPT_PATH, so a LuaJIT-FFI script in the user's mpv scripts folder (read by Homebrew's mpv and
+    # mpv.app alike; both have LuaJIT) sets it inside mpv itself, before the first file opens. pushmpc-setup writes it
+    # from this template with provision.json's libvsscript. With --no-config / --load-scripts=no, set VSSCRIPT_PATH
     # yourself.
-    vs_real = formula_opt_prefix("vapoursynth").realpath
-    # VapourSynth R7x+ names it libvsscript (mpv tries libvsscript first, then libvapoursynth-script)
-    vsscript = Dir["#{vs_real}/**/lib{vsscript,vapoursynth-script}.{dylib,so}"].min_by(&:length)
-    unless vsscript
-      vs_libs = Dir["#{vs_real}/**/*.{dylib,so}"].join(", ")
-      opoo "no VSScript library in vapoursynth: #{vs_libs}"
-    end
-    vsscript_opt = if vsscript
-      formula_opt_prefix("vapoursynth")/Pathname(vsscript).relative_path_from(vs_real)
-    else
-      ""
-    end
-    ohai "VSScript library: #{vsscript_opt}"
     (pkgshare/"mpv/pushmpc-vsscript.lua").write <<~LUA
-      -- PushMPC (Homebrew): tells mpv's vf=vapoursynth where Homebrew's VSScript library is. Inert when PushMPC or
-      -- VapourSynth is uninstalled, or when VSSCRIPT_PATH is already set.
-      local lib = "#{vsscript_opt}"
+      -- PushMPC: tells mpv's vf=vapoursynth where the VSScript library is (pushmpc-setup's runtime). Inert when PushMPC
+      -- or the runtime is uninstalled, or when VSSCRIPT_PATH is already set.
+      local lib = "@LIBVSSCRIPT@"
       local marker = "#{opt_pkgshare}/pushmpc.vpy"
       local function exists(p) local f = io.open(p, "rb"); if f then f:close(); return true end; return false end
       if lib ~= "" and not os.getenv("VSSCRIPT_PATH") and exists(lib) and exists(marker) then
@@ -364,8 +343,9 @@ class Pushmpc < Formula
     (bin/"pushmpc-setup").write <<~SH
       #!/bin/sh
       # pushmpc-setup [install|uninstall|status] [--no-artcnn] [mpv-integration.sh options]
-      #   install    PushMPC in ~/.config/mpv/mpv.conf (a managed block: the filter, plus the ArtCNN gpu-next profile
-      #              unless --no-artcnn), makes sure Homebrew mpv's global VSScript helper script is in place, and on
+      #   install    the player + VapourSynth runtime for this machine (vs-provision.py, the pin's providers row), then
+      #              PushMPC in ~/.config/mpv/mpv.conf (a managed block: the filter, plus the ArtCNN gpu-next profile
+      #              unless --no-artcnn), the VSScript helper script in ~/.config/mpv/scripts, and on
       #              macOS 26 offers Apple's one-time super-resolution model download (pushmpc-apple model-download)
       #   uninstall  takes the block out (mpv.conf comes back byte for byte) and removes the LaunchAgent of earlier
       #              PushMPC test builds, if any
@@ -389,11 +369,19 @@ class Pushmpc < Formula
         a=$1; shift; n=$((n - 1))
         if [ "$a" = --no-artcnn ]; then artcnn=0; elif [ "$a" = --no-pmml ]; then pmml=0; else set -- "$@" "$a"; fi
       done
-      data=${XDG_DATA_HOME:-$HOME/.local/share}; pm="$data/pushmpc/pmml"
+      data=${XDG_DATA_HOME:-$HOME/.local/share}; pm="$data/pushmpc/pmml"; py="#{py}"
+      # the player and the VapourSynth runtime for this machine (vapoursynth-pin.json providers, hash-checked), no prompt
+      rt="$data/pushmpc/runtime"; mpvconf="${XDG_CONFIG_HOME:-$HOME/.config}/mpv"
+      if [ "$action" = install ]; then
+        "$py" -I "#{opt_libexec}/vs-provision.py" --pin "#{opt_pkgshare}/vapoursynth-pin.json" install --row host --out "$rt" ||
+          { echo "the player and VapourSynth runtime could not be set up (see above): run pushmpc-setup install again"; exit 1; }
+        rm -rf "$rt-download"
+      fi
+      rtget() { [ -f "$rt/provision.json" ] && "$py" -I "#{opt_libexec}/vs-provision.py" --pin "$rt/provision.json" get "$1"; }
+      mpv=$(rtget player || echo mpv)
       if [ "$action" = install ] && [ "$pmml" = 1 ]; then
         mkdir -p "$pm/models"
         rm -rf "$pm/graphs"; ln -s "#{opt_pkgshare}/pmml/graphs" "$pm/graphs"
-        py="#{formula_opt_bin(vs_python)}/python#{vs_python.delete_prefix("python@")}"
         # ONNX Runtime for this machine from the project's pin (hash-checked): $pm/ort/core
         if "$py" -I "#{opt_libexec}/fetch_runtime.py" --pin "#{opt_pkgshare}/pmml/ml-runtime-pin.json" --platform host --out "$pm" --cache "$data/pushmpc/pmml-download" --flavors core &&
            "$py" -I "#{opt_libexec}/pmml-models.py" "$pm/models" "#{opt_pkgshare}/pmml/runtime-pins.json" "$data/pushmpc/pmml-download"; then
@@ -419,8 +407,8 @@ class Pushmpc < Formula
           ax=''; [ "$artcnn" = 0 ] || ax="include=\\"#{opt_pkgshare}/mpv/pushmpc-artcnn.conf\\""
           ag=''   # no LaunchAgent (nothing runs without an open PushMPC player): install removes one left by an earlier build
           aout=$(/bin/sh "$appsdir/pushmpc-apps-mac.sh" "$action" --from "$appsdir" --bridge "#{opt_lib}/pushmpc/pushmpc-iina.so" \\
-            --mpv "#{formula_opt_bin("mpv")}/mpv" --integration "#{opt_libexec}/mpv-integration.sh" --vpy "#{opt_pkgshare}/pushmpc.vpy" \\
-            --vsscript "#{HOMEBREW_PREFIX}/etc/mpv/scripts/pushmpc-vsscript.lua" ${ax:+--extra "$ax"} $ag 2>&1); arc=$?
+            --mpv "$mpv" --integration "#{opt_libexec}/mpv-integration.sh" --vpy "#{opt_pkgshare}/pushmpc.vpy" \\
+            --vsscript "$mpvconf/scripts/pushmpc-vsscript.lua" ${ax:+--extra "$ax"} $ag 2>&1); arc=$?
           if [ "$arc" != 3 ] || ! printf '%s' "$aout" | grep -q 'none of these players'; then
             echo "Stremio, Jellyfin Desktop, MPV shims:"; printf '%s\\n' "$aout" | sed 's/^/  /'
           fi
@@ -487,15 +475,14 @@ class Pushmpc < Formula
             [ ! -f "$kodidir/install.sh" ] || PUSHMPC_KODI_DIR="$kodidir" /bin/sh "$kodidir/install.sh" status ;;
         esac
       fi
-      script_dir="#{HOMEBREW_PREFIX}/etc/mpv/scripts"
+      script_dir="$mpvconf/scripts"
       helper="#{opt_pkgshare}/mpv/pushmpc-vsscript.lua"
       tool="#{opt_libexec}/pushmpc-apple"
       agent="$HOME/Library/LaunchAgents/com.pushmpc.vsscript.plist"
       case $action in
         install)
-          if ! cmp -s "$helper" "$script_dir/pushmpc-vsscript.lua"; then
-            mkdir -p "$script_dir" && cp "$helper" "$script_dir/pushmpc-vsscript.lua" && echo "VSScript helper: $script_dir/pushmpc-vsscript.lua"
-          fi
+          lib=$(rtget libvsscript) && mkdir -p "$script_dir" && sed "s|@LIBVSSCRIPT@|$lib|" "$helper" > "$script_dir/pushmpc-vsscript.lua" &&
+            echo "VSScript helper: $script_dir/pushmpc-vsscript.lua ($lib)"
           if [ "$(uname -s)" = Darwin ] && [ -x "$tool" ]; then
             case $("$tool" model-status 2>/dev/null) in
               "download required"*)
@@ -513,6 +500,7 @@ class Pushmpc < Formula
             exec /bin/sh "#{opt_libexec}/mpv-integration.sh" install --script "#{opt_pkgshare}/pushmpc.vpy" --extra "include=\\"#{opt_pkgshare}/mpv/pushmpc-artcnn.conf\\"" "$@"
           fi ;;
         uninstall)
+          rm -rf "$rt" "$script_dir/pushmpc-vsscript.lua"
           if [ -f "$agent" ]; then
             rm -f "$agent"
             launchctl unsetenv VSSCRIPT_PATH 2>/dev/null
@@ -526,18 +514,13 @@ class Pushmpc < Formula
     SH
   end
 
-  # the global helper (see install). A file in etc survives upgrades; it is inert once PushMPC is uninstalled.
-  post_install_steps do
-    mkdir_p "mpv/scripts", base: :etc
-    copy "mpv/pushmpc-vsscript.lua", "mpv/scripts/pushmpc-vsscript.lua", source_base: :pkgshare, target_base: :etc
-  end
-
   def caveats
     <<~EOS
       To use PushMPC in mpv, IINA and VLC, run:
         pushmpc-setup install
-      Homebrew's mpv finds VapourSynth through a small global mpv script (#{HOMEBREW_PREFIX}/etc/mpv/scripts/
-      pushmpc-vsscript.lua; it does nothing once PushMPC is uninstalled). mpv started with --no-config or
+      It sets up the player and VapourSynth for this Mac (Apple silicon: Homebrew's mpv and vapoursynth; Intel: mpv's
+      official build and VapourSynth with its own Python, in ~/.local/share/pushmpc/runtime), and the small mpv script
+      ~/.config/mpv/scripts/pushmpc-vsscript.lua that shows mpv the VSScript library. mpv started with --no-config or
       --load-scripts=no needs VSSCRIPT_PATH set by hand.
       pushmpc-setup also adds the ArtCNN gpu-next profile (Vulkan; --no-artcnn leaves it out) and, on macOS 26,
       offers Apple's one-time download of VideoToolbox's editing-grade super-resolution model.
@@ -553,19 +536,12 @@ class Pushmpc < Formula
     EOS
   end
 
+  # the keg only: the runtime is pushmpc-setup's (CI's homebrew job runs setup and an encode through it)
   test do
-    (testpath/"t.vpy").write <<~PY
-      import vapoursynth as vs
-      core = vs.core
-      clip = core.std.BlankClip(format=vs.YUV420P8, width=320, height=240, length=24, fpsnum=24000, fpsden=1001)
-      clip = core.pushmpc.Enhance(clip, backend="portable", smoother="2")
-      clip.set_output()
-    PY
-    info = shell_output("#{formula_opt_bin("vapoursynth")}/vspipe --info #{testpath}/t.vpy")
-    assert_match(/Frames:\s+48/, info)
-    assert_match(%r{FPS:\s+48000/1001}, info)
     assert_match "share/pushmpc/pushmpc.vpy", shell_output("#{bin}/pushmpc-setup status --conf #{testpath}/mpv.conf")
-    assert_path_exists prefix/vs_site_packages/"vapoursynth/plugins/pushmpc-models/ArtCNN_C4F16.pmnn"
+    assert_match "providers", shell_output("#{which("python3")} -I #{libexec}/vs-provision.py " \
+                                           "--pin #{pkgshare}/vapoursynth-pin.json get providers what")
+    assert_path_exists pkgshare/"pushmpc-models/ArtCNN_C4F16.pmnn"
     refute_match "//!COMPUTE", (pkgshare/"shaders/ArtCNN_C4F16_fragment.glsl").read
     assert_match "ffi.C.setenv", (pkgshare/"mpv/pushmpc-vsscript.lua").read
   end

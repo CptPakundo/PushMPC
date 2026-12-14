@@ -6,7 +6,7 @@ one row of scripts/vapoursynth-pin.json "providers" (keyed like the other pins' 
   python3 -I vs-provision.py --pin FILE get KEY...        prints the value: a scalar as is, an array one element per line
   python3 -I vs-provision.py --pin FILE install [--row ROW|host] --out DIR [--home DIR] [--cache DIR]
 
-install: a "homebrew" row installs those formulae; a download row fetches each pinned part (SHA-256 checked, through
+install: a "homebrew" row installs those formulae and finds player + libvsscript in their kegs; a download row fetches each pinned part (SHA-256 checked, through
 fetch_runtime.py's downloader), unpacks the Python, the runtime wheel into that Python's own site-packages (no
 PYTHONPATH) and the player, then runs the pin's activation.config with that Python and HOME and checks the line it must
 write. It writes DIR/provision.json (read it with get) and prints each value as "provision: <key> <value>". Run it again
@@ -60,11 +60,19 @@ def install(pin: dict, row_key: str, out: Path, home: Path, cache: Path) -> dict
     import fetch_runtime as fr
     row_key = fr.host_platform() if row_key == "host" else row_key
     row = pin["providers"][row_key]
-    if "homebrew" in row:
-        subprocess.run(["brew", "install", *row["homebrew"]], check=True)
-        return {"row": row_key, "homebrew": " ".join(row["homebrew"])}
     if out.exists():
         shutil.rmtree(out)
+    out.mkdir(parents=True)
+    if "homebrew" in row:   # the same provision.json from Homebrew's kegs: player and libvsscript under their prefixes
+        subprocess.run(["brew", "install", *row["homebrew"]], check=True)
+        pre = {f: Path(subprocess.run(["brew", "--prefix", f], check=True, capture_output=True, text=True).stdout.strip())
+               for f in row["homebrew"]}
+        vss = min(pre[row["runtime"]["formula"]].glob("**/libvsscript.*"), key=lambda p: len(str(p)), default=None)
+        if not vss:
+            raise SystemExit(f"::error::no libvsscript in {pre[row['runtime']['formula']]}")
+        got = {"row": row_key, "player": str(pre[row["player"]["formula"]] / row["player"]["exe"]), "libvsscript": str(vss)}
+        (out / "provision.json").write_text(json.dumps(got, indent=1) + "\n")
+        return got
     cache.mkdir(parents=True, exist_ok=True)
     files = {k: fr.download(row[k]["url"], row[k]["sha256"], cache, False)[0] for k in ("python", "runtime", "player")}
     unpack(files["python"], out)
