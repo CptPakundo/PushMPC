@@ -297,9 +297,7 @@ Backend* OpenCpu(const pmeng_stream& st, const Options& o, pmeng_output& out, st
 pm::PortableFacts DecideFacts(const pmvs::PortableSettings& s, const Options& o, double srcFps, double displayHz, int h, bool gpu, double pairMs, double genMs)
 {
     const std::string fs = Opt(o, "display_fs");   // empty: unknown
-    pm::PortableFacts f{ s.smoother, srcFps, displayHz, h, pmvs::VrrActive(fs.empty() ? -1 : std::atoi(fs.c_str())), gpu, fs == "1" ? 0.0 : -1.0, false, pairMs, genMs };
-    f.enable = s.enable;
-    return f;
+    return pm::PortableFactsFor(s.enable, s.smoother, srcFps, displayHz, h, fs.empty() ? -1 : std::atoi(fs.c_str()), gpu, fs == "1" ? 0.0 : -1.0, pairMs, genMs, pmvs::VrrActive);
 }
 
 } // namespace pme

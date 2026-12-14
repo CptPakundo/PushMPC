@@ -37,6 +37,13 @@ struct PortableFacts {
     PortableLimits limits;
     bool enable = true;                // false: PushMPC is off (the Enable setting): no plan at all
 };
+// A route's facts; the display probe (vrr_probe.h VrrActive(fullscreen)) runs only when PushMPC is on: nothing runs while it is off.
+template <class Probe> PortableFacts PortableFactsFor(bool enable, int smoother, double srcFps, double displayHz, int h, int fullscreen, bool gpu, double showMs, double pairMs, double genMs, Probe&& probe)
+{
+    PortableFacts f{ smoother, srcFps, displayHz, h, enable ? probe(fullscreen) : -1, gpu, showMs, false, pairMs, genMs };
+    f.enable = enable;
+    return f;
+}
 struct PortablePlan {
     enum Mode { Off, K, EveryRefresh };
     Mode mode = Off;

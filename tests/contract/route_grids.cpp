@@ -89,6 +89,12 @@ LOGIC_MODULE(portable) {
         row(0, fps, hz, h, c, vrr, gpu);
     for (int sm : { 1, 4, 20 }) for (double fps : { 23.976, 59.94 }) for (int gpu = 0; gpu < 2; ++gpu) row(sm, fps, 240, 2160, kCosts[2], -1, gpu);
     logic_test::Golden(lt_counts_, t, __FILE__, "portable_grid", "PM_PORTABLE_GRID_REF", __LINE__, 3);
+    // Enable = 0: the Off plan, and the display probe never runs (nothing runs while PushMPC is off); on, it runs once
+    struct Probe { int calls = 0; int operator()(int) { ++calls; return 1; } } off, on;
+    const pm::PortablePlan p = pm::DecidePortable(pm::PortableFactsFor(false, 0, 23.976, 240, 2160, 1, true, 0, 2, 1, off));
+    pm::PortableFactsFor(true, 0, 23.976, 240, 2160, 1, true, 0, 2, 1, on);
+    CHECK_EQ(off.calls, 0); CHECK_EQ(on.calls, 1); CHECK(p.mode == pm::PortablePlan::Off); CHECK_EQ(p.k, 1);
+    CHECK_EQ(p.costMs, 0.0); CHECK_EQ(p.budgetMs, 0.0); CHECK_EQ(p.why, std::string("PushMPC is off (Enable = 0)"));
 }
 
 LOGIC_MODULE(pmml) {
