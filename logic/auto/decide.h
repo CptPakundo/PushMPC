@@ -46,6 +46,7 @@
 #include "plan_types.h"   // Display, Source, Running, Choice, the budget and bitrate constants (and the settings)
 #include "policy_set.h"   // a16: the preset's start order (StartsBefore); S12: the loaded policy set (OrderOf)
 #include "sizes.h"        // Pix, Even, the upscale targets
+#include "../../base/utf8.h"   // S24: a preset's name (UTF-8 data) in the notes
 
 namespace pm {
 
@@ -742,6 +743,7 @@ inline Choice PlanBest(const LadderOrder& ord, const Settings& s, const Source& 
             if (at) (at->v == Upscaler::Anime ? animeWhy : why) += best.multiplier < c.multiplier
                 ? std::format(L" ({} would cost frame generation: {}x instead of {}x)", UpRowOf(at->v).name, best.multiplier, c.multiplier)
                 : std::format(L" ({} beside {}x would take {:.1f} of {:.1f} ms)", UpRowOf(at->v).name, best.multiplier, best.predictedMs, best.budgetMs);
+            if (at) c.animeGaveWayAt = at->v == Upscaler::Anime && best.multiplier < c.multiplier ? best.multiplier : best.animeGaveWayAt;
             best = std::move(c); at = &u;
         }
         if (!best.sr || u.levels) break;
@@ -749,7 +751,7 @@ inline Choice PlanBest(const LadderOrder& ord, const Settings& s, const Source& 
     if (!best.sr && at->v != Upscaler::Anime) best.srMethod = usual;   // nothing to enlarge: the same plan with every one; a host that enlarges anyway runs the usual one
     if (!animeWhy.empty()) best.animeSrNote = L"candidate " + best.animeSrNote + animeWhy;
     best.sharperNote += why;
-    if (lost > best.multiplier) (at->v == Upscaler::Anime ? best.animeSrNote : best.sharperNote) += std::format(L"; frame generation {}x instead of {}x: Prefer visuals keeps {}", best.multiplier, lost, UpRowOf(at->v).name);
+    if (lost > best.multiplier) (at->v == Upscaler::Anime ? best.animeSrNote : best.sharperNote) += std::format(L"; frame generation {}x instead of {}x: {} keeps {}", best.multiplier, lost, stored::Wide(ord.policy.name), UpRowOf(at->v).name);
     return best;
 }
 
@@ -769,6 +771,16 @@ inline Choice Decide(const LadderOrder& ord, const Settings& s, const Source& sr
 inline Choice Decide(const Settings& s, const Source& src, const Display& d, const Costs& costsIn, const Gpu& g = Gpu{}, const Running& run = Running{})
 {
     return Decide(policy::OrderOf(s.preset), s, src, d, costsIn, g, run);
+}
+// S24 (P5): whether the user's preset arms Auto's anime upscaler on a drawn picture (the VLC bridge's pm_pc_anime_step): "" yes; else why
+// not, in the preset's own name (its data): under its order the anime upscaler gave way to a higher frame generation step. Any other
+// decline (no model fits, DVD size, HDR, a pinned upscaler) is no give-way and is left to the caller's own rules
+inline std::wstring AnimeStepKept(const Settings& s, const Source& drawn, const Display& d, const Costs& c, const Gpu& g)
+{
+    const Choice own = Decide(s, drawn, d, c, g);
+    if (!own.animeGaveWayAt || own.srMethod == Upscaler::Anime) return {};
+    return std::format(L"{} keeps {}x with {} (the anime upscaler would lower frame generation to {}x)", stored::Wide(policy::OrderOf(s.preset).policy.name),
+                       own.multiplier, UpRowOf(own.srMethod).full, own.animeGaveWayAt);
 }
 
 } // namespace pm

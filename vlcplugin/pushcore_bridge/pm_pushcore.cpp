@@ -878,26 +878,16 @@ extern "C" int pm_pc_decide(const pm_pc_cfg* cfgIn, int* kOut, char* err, size_t
 }
 
 // Auto's anime upscaler against a frame generation step, by the preset (pm_pushcore.h pm_pc_anime_step): the open's
-// inputs with the picture measured as drawn, decided by the shared pm::Decide (it applies GivesWay itself) under
-// the user's preset and under Prefer visuals. Only a step lost for the anime upscaler under Prefer smoothness says no;
-// a decline for any other reason (no model fits, DVD size, HDR) is left to the caller's own rules, as before.
+// inputs with the picture measured as drawn (as Build), answered by the shared pm::AnimeStepKept under the user's preset
+// (decide.h: only a step the anime upscaler gave way to says no, in the preset's own name).
 extern "C" int pm_pc_anime_step(pm_pc* pc, char* err, size_t errsize)
 {
     if (!pc) { SetErr(err, errsize, "no instance"); return -1; }
-    // S12: an order query on the user's policy (P5 replaces the Prefer visuals compare below with an anime-pinned one)
-    if (pm::StartsBefore(pm::policy::OrderOf(pc->s.preset), "upscale.anime", "fg.multiplier") || pc->s.upscaler != pm::Upscaler::Auto) return 1;
     pm::Source src = pc->src;
     src.contentClass = pushmpc::content::kDrawn; src.contentCg = false; src.contentConf = 1.0f;
-    const pm::Settings s = ViewOf(pc, pc->cfg);   // as Build
-    pm::Settings sv = s; sv.preset = "visuals";
-    const pm::Choice smooth = pm::Decide(s, src, pc->real, pc->costs, pc->g);
-    const pm::Choice vis = pm::Decide(sv, src, pc->real, pc->costs, pc->g);
-    if (vis.srMethod == pm::Upscaler::Anime && smooth.srMethod != pm::Upscaler::Anime && smooth.multiplier > vis.multiplier) {
-        SetErr(err, errsize, std::format("Prefer smoothness keeps {}x with {} (the anime upscaler would lower frame generation to {}x)",
-                                         smooth.multiplier, Narrow(pm::UpRowOf(smooth.srMethod).full), vis.multiplier));
-        return 0;
-    }
-    return 1;
+    const std::wstring kept = pm::AnimeStepKept(ViewOf(pc, pc->cfg), src, pc->real, pc->costs, pc->g);
+    if (!kept.empty()) SetErr(err, errsize, Narrow(kept));
+    return kept.empty() ? 1 : 0;
 }
 
 extern "C" int pm_pc_busy(void) { return CoreHost::Get().Busy() ? 1 : 0; }
