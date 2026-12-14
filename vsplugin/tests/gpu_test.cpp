@@ -846,11 +846,16 @@ static void TestHudBackend()
 }
 
 // the seed's trial during an open stream: the stream holds every slot of its budget and an output; the trial runs in the
-// engine's reserve: it measures, and the stream's slots and output stay (counts, the last slot's pixels)
+// engine's reserve: it measures, and the stream's slots and output stay (counts, the last slot's pixels); a trial whose
+// Wait fails frees its reserve (the next trial measures)
+struct WaitFails : Engine {
+    mutable int fails = 0;
+    bool Wait(uint64_t t, std::string& err) const { const bool ok = Engine::Wait(t, err); if (fails <= 0) return ok; --fails; err = "planted Wait failure"; return false; }
+};
 static void TestTrialReserve()
 {
     Config c; c.width = 320; c.height = 180; c.bits = 8; c.sourceSlots = 4; c.outSlots = 2;
-    Engine e;
+    WaitFails e;
     std::string err;
     if (!MakeEngine(e, c, err)) { CHECK(false, "trial: engine: %s", err.c_str()); return; }
     std::vector<uint8_t> pl[3];
@@ -877,6 +882,9 @@ static void TestTrialReserve()
     CHECK(gen && slots0 == 0 && cal.ok && e.FreeSlots() == slots0 && e.FreeOuts() == outs0 && same,
           "trial: an open stream's slots stay (%zu held, trial %s, free slots %d -> %d, outs %d -> %d, pixels %s) %s", held.size(), cal.ok ? "ok" : "failed",
           slots0, e.FreeSlots(), outs0, e.FreeOuts(), same ? "equal" : "differ", err.c_str());
+    e.fails = 1;
+    const bool failed = !CalibrateGpu(e).ok, next = CalibrateGpu(e).ok;
+    CHECK(failed && next, "trial: a failed Wait frees its output (planted failure %s, next trial %s)", failed ? "failed" : "ok", next ? "ok" : "failed");
 }
 
 static void Timings()

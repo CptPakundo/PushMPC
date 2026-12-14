@@ -47,13 +47,14 @@ inline int DecidePair(const PairStats& st, const TransitionRules& r, const Thumb
 // Auto's budget on the GPU: one source frame's cost (upload, the duplicate test, motion both ways) and one output's
 // (generation, upscaling, the wait and the copy out), measured on a synthetic moving picture at the real size with a
 // configured engine (left empty afterwards). The seed's method: pm::measure::WarmMedian of kSeedSamples runs.
+// E: Engine (gpu_test passes an Engine whose Wait fails on demand).
 struct GpuCalibration { double meMs = 0, genMs = 0; bool ok = false; };
-inline GpuCalibration CalibrateGpu(Engine& e)
+template <class E> GpuCalibration CalibrateGpu(E& e)
 {
     GpuCalibration cal;
     // the trial runs in the engine's own reserve (an open stream's slots stay); its pairs run HUD Lock as the stream will
     // (its cost counts), so the stream's rule and Auto gate start afresh after it
-    struct Trial { Engine& e; Trial(Engine& en) : e(en) { e.SetTrial(true); } ~Trial() { e.SetTrial(false); e.HudReset(); } } trial{ e };
+    struct Trial { E& e; Trial(E& en) : e(en) { e.SetTrial(true); } ~Trial() { e.SetTrial(false); e.HudReset(); } } trial{ e };
     const Config& c = e.Cfg();
     const int bps = c.bits > 8 ? 2 : 1, cw = (c.width + 1) / 2, ch = (c.height + 1) / 2;
     std::vector<uint8_t> planes[2][3];
@@ -97,6 +98,7 @@ inline GpuCalibration CalibrateGpu(Engine& e)
         const bool ok = p >= 0 && e.Generate(p, 0.5f, 0, out, ticket, err) && e.Wait(ticket, err);
         if (ok) e.Read(out, o);
         const double t2 = now();
+        e.ReleaseOut(out);   // every path frees the reserve (a failed Wait's output too; after Read a no-op)
         if (p >= 0) e.ReleasePair(p);
         if (a >= 0) e.ReleaseSlot(a);
         if (b >= 0) e.ReleaseSlot(b);
