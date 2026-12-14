@@ -170,8 +170,8 @@ inline bool SameExceptCap(Settings a, const Settings& b) { a.autoCap = b.autoCap
 class InPlay {
 public:
     Settings Take(const Settings& fresh) { std::lock_guard<std::mutex> lk(m_lock); m_s = fresh; return m_s; }
-    Settings Now() const { return Read([](const Settings& s) { return s; }); }
     template <class F> auto Read(F&& f) const { std::lock_guard<std::mutex> lk(m_lock); return f(m_s); }
+    Settings Now() const { return Read([](const Settings& s) { return s; }); }   // after Read: GCC and clang deduce Read's type at its definition
 private:
     mutable std::mutex m_lock; Settings m_s;
 };
