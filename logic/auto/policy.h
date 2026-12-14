@@ -136,10 +136,15 @@ inline bool getStr(const JValue& o, const char* k, std::string& out, const std::
 // S32: one id rule for a hand-made and a saved policy file, so any accepted id names its file (IdFile: folded, as SameId compares)
 inline constexpr size_t kIdMax = 64;   // a file name every OS takes, with room for the folder
 inline std::string IdFile(std::string id) { for (char& c : id) c = char(std::tolower((unsigned char)c)); return id; }
+// S33: nor a name Windows keeps for a device, on every OS (a file made on one OS loads on all)
+inline bool deviceName(const std::string& f) {
+    return f == "con" || f == "prn" || f == "aux" || f == "nul" || (f.size() == 4 && (!f.compare(0, 3, "com") || !f.compare(0, 3, "lpt")) && f[3] >= '1' && f[3] <= '9');
+}
 inline bool idOk(const std::string& id, std::string& err) {
     const std::string f = IdFile(id);
-    return (f.size() <= kIdMax && std::all_of(f.begin(), f.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; }))
-        || fail(err, Value("", "id") + " must be at most " + std::to_string(kIdMax) + " letters, digits or '-'");
+    return ((f.size() <= kIdMax && std::all_of(f.begin(), f.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; }))
+        || fail(err, Value("", "id") + " must be at most " + std::to_string(kIdMax) + " letters, digits or '-'"))
+        && (!deviceName(f) || fail(err, Value("", "id") + " must not be a name Windows keeps for a device (con, prn, aux, nul, com1-9, lpt1-9)"));
 }
 inline bool isInt(const JValue& v) { return v.type == JValue::Number && v.n >= 0 && v.n <= 1e6 && v.n == std::floor(v.n); }
 inline bool getInt(const JValue& o, const char* k, int& out, const std::string& where, std::string& err) {

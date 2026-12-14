@@ -39,11 +39,13 @@ inline std::string Load(const std::wstring& root) { return policy::Install(polic
 // policy::Build over the folder as Scan would read it after the write; err = the candidate entry's own sentence ("" = saved). Nothing
 // installs here. The validated bytes go to <id>.json.tmp, renamed over <id>.json; then the replaced files go (a rename's old name)
 struct Saved { std::string id, err; };
+inline const char* const kNoRoot = "there is no data folder for presets";   // S33: no data root (DataPath empty), as Scan reads nothing
 inline Saved Save(const std::wstring& root, const std::string& bytes, const std::string& was = "")
 {
     namespace fs = std::filesystem;
     policy::Policy head; std::string why;
     policy::parsePolicyRaw(bytes, {}, head, why);   // the id only: the loader reads it before anything types.json decides
+    if (root.empty()) return { head.id, kNoRoot };
     const std::string name = policy::detail::IdFile(head.id);
     std::vector<policy::File> files, gone;
     for (policy::File& f : Scan(root)) ((policy::SameId(f.name, name) || (!was.empty() && policy::SameId(f.name, was))) ? gone : files).push_back(std::move(f));
@@ -64,6 +66,7 @@ inline Saved Save(const std::wstring& root, const std::string& bytes, const std:
 inline std::string Remove(const std::wstring& root, const std::string& id)
 {
     namespace fs = std::filesystem;
+    if (root.empty()) return kNoRoot;
     std::error_code ec; int n = 0;
     for (const policy::File& f : Scan(root)) if (policy::SameId(f.name, id)) n += fs::remove(fs::path(root) / "user" / (f.name + ".json"), ec);
     return n ? "" : "there is no user preset \"" + id + "\"";
