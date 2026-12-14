@@ -1,5 +1,5 @@
 // core_egress.inl: the core's side of the poll (the pass itself: engine/src/stages/outflow.h, the egress: stages/egress.h): the held
-// frames' pump before the pass, the poll and a seek's drop. Included INSIDE struct PushCore (moved verbatim from PushCoreGpu.cpp).
+// frames' pump before the pass, the poll, a seek's drop and the outflow's VPL-failed override. Included INSIDE struct PushCore.
     // Intel VPL failing mid-stream: the real frames go on alone (never a black frame); the next reload tries the chain again
     void outflowVplFailed(const std::string& why) override {
         veyra::log::error("pushcore", "Intel VPL frame interpolation failed: " + why + "; real frames only from now on");

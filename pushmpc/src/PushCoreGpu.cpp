@@ -1991,7 +1991,7 @@ struct PushCore : OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBr
         if (detect && rc == PUSHCORE_OK) pump.detectorRead();
         return rc;
     }
-#include "engine/src/stages/held_route.inl"   // held-frame re-timing: its test reads, the pump of its queue
+#include "engine/src/stages/held_route.inl"   // held-frame re-timing: the core's drain (its pump and test reads: held_pump.h)
 
     // One source frame from its ingress slot into the graph. perCall: the graph's multiplier for the pair that ends at
     // this frame (the plain multiplier, or a re-timed span's); gap: source frames the pair spans.
@@ -2203,7 +2203,7 @@ struct PushCore : OpenPhase, OpenConfig, RunningMethods, OverlayState, InteropBr
     void startPlanner(bool repairs) {
         planner.start(hold.sides(), repairs, { testOff("vetoes"), testOff("layin") });
     }
-#include "engine/src/core_egress.inl"   // the one handout, the poll and its one pass, the release, the seek's drop
+#include "engine/src/core_egress.inl"   // the poll, the seek's drop, the outflow's VPL failure (units: outflow.h, egress.h)
 
     void teardownGraph() {
         // a self-test graph that closes cleanly before its result is not a failure: the next open tests again
