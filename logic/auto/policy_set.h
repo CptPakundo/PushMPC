@@ -18,7 +18,7 @@ namespace pm::policy {
 
 struct File { std::string name, bytes; };   // a user policy file: its name (stem = the policy's id) and its bytes
 struct Entry { std::string id, name, basedOn; bool user = false, listed = true; LadderOrder order; std::string err; int menuOrder = 0; };   // err: why it is not read ("" = readable); menuOrder: its menu place (data)
-struct Set { std::vector<Entry> entries; std::string report, def; uint32_t gen = 0; };   // report: "ok", or each rejected file / failed built-in with its reason; def: the set's default id (types.json defaultPolicy)
+struct Set { std::vector<Entry> entries; std::string report, def; uint32_t gen = 0; Types types; };   // report: "ok", or each rejected file / failed built-in with its reason; def: the set's default id (types.json defaultPolicy); types: the set's types.json
 // S18 (DR-P1 :61-62): a handle = the installed set's generation (10 bits) and the entry's index in it (6 bits), the 16 bits of the
 // ladder's publish word; a handle names one entry of one set for the whole process (a reload never re-points it)
 constexpr uint32_t kIndexBits = 6, kGenBits = 10, kMaxEntries = 1u << kIndexBits, kMaxSets = 1u << kGenBits;
@@ -38,7 +38,7 @@ inline Set Build(const std::vector<File>& user)
     Set s;
     std::string types;
     for (auto& f : builtin::kFiles) if (std::string_view(f.id) == "types") types = f.bytes;
-    Types t; std::string why; parseTypesRaw(types, builtin::kBinaryVersion, nullptr, t, why); s.def = t.defaultPolicy;
+    Types& t = s.types; std::string why; parseTypesRaw(types, builtin::kBinaryVersion, nullptr, t, why); s.def = t.defaultPolicy;
     const auto add = [&](std::string_view what, const std::string& bytes, bool isUser) {
         Entry e{ std::string(what), {}, {}, isUser, true, LadderOrderParse(types, bytes, builtin::kBinaryVersion) };
         Policy head;   // a rejected file's header as far as the parser read it (its basedOn: the fallback); the order stays empty
@@ -134,16 +134,13 @@ inline const std::string& IdOf(Ref r) { static const std::string none; const Ent
 // label (its name; "<name> (not loaded)" when rejected) and, for a rejected one, the plain sentence the menu's tooltip carries: why,
 // and which preset Auto runs instead (a host tips its control, not one list item, so the sentence names the preset)
 struct MenuItem { const Entry* e; std::string label, tip; };
-inline std::vector<MenuItem> Menu()
+inline MenuItem ItemOf(const Entry* e)   // S28: one entry as every list shows it (the menus, the bridge's policy.read)
 {
-    std::vector<MenuItem> out;
-    for (const Entry* e : Listed()) {
-        const Entry* run = e->err.empty() ? nullptr : EntryOf(Resolve(e->id));
-        out.push_back(!run ? MenuItem{ e, e->name, {} } : MenuItem{ e, e->name + " (not loaded)", e->name + ": this preset could not be loaded, so Auto uses "
-            + run->name + " until it is fixed. What failed: " + e->err + "." });
-    }
-    return out;
+    const Entry* run = e->err.empty() ? nullptr : EntryOf(Resolve(e->id));
+    return !run ? MenuItem{ e, e->name, {} } : MenuItem{ e, e->name + " (not loaded)", e->name + ": this preset could not be loaded, so Auto uses "
+        + run->name + " until it is fixed. What failed: " + e->err + "." };
 }
+inline std::vector<MenuItem> Menu() { std::vector<MenuItem> out; for (const Entry* e : Listed()) out.push_back(ItemOf(e)); return out; }
 // S21: the menu's one tooltip: every not-loaded entry's sentence, joined (both hosts tip the control, not an item)
 inline std::string MenuTip(const std::vector<MenuItem>& menu) { std::string t; for (const MenuItem& m : menu) if (!m.tip.empty()) t += (t.empty() ? "" : " ") + m.tip; return t; }
 

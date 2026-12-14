@@ -118,10 +118,24 @@ LOGIC_MODULE(app_bridge) {
         logic_test::Report(lt_counts_, ok, r.args ? r.args : "read", __FILE__, __LINE__, "(reply " + got + ", asked " + std::to_string(F::asked) + ")");
     }
     {   // S20 (F-b, user card 12-14): a rejected user policy file is listed as "<name> (not loaded)"; the row's tooltip says why and which
-        // preset Auto runs; S21 (card 12-14 01:2x): why in plain words, the exact sentence both hosts tip (MenuTip = the page's text)
-        policy::Install(policy::Build({ { "bad", "{}" } }));
-        const std::string list = Ask(R"([{"v":1,"name":"settings.read"}])"), tip = policy::MenuTip(policy::Menu());
+        // preset Auto runs; S21 (card 12-14 01:2x): why in plain words, the exact sentence both hosts tip (MenuTip = the page's text).
+        // S28: policy.read answers the same set: the menus' order, a user preset with its policy, the rejected one with its reason, the
+        // unlisted built-in after (the user preset = visuals' parsed policy under its own id, written by the one formatter)
+        const policy::Set b = policy::Build({}); policy::Policy mine = policy::Find(b, "visuals")->order.policy;
+        mine.id = "s28-mine"; mine.name = "S28 mine"; mine.readOnly = false; mine.menuOrder.reset();
+        policy::Install(policy::Build({ { "bad", "{}" }, { "s28-mine", policy::format(mine) } }));
+        const std::string list = Ask(R"([{"v":1,"name":"settings.read"}])"), tip = policy::MenuTip(policy::Menu()), pol = Ask(R"([{"v":1,"name":"policy.read"}])");
         policy::Install(policy::Build({}));
+        std::string why; size_t at = 0;
+        for (const auto& [what, part] : { std::pair<const char*, const char*>{ "default", R"("default":"visuals","presets":[{"id":"visuals","name":"Prefer visuals","user":false,"listed":true,"policy":{)" },
+                 { "smoothness", R"({"id":"smoothness","name":"Prefer smoothness","user":false,"listed":true,"policy":{)" },
+                 { "s28-mine", R"({"id":"s28-mine","name":"S28 mine","user":true,"listed":true,"policy":{)" },
+                 { "bad", R"x({"id":"bad","name":"bad","user":true,"listed":true,"err":"The value 'format' must be a whole number (0 or more)","label":"bad (not loaded)","tip":"bad: this preset)x" },
+                 { "auto-all", R"({"id":"auto-all","name":"Let Auto decide everything","user":false,"listed":false,"policy":{)" } }) {
+            const size_t f = pol.find(part, at); if (f == std::string::npos) why += std::string(" ") + what + " missing"; else at = f;
+        }
+        std::printf("  app_bridge: S28 policy.read:%s\n", why.empty() ? " ok" : (" BAD" + why).c_str());
+        CHECK(why.empty() && pol.starts_with(R"({"v":1,"ok":true,"data":{"types":{)"));
         const std::string want = "bad: this preset could not be loaded, so Auto uses Prefer visuals until it is fixed. What failed: The value 'format' must be a whole number (0 or more).";
         const bool S21_tip = list.find("\"bad\":\"bad (not loaded)\"") != std::string::npos && tip == want && list.find(want) != std::string::npos;
         std::printf("  app_bridge: S21 tip: %s\n", tip.c_str());

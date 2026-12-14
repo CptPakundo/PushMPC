@@ -2,6 +2,7 @@
 #pragma once
 #include "hdrpin_requests.h"
 #include "pins_win.h"
+#include "policy_requests.h"
 #include "store_win.h"
 
 namespace pm { namespace app {
@@ -13,6 +14,7 @@ inline constexpr Request kRequests[] = {
     { "settings.write", SettingsWrite<Store> },
     { "hdrpin.read", HdrPinRead<Store, Pins> },
     { "hdrpin.change", HdrPinChange<Store, Pins> },
+    { "policy.read", PolicyRead<Store> },
 };
 
 } }  // namespace pm::app
