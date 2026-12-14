@@ -4,11 +4,12 @@
 //   Facts   what a plan reads about this PC: the adapter (vendor, device id, name: the one family rule, caps.h FamilyOf / ChipOf; a
 //           test stand-in is the same input), the runtime package Setup chose, the unlocks switched off. The host fills it.
 //   Applies a row's selector over named facts: no per-vendor or per-family rule in code (a family rule is a gpu.json column).
-//   PlanProvision  each row in apply order: required rows always; a user's record next, on auto and offer rows (by:user holds
-//           against Auto both ways: removed = skipped, a missing folder cannot tell "removed" from "never installed"; any other
-//           status = wanted where the row does not apply too); else auto rows where they apply; offer/dependency rows are listed as
-//           skipped. A wanted row pulls in every row it requires, transitively, ahead of all but required (requiredBy names the
-//           puller; a dependency row is wanted only so). install = no installed record yet. Every row carries its why. PlanJson =
+//   PlanProvision  each row in apply order (over kCatalogue or a fixture span): required rows always; a user's record next, on
+//           auto and offer rows (by:user holds against Auto both ways: removed = skipped, and so is every row that requires it - the
+//           user's removal wins over a pull; any other status = wanted where the row does not apply too); else auto rows where they
+//           apply; else a row a wanted row requires, transitively (requiredBy names the puller ONLY for a row wanted solely so; a
+//           dependency row is wanted only so); offer/dependency rows are otherwise skipped. install = no installed record yet. Every
+//           row carries its why. PlanJson =
 //           the plan Setup reads (the updater's --components plan --json; AdapterFacts reads its --gpu).
 //   Store   the one install-state file <root>/components-state.json, one record per id {status, by, why}; status wanted = the user
 //           added it, not fetched yet. Save is its one writer (the text goes to .new, the previous file is kept as .bak when it
@@ -25,6 +26,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -99,28 +101,34 @@ inline bool Applies(const Item& it, const Facts& f, std::string& why) {
 
 struct Action { int row; bool install; std::string why; std::string requiredBy; };   // install: no installed record yet; requiredBy: the wanted row that pulled it ("" = wanted on its own)
 struct Plan { std::vector<Action> want, skipped; };
-inline Plan PlanProvision(const Facts& f, const State& s) {
-    const size_t n = std::size(kCatalogue);
+inline Plan PlanProvision(const Facts& f, const State& s, std::span<const Item> cat = kCatalogue) {
+    const size_t n = cat.size();
+    const auto index = [&](std::string_view id) { for (size_t j = 0; j < n; j++) if (id == cat[j].id) return int(j); return -1; };
+    const auto userRec = [&](size_t i) { const auto r = s.find(cat[i].id); return r != s.end() && r->second.by == By::User && (cat[i].provision == Provision::Auto || cat[i].provision == Provision::Offer) ? &r->second : nullptr; };
+    std::vector<int> blocked(n, -1);   // the row the user removed: this one or one it requires (transitively); the removal wins over a pull
+    for (size_t i = 0; i < n; i++) {   // apply order: a row's requires are earlier rows (schema/gen.js)
+        if (const Record* u = userRec(i); u && u->status == Status::Removed) { blocked[i] = int(i); continue; }
+        for (std::string_view q : ListArg(cat[i].needs, '|')) if (const int j = index(q); j >= 0 && blocked[i] < 0) blocked[i] = blocked[j];
+    }
     std::vector<Action> rows(n);
     std::vector<bool> wanted(n);
     std::vector<std::string> by(n);   // the earliest wanted row that requires it
-    for (size_t i = n; i-- > 0;) {   // reverse apply order: a row's requires are earlier rows (schema/gen.js), so every pull is known before its row
-        const Item& it = kCatalogue[i];
+    for (size_t i = n; i-- > 0;) {   // reverse apply order, so every pull is known before its row
+        const Item& it = cat[i];
         const auto rec = s.find(it.id);
-        const bool user = rec != s.end() && rec->second.by == By::User && (it.provision == Provision::Auto || it.provision == Provision::Offer);
-        const std::string pull = it.provision == Provision::Required ? "" : by[i];
-        std::string why;
+        const Record* user = userRec(i);
+        std::string why, pull;
         bool want = true;
         if (it.provision == Provision::Required) why = "required";
-        else if (!pull.empty()) why = "required by " + pull;
-        else if (user && rec->second.status == Status::Removed) { want = false; why = "removed by the user"; }
+        else if (blocked[i] >= 0) { want = false; why = blocked[i] == int(i) ? "removed by the user" : "needs " + std::string(cat[blocked[i]].name) + ", which the user removed"; }
         else if (user) why = "added by the user";
+        else if (it.provision == Provision::Auto && Applies(it, f, why)) why = "applies here";
+        else if (!by[i].empty()) { pull = by[i]; why = "required by " + pull; }   // wanted solely by the pull
         else if (it.provision != Provision::Auto) { want = false; why = it.provision == Provision::Offer ? "offered" : "only with a row that requires it"; }
-        else if (!Applies(it, f, why)) want = false;
-        else why = "applies here";
+        else want = false;   // Applies' why
         rows[i] = { int(i), want && !(rec != s.end() && rec->second.status == Status::Installed), why, pull };
         wanted[i] = want;
-        if (want) for (std::string_view q : ListArg(it.needs, '|')) if (const int j = CatalogueIndex(q); j >= 0) by[j] = it.id;
+        if (want) for (std::string_view q : ListArg(it.needs, '|')) if (const int j = index(q); j >= 0) by[j] = it.id;
     }
     Plan p;
     for (size_t i = 0; i < n; i++) (wanted[i] ? p.want : p.skipped).push_back(rows[i]);

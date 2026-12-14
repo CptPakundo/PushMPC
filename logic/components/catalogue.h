@@ -10,22 +10,22 @@ enum class Type { Core, Route, Engine, Model, Tool };
 enum class Provision { Required, Auto, Offer, Dependency };
 // needs, package, unlocks: "|"-separated; fact: "col" or "col=value"; an unlock "@col" = the unlock named by that fact's value
 // community: a community port or unlock (Setup's -ExperimentalExtras No removes every such row by the user)
-// folder: install-root relative, "/"-separated; overrides: the release row whose paths it swaps (no folder of its own)
-struct Item { const char* id; Type type; Provision provision; const char* needs; const char* fact; const char* package; const char* unlocks; const char* source; bool community; const char* folder; const char* overrides; };
+// folder: install-root relative, "/"-separated; overrides: the release row whose paths it swaps (no folder of its own); name: the plain words a user reads
+struct Item { const char* id; Type type; Provision provision; const char* needs; const char* fact; const char* package; const char* unlocks; const char* source; bool community; const char* folder; const char* overrides; const char* name; };
 inline constexpr Item kCatalogue[] = {
-    { "runtime", Type::Core, Provision::Required, "", "", "", "", "release", false, "runtime", "" },
-    { "core", Type::Core, Provision::Required, "runtime", "", "", "", "release", false, "core", "" },
-    { "filter", Type::Core, Provision::Required, "core", "", "", "", "release", false, "filter", "" },
-    { "plexnative", Type::Route, Provision::Offer, "", "", "", "", "release", false, "plexnative", "" },
-    { "vsplugin", Type::Route, Provision::Offer, "", "", "", "", "release", false, "vsplugin", "" },
-    { "xess", Type::Engine, Provision::Auto, "runtime", "xess", "", "XessFg|XessSr", "pin:xess-pin.json#files", false, "runtime/runtime_local/intel/experimental", "" },
-    { "zluda-vsr", Type::Engine, Provision::Auto, "runtime", "zludaVsr", "AMD", "ZludaVsr", "pin:nvidia-vfx-pin.json#wheels", false, "runtime/runtime/zluda-vsr", "" },
-    { "dlssg-port", Type::Engine, Provision::Auto, "runtime", "dlssgPort", "NVIDIA", "@dlssgPort", "pin:dlssg-port-pin.json#zip", true, "runtime/runtime/experimental/community/dlssg-sm75", "" },
-    { "helixsr-common", Type::Engine, Provision::Dependency, "runtime", "", "", "", "pin:runtime-pins.json#HelixSR.parts.Common", true, "runtime/runtime_local/community/helixsr", "" },
-    { "helixsr-fg", Type::Engine, Provision::Auto, "runtime|helixsr-common", "hlxFg", "", "HelixFg", "pin:runtime-pins.json#HelixSR.parts.Fg", true, "runtime/runtime_local/community/helixsr", "" },
-    { "helixsr-fsr4lite", Type::Engine, Provision::Auto, "runtime|helixsr-common", "hlxFsr4=1", "", "HlxFsr4", "pin:runtime-pins.json#HelixSR.parts.Fsr4Lite", true, "runtime/runtime_local/community/helixsr", "" },
-    { "helixsr-fsr4full", Type::Engine, Provision::Auto, "runtime|helixsr-common", "hlxFsr4=2", "", "HlxFsr4", "pin:runtime-pins.json#HelixSR.parts.Fsr4Full", true, "runtime/runtime_local/community/helixsr", "" },
-    { "fsr-sdk", Type::Engine, Provision::Auto, "runtime", "", "AMD", "Fsr4Int8", "pin:runtime-pins.json#FidelityFX.files", false, "", "runtime" },
+    { "runtime", Type::Core, Provision::Required, "", "", "", "", "release", false, "runtime", "", "Video engine runtime" },
+    { "core", Type::Core, Provision::Required, "runtime", "", "", "", "release", false, "core", "", "PushMPC core" },
+    { "filter", Type::Core, Provision::Required, "core", "", "", "", "release", false, "filter", "", "PushMPC video filter" },
+    { "plexnative", Type::Route, Provision::Offer, "", "", "", "", "release", false, "plexnative", "", "Plex integration" },
+    { "vsplugin", Type::Route, Provision::Offer, "", "", "", "", "release", false, "vsplugin", "", "VapourSynth plugin" },
+    { "xess", Type::Engine, Provision::Auto, "runtime", "xess", "", "XessFg|XessSr", "pin:xess-pin.json#files", false, "runtime/runtime_local/intel/experimental", "", "Intel XeSS" },
+    { "zluda-vsr", Type::Engine, Provision::Auto, "runtime", "zludaVsr", "AMD", "ZludaVsr", "pin:nvidia-vfx-pin.json#wheels", false, "runtime/runtime/zluda-vsr", "", "RTX Video Super Resolution on AMD" },
+    { "dlssg-port", Type::Engine, Provision::Auto, "runtime", "dlssgPort", "NVIDIA", "@dlssgPort", "pin:dlssg-port-pin.json#zip", true, "runtime/runtime/experimental/community/dlssg-sm75", "", "DLSS frame generation port" },
+    { "helixsr-common", Type::Engine, Provision::Dependency, "runtime", "", "", "", "pin:runtime-pins.json#HelixSR.parts.Common", true, "runtime/runtime_local/community/helixsr", "", "HelixSR common files" },
+    { "helixsr-fg", Type::Engine, Provision::Auto, "runtime|helixsr-common", "hlxFg", "", "HelixFg", "pin:runtime-pins.json#HelixSR.parts.Fg", true, "runtime/runtime_local/community/helixsr", "", "HelixSR frame generation" },
+    { "helixsr-fsr4lite", Type::Engine, Provision::Auto, "runtime|helixsr-common", "hlxFsr4=1", "", "HlxFsr4", "pin:runtime-pins.json#HelixSR.parts.Fsr4Lite", true, "runtime/runtime_local/community/helixsr", "", "HelixSR FSR 4 Lite" },
+    { "helixsr-fsr4full", Type::Engine, Provision::Auto, "runtime|helixsr-common", "hlxFsr4=2", "", "HlxFsr4", "pin:runtime-pins.json#HelixSR.parts.Fsr4Full", true, "runtime/runtime_local/community/helixsr", "", "HelixSR FSR 4 Full" },
+    { "fsr-sdk", Type::Engine, Provision::Auto, "runtime", "", "AMD", "Fsr4Int8", "pin:runtime-pins.json#FidelityFX.files", false, "", "runtime", "AMD FSR SDK" },
 };
 inline constexpr const char* kPinsFolder = "filter";   // the pin files' folder (components.json pins)
 // family >= 0: that family's row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)

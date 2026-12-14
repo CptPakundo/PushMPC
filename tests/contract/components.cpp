@@ -66,6 +66,20 @@ LOGIC_MODULE(components)
             for (std::string_view q : pm::ListArg(kCatalogue[a.row].needs, '|'))
                 CHECK_EQ((" " + got + " ").find(" " + std::string(q) + " ") != std::string::npos ? std::string() : std::string(k.label) + ": " + kCatalogue[a.row].id + " wanted without " + std::string(q), std::string());
     }
+    // ruling CM13-1 on a fixture span: "own" applies on its own AND "need" requires it; "dep" is a dependency row. Own stays wanted on
+    // its own (no requiredBy: Setup's Get-WantedParts keeps it); the user's removal of own wins over the pull and takes need (and so
+    // dep's pull) with it
+    const Item pf[] = { { "base", Type::Core, Provision::Required, "", "", "", "", "release", false, "base", "", "Base" },
+                        { "own", Type::Engine, Provision::Auto, "base", "", "", "", "pin:x", false, "base/own", "", "Own" },
+                        { "dep", Type::Engine, Provision::Dependency, "base", "", "", "", "pin:x", false, "base/dep", "", "Dep" },
+                        { "need", Type::Engine, Provision::Auto, "base|own|dep", "", "", "", "pin:x", false, "base/need", "", "Need" } };
+    const auto plan = [&](const char* user) { State s; if (*user) s[user] = { Status::Removed, By::User, "" }; std::string t;
+        for (const Action& a : PlanProvision({}, s, pf).want) t += (t.empty() ? "" : " ") + std::string(pf[a.row].id) + (a.requiredBy.empty() ? "" : "<" + a.requiredBy);
+        return t; };
+    CHECK_EQ(plan("") == "base own dep<need need" ? std::string() : "own-wanted row keeps requiredBy: got " + plan(""), std::string());
+    CHECK_EQ(plan("own") == "base" ? std::string() : "user removal beats the pull: got " + plan("own"), std::string());
+    std::string whyNeed; for (const Action& a : PlanProvision({}, { { "own", { Status::Removed, By::User, "" } } }, pf).skipped) if (a.row == 3) whyNeed = a.why;
+    CHECK_EQ(whyNeed == "needs Own, which the user removed" ? std::string() : "plain-words why for a blocked row: got " + whyNeed, std::string());
 
     // the operations (operations.h) on the temp root, files from a file:// fixture; Hash = the file's text (the fixture's "sha256")
     struct DiskFs : pm::update::Fs {
@@ -85,8 +99,8 @@ LOGIC_MODULE(components)
     fs::create_directories(fix);
     // a fixture catalogue span: one release row and one pin row whose folder lies outside every release folder (the real engine rows all
     // lie inside runtime's and meet the gap rule, last row); the pin data in the generated shape, written from rels
-    const Item fx[] = { { "runtime", Type::Core, Provision::Required, "", "", "", "", "release", false, "runtime", "" },
-                        { "xess", Type::Engine, Provision::Auto, "runtime", "", "", "", "pin:fixture", false, "addons/xess", "" } };
+    const Item fx[] = { { "runtime", Type::Core, Provision::Required, "", "", "", "", "release", false, "runtime", "", "Runtime" },
+                        { "xess", Type::Engine, Provision::Auto, "runtime", "", "", "", "pin:fixture", false, "addons/xess", "", "XeSS" } };
     std::vector<std::string> rels = { "addons/xess/../../outside.dll" };
     const auto pin = [&](const std::string& rel) { const std::string body = "pinned " + rel; std::ofstream(fix / fs::path(rel).filename(), std::ios::binary) << body; return Pinned{ rel, "file:///" + (fix / fs::path(rel).filename()).generic_string(), body, body.size() }; };
     const auto data = [&](const char* id) { std::string t = std::string("{\"") + id + "\": {\"files\": [";
@@ -143,6 +157,13 @@ LOGIC_MODULE(components)
     for (const char* n : { "upscaler", "framegeneration", "loader" }) fsr += std::string(fsr.back() == '[' ? "" : ", ") + "{\"rel\": \"runtime/runtime_local/amd/fidelityfx/amd_fidelityfx_" + n + "_dx12.dll\", \"url\": \"file:///none\", \"sha256\": \"x\", \"size\": 1}";
     const Result gap = Execute(real, { Op::Install, "fsr-sdk", By::User }, kCatalogue, fsr + "]}}", disk, net, [](const char*, const std::string&, const std::string&) {});
     CHECK_EQ(!gap.ok && gap.why == "fsr-sdk: the runtime manifest is not updated yet" && gap.fetched.empty() && !fs::exists(real) ? std::string() : "fsr-sdk meets the gap rule: got " + gap.why, std::string());
+    // a dependency row is not removed while rows installed or wanted on this PC require it: refused by name, only those rows listed
+    const auto depUn = [&](const State& st) { const fs::path d = root / "dep"; fs::create_directories(d); CHECK(Save(d, st));
+        return Execute(d, { Op::Uninstall, "helixsr-common", By::User }, kCatalogue, "{}", disk, net, [](const char*, const std::string&, const std::string&) {}).why; };
+    const std::string dep1 = depUn({ { "helixsr-fg", { Status::Installed, By::Auto, "" } } });
+    const std::string dep2 = depUn({ { "helixsr-fg", { Status::Installed, By::Auto, "" } }, { "helixsr-fsr4lite", { Status::Wanted, By::User, "" } } });
+    CHECK_EQ(dep1 == "HelixSR common files is needed by: HelixSR frame generation" ? std::string() : "dependency refusal, one row on this PC: got " + dep1, std::string());
+    CHECK_EQ(dep2 == "HelixSR common files are needed by: HelixSR frame generation, HelixSR FSR 4 Lite" ? std::string() : "dependency refusal, rows on this PC only: got " + dep2, std::string());
     std::error_code ec; fs::remove_all(root, ec);
 
     // the plan Setup reads: a GTX 1660 (TU116) on the NVIDIA package wants the DLSS-G port under its chip's unlock; a malformed --gpu is refused

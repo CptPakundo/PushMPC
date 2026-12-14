@@ -331,6 +331,7 @@ function loadComponents(file) {
     for (const r of c.components) {
         if (typeof r.id !== 'string' || !/^[a-z0-9-]+$/.test(r.id)) fail(r, 'id must be a-z 0-9 -');
         if (seen.has(r.id)) fail(r, 'duplicate id');
+        if (typeof r.name !== 'string' || !r.name.trim()) fail(r, 'name (plain words) missing');
         if (!K.type.includes(r.type)) fail(r, `type '${r.type}' not in catalogue.type`);
         if (!Array.isArray(r.requires)) fail(r, 'requires must be a list');
         // row order = apply order: what a row requires is listed (and so applied) before it; this also rules out cycles
@@ -479,10 +480,10 @@ function genCatalogueH(c) {
         `enum class Type { ${c.catalogue.type.map(up).join(', ')} };`, `enum class Provision { ${c.catalogue.provision.map(up).join(', ')} };`,
         '// needs, package, unlocks: "|"-separated; fact: "col" or "col=value"; an unlock "@col" = the unlock named by that fact\'s value',
         '// community: a community port or unlock (Setup\'s -ExperimentalExtras No removes every such row by the user)',
-        '// folder: install-root relative, "/"-separated; overrides: the release row whose paths it swaps (no folder of its own)',
-        'struct Item { const char* id; Type type; Provision provision; const char* needs; const char* fact; const char* package; const char* unlocks; const char* source; bool community; const char* folder; const char* overrides; };',
+        '// folder: install-root relative, "/"-separated; overrides: the release row whose paths it swaps (no folder of its own); name: the plain words a user reads',
+        'struct Item { const char* id; Type type; Provision provision; const char* needs; const char* fact; const char* package; const char* unlocks; const char* source; bool community; const char* folder; const char* overrides; const char* name; };',
         'inline constexpr Item kCatalogue[] = {',
-        ...c.components.map((r) => { const a = r.applies || {}; return `    { ${q(r.id)}, Type::${up(r.type)}, Provision::${up(prov(r))}, ${q(r.requires.join('|'))}, ${q(a.fact || '')}, ${q((a.package || []).join('|'))}, ${q((a.unlocks || []).join('|'))}, ${q(src(r))}, ${!!r.community}, ${q(r.folder || '')}, ${q(r.overrides || '')} },`; }),
+        ...c.components.map((r) => { const a = r.applies || {}; return `    { ${q(r.id)}, Type::${up(r.type)}, Provision::${up(prov(r))}, ${q(r.requires.join('|'))}, ${q(a.fact || '')}, ${q((a.package || []).join('|'))}, ${q((a.unlocks || []).join('|'))}, ${q(src(r))}, ${!!r.community}, ${q(r.folder || '')}, ${q(r.overrides || '')}, ${q(r.name)} },`; }),
         '};', `inline constexpr const char* kPinsFolder = ${q(c.components.find((r) => r.id === c.pins).folder)};   // the pin files' folder (components.json pins)`, '// family >= 0: that family\'s row (index = GpuFamily); -1: the chip row of that name (gpu_table.h kChips, found by caps.h ChipOf)',
         'struct Fact { int family; const char* chip; const char* key; const char* value; };', 'inline constexpr Fact kFacts[] = {', ...facts, '};', '',
         '} }  // namespace pm::components', ''].join('\n');
