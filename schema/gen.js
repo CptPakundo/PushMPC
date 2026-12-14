@@ -988,7 +988,7 @@ const all = () => ({ ...generate(load()), ...genLua(), 'logic/settings/settings_
 // the ONE check (CLI --check, names_test): the outputs whose file is missing or differs
 const stale = (files = all()) => Object.keys(files).filter((rel) => { const p = path.join(root, rel); return !fs.existsSync(p) || fs.readFileSync(p, 'utf8') !== files[rel]; });
 
-module.exports = { settingsTable, layoutJson, genSettingsJs, load, loadPlayers, loadComponents, checkRelease, generate, stale, cEsc, psEsc, shEsc, cmakeEsc, OUT, root };
+module.exports = { settingsTable, layoutJson, genSettingsJs, load, loadPlayers, loadComponents, checkRelease, generate, stale, rootId, cEsc, psEsc, shEsc, cmakeEsc, OUT, root };
 
 if (require.main === module) {
     const check = process.argv.includes('--check'), files = all(), st = stale(files);

@@ -264,6 +264,11 @@ if (ri > 0 && process.argv[ri + 1]) fs.writeFileSync(process.argv[ri + 1], rest.
         const n = (by[f] || []).length, w = want[f] || 0;
         ok(n === w, `install-root names typed by hand: ${f} has ${n}, handSites says ${w}${n !== w ? ' (' + (by[f] || []).join(', ') + ')' : ''}`);
     }
+    // a key the table lacks is $null, and Join-Path <dir> $null is <dir> itself: every $PmInstallRoot.k<Name> must exist
+    const ids = new Set(j.installRoot.files.map(gen.rootId)), bad = [];
+    for (const f of walk(root, root, []).filter((x) => PS.test(x.rel)))
+        for (const m of fs.readFileSync(f.p, 'utf8').matchAll(/\$PmInstallRoot\.(\w+)/g)) if (!ids.has(m[1])) bad.push(`${f.rel}: $PmInstallRoot.${m[1]} is not an install-root name`);
+    ok(!bad.length, `every $PmInstallRoot key is an install-root name${bad.length ? ': ' + bad.join(', ') : ''}`);
 }
 
 // 7 component list (schema/components.json, round UPD-2): the real list and the example release pass the contract; each
