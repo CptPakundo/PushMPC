@@ -11,7 +11,7 @@
 #include <string>
 #include "../../logic/auto/costs.h"
 #include "../../logic/measure/frame_time.h"
-#include "../../pushmpc/include/pushmpc/pushcore_abi.h"
+#include "../../engine/include/pushmpc/pushcore_abi.h"
 
 using namespace pm;
 static bool near(double a, double b, double t) { return std::fabs(a - b) <= t; }

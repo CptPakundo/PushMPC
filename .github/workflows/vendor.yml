@@ -8,7 +8,7 @@
 #     capability reason), VPL frame interpolation's self-test (no Intel runtime -> a clean refusal), the procedural
 #     material's 50/50 blend baseline (calibration of the VPL quality gate), XeSS FG's self-test (its square test through
 #     pushcore's XefgStage on the headless swap chain), XeSS SR's self-test (runs or a clean refusal);
-#   - Live HUD Lock on WARP: the engine's passes against the plain C++ rule (pushmpc/tools/hud_lock_pass_test.cpp: lock,
+#   - Live HUD Lock on WARP: the engine's passes against the plain C++ rule (engine/tools/hud_lock_pass_test.cpp: lock,
 #     release, proof, count, Auto's gate) and Veyra's own lock (its veyra_hud_lock_gpu_tests), then the real pushcore
 #     graph with PushFlow (Fast) on WARP over synthetic scenes with static overlays, lock off / on / Auto, scored against
 #     a ground truth rendered at twice the rate (tests/hud-lock-score.py; fidelity only, never speed: WARP is a software
@@ -20,9 +20,9 @@ name: vendor
 on:
   push:
     branches: ['track/vendor-intelvp', 'track/vendor-xess']
-    paths: ['.github/workflows/vendor.yml', 'pushmpc/src/PushCoreD3D11Bridge.*', 'engine/src/PushCoreD3D11Bridge.*', 'pushmpc/src/PushCoreIntelVsr.*', 'engine/src/PushCoreIntelVsr.*', 'pushmpc/src/PushCoreVplFi.*', 'engine/src/PushCoreVplFi.*',
-            'pushmpc/src/PushCoreIntel.*', 'engine/src/PushCoreIntel.*', 'pushmpc/src/PushCoreXe*', 'engine/src/PushCoreXe*', 'pushmpc/src/PushCoreSelfTest.*', 'engine/src/PushCoreSelfTest.*', 'pushmpc/tools/pushcore_selftest.cpp',
-            'patches/engine/**', 'scripts/engine-pin.json', 'scripts/xess-fetch.ps1', 'filter/src/PushMpcAuto.h', 'logic/**', 'platform/**', 'filter/tools/auto_test.cpp',
+    paths: ['.github/workflows/vendor.yml', 'engine/src/PushCoreD3D11Bridge.*', 'engine/src/PushCoreD3D11Bridge.*', 'engine/src/PushCoreIntelVsr.*', 'engine/src/PushCoreIntelVsr.*', 'engine/src/PushCoreVplFi.*', 'engine/src/PushCoreVplFi.*',
+            'engine/src/PushCoreIntel.*', 'engine/src/PushCoreIntel.*', 'engine/src/PushCoreXe*', 'engine/src/PushCoreXe*', 'engine/src/PushCoreSelfTest.*', 'engine/src/PushCoreSelfTest.*', 'engine/tools/pushcore_selftest.cpp',
+            'patches/engine/**', 'scripts/engine-pin.json', 'scripts/xess-fetch.ps1', 'routes/dshow/src/PushMpcAuto.h', 'logic/**', 'platform/**', 'routes/dshow/tools/auto_test.cpp',
             'tests/intel-*-manual.ps1']
   workflow_dispatch:
 
@@ -100,7 +100,7 @@ jobs:
           $j | ConvertTo-Json -Depth 5
           $fail = 0
           # the checks of the methods this checkout has (a track branch carries one half; the merge both)
-          $vp = Test-Path repo/pushmpc/src/PushCoreVplFi.cpp; $xs = Test-Path repo/pushmpc/src/PushCoreXefg.cpp
+          $vp = Test-Path repo/engine/src/PushCoreVplFi.cpp; $xs = Test-Path repo/engine/src/PushCoreXefg.cpp
           if ($vp) {
             if ($j.bridge -notmatch 'PASS$') { Write-Host "::error::bridge round trip: $($j.bridge)"; $fail++ }
             if ($j.ivsr -notmatch '^fail: ' -or $j.ivsr -notmatch 'VPE|extension|no video processor') { Write-Host "::error::Intel VSR on WARP must be refused cleanly (no video processor / no VPE extension): $($j.ivsr)"; $fail++ }

@@ -73,6 +73,6 @@ function Install-VsRuntime([string]$dll, [string]$dl) {
   $sp = Join-Path $rt $pin.vapoursynth.wheelTo; New-Item -ItemType Directory $sp -Force | Out-Null
   foreach ($w in Get-ChildItem (Join-Path $rt $pin.vapoursynth.wheel)) { tar -xf $w.FullName -C $sp }
   foreach ($p in Get-ChildItem $rt -Filter 'python*._pth') { Add-Content $p.FullName $pin.vapoursynth.wheelTo.Replace('/', '\') }
-  Copy-Item $dll, vsplugin/scripts/pushmpc.vpy, integrations/mpv/pushmpc.lua $vsp
+  Copy-Item $dll, routes/vapoursynth/scripts/pushmpc.vpy, integrations/mpv/pushmpc.lua $vsp
   "VSSCRIPT_DIR=$((Get-ChildItem $rt -Recurse -Filter VSScript.dll | Select-Object -First 1).DirectoryName)" >> $env:GITHUB_ENV
 }

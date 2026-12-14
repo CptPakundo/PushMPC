@@ -6,9 +6,9 @@
 #include "pushmpc/content_detect.h"   // IntervalMeter: the source frame interval from the submitted timestamps
 #include "pushmpc/dlssg_route.h"   // RTX 30: Transfusion or the port, per open, from the stored per-backend record
 #include "pushmpc/unlocks.h"   // T5b: off switches and self-test results of the vendor unlocks
-#include "pushmpc/src/PushCoreAnimeSr.h"    // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
+#include "engine/src/PushCoreAnimeSr.h"    // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
 #include "engine/src/playback_shape.h"   // the multiplier and the colour mode that play (E-ABI values, the output HDR info)
-#include "pushmpc/src/StageCost.h"          // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
+#include "engine/src/StageCost.h"          // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
 #include "logic/auto/motion.h"   // the motion-provider rule (Decide): which optical flow serves this graph
 #include "engine/src/graph_spans.h"   // when each stage of a source frame ran (PushCoreStats span block), and the timers
 #include <atomic>

@@ -1,7 +1,7 @@
 // The on-screen status, the DirectShow route's side: the facts it shows about the source, the versions and the methods, its glyph atlas, and
 // the constants of one output frame. The text itself is composed in PushMpcOsdText.h; which facts go in is still filled by the Auto loop.
 #include "routes/dshow/src/filter.h"
-#include "filter/src/version.h"
+#include "routes/dshow/src/version.h"
 #include <cmath>
 
 void CPushMpcFilter::NoteOsdSide(IMediaSample* pIn)

@@ -8,8 +8,8 @@
 #include "engine/src/gpu_timers.h"
 #include "engine/src/gpu_work.h"
 #include "engine/src/playback_shape.h"
-#include "pushmpc/src/PushCoreHdrCurve.h"
-#include "pushmpc/src/StageCost.h"
+#include "engine/src/PushCoreHdrCurve.h"
+#include "engine/src/StageCost.h"
 #include <atomic>
 #include <map>
 #include <memory>
