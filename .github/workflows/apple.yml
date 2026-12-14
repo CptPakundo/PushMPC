@@ -519,7 +519,7 @@ jobs:
       - shell: bash
         run: |
           set -euo pipefail
-          brew tap pushmpc-ci/formula "$GITHUB_WORKSPACE"
+          brew tap pushmpc-ci/formula "$GITHUB_WORKSPACE" && brew trust pushmpc-ci/formula
           set=$(brew deps --direct --include-build pushmpc-ci/formula/pushmpc | tr '\n' ' '); echo "set: $set"
           brew install --dry-run $set
           brew deps --tree mpv
@@ -617,7 +617,7 @@ jobs:
         run: |
           set -euo pipefail
           # the formula's own dependencies (a throw-away tap of the checkout)
-          brew tap pushmpc-ci/formula "$GITHUB_WORKSPACE"
+          brew tap pushmpc-ci/formula "$GITHUB_WORKSPACE" && brew trust pushmpc-ci/formula
           echo "set=$(brew deps --direct --include-build pushmpc-ci/formula/pushmpc | tr '\n' ' ')" | tee -a "$GITHUB_OUTPUT"
           brew untap pushmpc-ci/formula
 
