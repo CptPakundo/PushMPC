@@ -2,7 +2,6 @@
 #include "engine/src/stages/outflow.h"
 #include <algorithm>
 #include <chrono>
-#include <format>
 #include <vector>
 
 namespace pushmpc::core {
@@ -10,7 +9,7 @@ namespace pushmpc::core {
 int Outflow::pass(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
     using namespace veyra::pipeline;
     auto& egress = *on_.egress; auto& w = *on_.gpu; auto& graph = *on_.graph->graph; auto& intel = *on_.intel; auto& vpl = intel.vpl;
-    auto& st = on_.counters->st; auto& c = *on_.community; constexpr uint64_t kPortSelfTestFrames = CommunityState::kPortSelfTestFrames;
+    auto& st = on_.counters->st; auto& c = *on_.community;
     egress.beginPoll();
     while (count < capacity && !batches.empty()) {
         auto& b = batches.front();
@@ -69,12 +68,8 @@ int Outflow::pass(PushCoreFrame* frames, uint32_t capacity, uint32_t& count) {
         if (f.kind == FrameKind::Generated && f.validity != GenerationValidity::Valid) {
             ++st.skippedGenerated; f.lease.reset(); ++b.next; continue;
         }
-        if (c.helixFgGraph && f.kind == FrameKind::Generated && !c.helixFgTest.recorded && ++c.helixFgTest.count == kPortSelfTestFrames)
-            on_.calls->outflowSelfTest(c.helixFgTest, std::format("HelixSR frame generation ran: {} valid generated frames", kPortSelfTestFrames));
-        if (c.dmlVfgGraph && f.kind == FrameKind::Generated && !c.dmlVfgTest.recorded && ++c.dmlVfgTest.count == kPortSelfTestFrames)
-            on_.calls->outflowSelfTest(c.dmlVfgTest, std::format("DirectML VFG ran: {} valid generated frames", kPortSelfTestFrames));
-        if (c.portGraph && f.kind == FrameKind::Generated && !c.portTest.recorded && ++c.portTest.count == kPortSelfTestFrames)
-            on_.calls->outflowSelfTest(c.portTest, std::format("DLSS-G ran on the community port: {} valid generated frames", kPortSelfTestFrames));
+        if (f.kind == FrameKind::Generated)
+            c.countGenerated([&](CommunityState::CommunityTest& t, const std::string& why) { on_.calls->outflowSelfTest(t, why); });
         // a deferred hold compose: its own D3D11 fence value (the GPU had the batch before it was issued); a copied
         // frame's value is the copy's (flushCopies)
         const bool composed = egress.mode() == PUSHCORE_EGRESS_DIRECT && b.hold.done11;

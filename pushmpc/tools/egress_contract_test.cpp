@@ -1,6 +1,7 @@
 // egress_contract_test: the egress's boundary contract (engine/src/stages/egress.h) against a fake graph view and a recording
 // Calls, a device only where a row needs one (WARP, no GPU): one row per promise the egress makes the core, a fresh Egress per
 // row. Prints "<row> PASS|FAIL"; exit 1 on a FAIL, exit 2 ("standin FAIL") when the software device is not there.
+#include "engine/src/core_state.h"          // CommunityState (the selftest row)
 #include "engine/src/stages/egress.h"
 #include "pushmpc/tools/warp_adapter.h"   // the one WARP pick (as pushcore_gpu_harness --adapter warp)
 #include "veyra/Log.h"
@@ -86,6 +87,22 @@ const Row kRows[] = {
          if (r.out(Lease{}, nullptr, nullptr, &g) != PUSHCORE_OK || held.expired()) return false;
          r.e.dropPending();
          return held.expired() && r.e.leaseCount() == 1 && r.e.presented(r.last, nullptr) == PUSHCORE_OK && r.e.leaseCount() == 0;
+     }},
+    // the outflow's self-test count (CommunityState::countGenerated): each graph flag alone on a fresh state, 480 valid generated
+    // frames record exactly its own test once, with its own words; the other tests count nothing
+    {"selftest", [] {
+         using C = CommunityState; using T = C::CommunityTest;
+         const struct { bool C::* graph; T C::* test; const char* why; } kEach[] = {
+             {&C::helixFgGraph, &C::helixFgTest, "HelixSR frame generation ran: 240 valid generated frames"},
+             {&C::dmlVfgGraph, &C::dmlVfgTest, "DirectML VFG ran: 240 valid generated frames"},
+             {&C::portGraph, &C::portTest, "DLSS-G ran on the community port: 240 valid generated frames"}};
+         for (const auto& e : kEach) {
+             C c; c.*e.graph = true; std::vector<std::pair<const T*, std::string>> got;
+             for (uint64_t i = 0; i < 2 * C::kPortSelfTestFrames; ++i) c.countGenerated([&](T& t, const std::string& why) { got.emplace_back(&t, why); });
+             const uint64_t others = c.helixFgTest.count + c.dmlVfgTest.count + c.portTest.count - (c.*e.test).count;
+             if (got.size() != 1 || got[0].first != &(c.*e.test) || got[0].second != e.why || others != 0) return false;
+         }
+         return true;
      }},
 };
 }  // namespace

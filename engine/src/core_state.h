@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <deque>
+#include <format>
 #include <map>
 #include <optional>
 #include <string>
@@ -208,6 +209,17 @@ struct CommunityState {
     // P633: DirectML VFG's self-test (unlock DmlVfg): 240 valid generated frames, the same crash guard
     CommunityTest dmlVfgTest{pmu::Unlock::DmlVfg};
     bool dmlVfgGraph = false;
+    // a valid generated frame counts toward each self-test whose graph runs; record(test, why) once a test reaches
+    // kPortSelfTestFrames (Outflow::pass): one loop over the {graph flag, test, what ran} table
+    template <class Record> void countGenerated(Record&& record) {
+        static constexpr struct { bool CommunityState::* graph; CommunityTest CommunityState::* test; const char* ran; } kCounted[] = {
+            {&CommunityState::helixFgGraph, &CommunityState::helixFgTest, "HelixSR frame generation ran"},
+            {&CommunityState::dmlVfgGraph, &CommunityState::dmlVfgTest, "DirectML VFG ran"},
+            {&CommunityState::portGraph, &CommunityState::portTest, "DLSS-G ran on the community port"}};
+        for (const auto& e : kCounted)
+            if (this->*e.graph && !(this->*e.test).recorded && ++(this->*e.test).count == kPortSelfTestFrames)
+                record(this->*e.test, std::format("{}: {} valid generated frames", e.ran, kPortSelfTestFrames));
+    }
 
     // RTX 30: which DLSS-G backend runs (pmu::ChooseDlssgRoute), its per-backend record (runs, fails, crashes, GPU ms per
     // generated frame at 4K), and the crash guard of the backend whose graph runs. One backend per process (gDlssgLatch).
