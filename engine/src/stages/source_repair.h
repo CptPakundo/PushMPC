@@ -11,9 +11,9 @@
 #include "engine/src/stages/planner.h"
 #include "engine/src/stages/stage.h"
 #include "logic/auto/caps.h"   // AmdRuntimes: the GPU family table
-#include "pushmpc/src/PushCoreRegion.h"   // per-region re-timing: source repair (held parts between their drawings)
-#include "pushmpc/src/PushCoreSpanGuard.h"   // ... and the hold on cuts of its span streams
-#include "pushmpc/src/RepairSequence.h"   // round 7: the source repair's steps (the cascade's future ends, then the frame itself)
+#include "engine/src/PushCoreRegion.h"   // per-region re-timing: source repair (held parts between their drawings)
+#include "engine/src/PushCoreSpanGuard.h"   // ... and the hold on cuts of its span streams
+#include "engine/src/RepairSequence.h"   // round 7: the source repair's steps (the cascade's future ends, then the frame itself)
 #include "veyra/pipeline/VfgBackend.h"
 #include "veyra/pipeline/GpuPassUtils.h"
 #include "veyra/pushflow/PushFlowBackend.h"

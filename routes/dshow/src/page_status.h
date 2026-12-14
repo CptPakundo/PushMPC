@@ -4,8 +4,8 @@
 #include <atomic>
 #include <mutex>
 #include <string>
-#include "filter/src/PushMpcAuto.h"     // pm::Gpu
-#include "filter/src/PushMpcExtras.h"   // pm::HostName
+#include "routes/dshow/src/PushMpcAuto.h"     // pm::Gpu
+#include "routes/dshow/src/PushMpcExtras.h"   // pm::HostName
 
 // status for the property page (one process, one DLL): the latest filter's state, refreshed about once a second
 struct PageStatus {

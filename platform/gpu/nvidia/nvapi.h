@@ -1,4 +1,4 @@
-// NVAPI loader and the DRS (driver profile) structures, shared by the read-only probes (filter/src/PushMpcAuto.h) and the
+// NVAPI loader and the DRS (driver profile) structures, shared by the read-only probes (routes/dshow/src/PushMpcAuto.h) and the
 // profile writer (drs_profile.h). Moved here from PushMpcAuto.h (platform/gpu/nvidia per notes-arc1 architecture.md).
 #pragma once
 #include <windows.h>
