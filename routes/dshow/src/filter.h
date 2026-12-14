@@ -744,7 +744,7 @@ private:
     std::mutex m_autoLock;               // the members below
     pm::Choice m_choice; bool m_haveChoice = false;
     PlanSettings m_applied = {}, m_pending = {};
-    pm::Settings m_appliedSettings; pm::Display m_display, m_appliedDisplay; pm::AppliedSource m_appliedSrc;   // CAD-7: fps + seen-cadence count of the applied plan (pm::SourceMoved)
+    pm::InPlay m_appliedSettings; pm::Display m_display, m_appliedDisplay; pm::AppliedSource m_appliedSrc;   // CAD-7: fps + seen-cadence count of the applied plan (pm::SourceMoved)
     pm::Costs m_costs; bool m_learnedLoaded = false;
     uint32_t m_learnSession = 0;                         // this filter's session number (PushMpcLearned.h), 0 = not started
     std::map<std::wstring, double> m_sessionLearned;     // what this session measured (m_autoLock): into the histories at SaveLearned

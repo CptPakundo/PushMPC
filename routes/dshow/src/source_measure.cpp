@@ -83,8 +83,9 @@ void CPushMpcFilter::OnSourceRateMeasured()
     if (m_facts->mode != Mode::Warmup || !m_openStarted || LegacyMode() || m_openFps <= 0) return;
     const double fps = SourceInfo().fps;
     if (std::fabs(fps - m_openFps) / m_openFps <= pm::kFpsMovedFrac) return;
-    const pm::Choice c = DecideNow(m_cfg.user, m_display);
-    const PlanSettings next = ToCore(m_cfg.user, c, m_display);
+    const pm::Settings u = m_appliedSettings.Now();   // S36: the open's plan source (the owner the open filled), so SameGraph compares like with like
+    const pm::Choice c = DecideNow(u, m_display);
+    const PlanSettings next = ToCore(u, c, m_display);
     PlanSettings opened;
     { std::lock_guard<std::mutex> lk(m_autoLock); opened = m_applied; }
     // HDRC-2d6: the graph's shape only (pm::GraphPart): a live-only difference (Veyra's HDR curve, its peak once the display's

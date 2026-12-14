@@ -11,6 +11,7 @@
 #include <cwctype>
 #include <iterator>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -156,6 +157,16 @@ struct Settings {
 };
 // CAD-13: equal apart from Auto's runtime delivery cap (autoCap is Auto's own, never the user's setting)
 inline bool SameExceptCap(Settings a, const Settings& b) { a.autoCap = b.autoCap; return a == b; }
+// S36: the settings in play, ONE owner per player instance: the create read, then every fresh read (an open's, the Auto tick's) replaces
+// it; planners and per-frame readers take the latest whole Settings (Read hands it to f under the owner's lock), never a create-time copy
+class InPlay {
+public:
+    void Take(const Settings& fresh) { std::lock_guard<std::mutex> lk(m_lock); m_s = fresh; }
+    Settings Now() const { return Read([](const Settings& s) { return s; }); }
+    template <class F> auto Read(F&& f) const { std::lock_guard<std::mutex> lk(m_lock); return f(m_s); }
+private:
+    mutable std::mutex m_lock; Settings m_s;
+};
 
 // PushFPS's look presets (qml/Veyra/PushQuickSetup.qml): tone / structure, in CleanStrength order
 struct NrStrengthLook { float tone, structure; };

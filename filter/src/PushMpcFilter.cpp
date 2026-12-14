@@ -45,7 +45,7 @@ CUnknown* WINAPI CPushMpcFilter::CreateInstance(LPUNKNOWN pUnk, HRESULT* phr)
 }
 CPushMpcFilter::CPushMpcFilter(LPUNKNOWN pUnk, HRESULT* phr) : CTransformFilter(NAME("PushMpcFilter"), pUnk, CLSID_PushMpcFilter)
 {
-    m_cfg = ReadConfig();
+    m_cfg = ReadConfig(); m_appliedSettings.Take(m_cfg.user);   // S36: the owner starts from the create read (connect-time readers before the first open)
     m_hWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     m_hLease = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     m_hSubmit = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -744,7 +744,7 @@ void CPushMpcFilter::AutoLoop()
         af.quick = m_quickPhase; if (ends(AX::Quick)) continue;   // fast start: Auto measures and decides on the full graph, after the handover
         if (!wnd || !IsWindow(wnd)) wnd = pm::PlayerWindow();
         pm::Settings s;
-        { std::lock_guard<std::mutex> lk(m_autoLock); s = m_appliedSettings; }
+        s = m_appliedSettings.Now();
         const uint32_t serial = g_settingsSerial.load();
         if (serial != m_settingsSeen || tick % pm::step::kParams.settingsReadTicks == 0) {
             m_settingsSeen = serial;
@@ -892,7 +892,7 @@ void CPushMpcFilter::AutoLoop()
             bool nrRunning = false, nrInput = false;   // W3c-2: the running graph's NR; an input change (as inputsBase below, read before Decide)
             { std::lock_guard<std::mutex> lk(m_autoLock); pr = PlanReadLocked(); m_display = d;
               nrRunning = pr.active && pr.applied.nr != 0;
-              nrInput = pm::step::InputMoved(s, m_appliedSettings, d, m_appliedDisplay, (pm::SourceMoved(src, m_appliedSrc) & pm::kFpsMoved) != 0, pm::step::CapChange::Apart); }   // the cap is re-resolved below: its change is no NR input
+              nrInput = pm::step::InputMoved(s, m_appliedSettings.Now(), d, m_appliedDisplay, (pm::SourceMoved(src, m_appliedSrc) & pm::kFpsMoved) != 0, pm::step::CapChange::Apart); }   // the cap is re-resolved below: its change is no NR input
             weakPf = pm::step::WeakWithPushFlow(pr.g);
             std::string nrLine;   // written below, after the latch's lines (the order of the log as it was)
             {
@@ -1115,7 +1115,7 @@ void CPushMpcFilter::AutoLoop()
         pm::Settings appliedS; pm::Display appliedD; pm::AppliedSource appliedSrc;
         {
             std::lock_guard<std::mutex> lk(m_autoLock);
-            cur = m_applied; appliedS = m_appliedSettings; appliedD = m_appliedDisplay; appliedSrc = m_appliedSrc;
+            cur = m_applied; appliedS = m_appliedSettings.Now(); appliedD = m_appliedDisplay; appliedSrc = m_appliedSrc;
         }
         const bool displayMoved = !(d == appliedD);   // a09 (c): read once (d: this tick's display answer, held in seen; appliedD: the copy above)
         // W3c-2: NR Auto's switch-off released at a scene cut and NR still running: applied at once (the clamp below), not
@@ -1211,7 +1211,7 @@ void CPushMpcFilter::AutoLoop()
                                       (st.kept & 4u) ? std::format(" holds {} (wanted {})", cur.holdFlags, st.wanted.holdFlags) : std::string()));
             if (st.kept) { m_capKeepFor = st.capKeepFor; m_capKeepLogged = false; }
         }
-        if (inputs) { std::lock_guard<std::mutex> lk(m_autoLock); m_appliedSettings = s; m_appliedDisplay = d; m_appliedSrc = { src.fps, src.nCad }; rateSeen = rateSerial; }
+        if (inputs) { std::lock_guard<std::mutex> lk(m_autoLock); m_appliedSettings.Take(s); m_appliedDisplay = d; m_appliedSrc = { src.fps, src.nCad }; rateSeen = rateSerial; }
         if (inputs) m_ladAskActed = ladTickWord.costAsk;   // P690: the raised ask is taken as an input once (as the inputs above)
         if (inputsBase) { bool hdrFmt = false; { std::lock_guard<std::mutex> lk(m_fmtLock); hdrFmt = IsHdrFmt(m_outFmt.fmt); } SetItm(c, c.hdr && hdrFmt && !InputHdr()); m_sceneCll = InputHdr() && hdrFmt && !d.hdr; if (d.hdr) ConfigureMpcVr(); }   // the boost needs no rebuild
         // the display's reported peak changes with its mode (some monitors): re-applied when the reader's answer moved
