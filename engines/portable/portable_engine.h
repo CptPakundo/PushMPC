@@ -16,11 +16,18 @@
 // pushed real frame B (the pair A -> B), Generate composes the generated frame from A once the interpolation is final
 // (Generate is the one way out of every generated frame: plain pairs, held spans, cut pairs). Off: no lock at all.
 #pragma once
+#include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
+#include "../../logic/measure/robust.h"   // WarmMedian: the seed's method
 #include "veyra/portable/Image.h"
 #include "veyra/portable/Interpolate.h"
 #include "veyra/portable/Motion.h"
@@ -108,9 +115,38 @@ std::vector<float> Consistency(const veyra::portable::MotionField& f, const veyr
 void InterpolatePlanesRefined(const Picture& a, const Picture& b, const veyra::portable::MotionField& fwd, const veyra::portable::MotionField& bwd,
                               float t, int maxValue, Picture& out, int threads, veyra::portable::InterpolateSettings s = {}, RefineOptions o = {});
 
-// one motion estimation (both ways) and one generated frame on a synthetic picture of this size: the CPU budget Auto uses
-struct Calibration { double meMs = 0, genMs = 0, hudMs = 0; int threads = 1; };   // meMs includes hudMs (HUD Lock's update)
+// The seed of Auto's first plan (the live measurement decides after it), CPU and GPU: pm::measure::WarmMedian of
+// kSeedSamples runs. kSeedSamples: the GPU calibration's earlier runs = 3 is the precedent; the cloud's cold/warm print
+// (portable_test TestCalibrate) is to confirm it. It belongs in the policy data with the other thresholds (round K5); no
+// data field exists for it yet.
+inline constexpr int kSeedSamples = 3;
+// kSeedRetryMs: after a failed trial the next one waits this long. A failure teaches nothing about cost (Auto decides from
+// the live measurement after the first frame either way); the wait only stops a failing device from re-running its trial
+// on every call (VapourSynth per filter create = per seek under mpv, VLC per decide event). Declared, not measured: the
+// ladder's failed-lowering retry (kCostLowerRetryMs, 30 s) is the precedent; it belongs in the policy data (round K5).
+inline constexpr double kSeedRetryMs = 30000.0;
+inline double SeedNowMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+// The one seed cache of a process: measure() (a std::optional<V>) runs until it returns a measurement, once per key; every
+// later call (any route) returns that value. A failure (nullopt) is no measurement: V{} is returned, only its time is kept,
+// and calls within kSeedRetryMs of it return V{} without a trial. The store is one per (key, value) type, never per call site.
+template <class V> using SeedEntry = std::pair<std::optional<V>, double>;   // the measurement, or the failure's time
+template <class K, class V> std::pair<std::mutex, std::map<K, SeedEntry<V>>>& SeedStore() { static std::pair<std::mutex, std::map<K, SeedEntry<V>>> s; return s; }
+template <class V, class K, class F> V SeedOnce(const K& key, F&& measure, double nowMs = SeedNowMs())
+{
+    auto& [m, cache] = SeedStore<K, V>();
+    std::lock_guard<std::mutex> lk(m);
+    if (auto it = cache.find(key); it != cache.end() && (it->second.first || nowMs - it->second.second < kSeedRetryMs)) return it->second.first.value_or(V{});
+    const std::optional<V> v = measure();
+    cache[key] = { v, nowMs };
+    return v.value_or(V{});
+}
+
+// one motion estimation (both ways) and one generated frame on a synthetic picture of this size: the CPU budget Auto uses,
+// as the warm median of kSeedSamples runs; coldMs = the warm-up run's motion + generation (logged, decides nothing)
+struct Calibration { double meMs = 0, genMs = 0, hudMs = 0; int threads = 1; double coldMs = 0; };   // meMs includes hudMs (HUD Lock's update)
 Calibration Calibrate(int width, int height, int bits, int threads, int quality);
+// the one seed every CPU route plans its first frame with: Calibrate once per process and key (SeedOnce)
+Calibration Seed(int width, int height, int bits, int threads, int quality);
 // the per-pair cost Auto plans with: HUD Lock's update only when the lock runs (it is off: nothing to leave room for)
 inline double PairMs(const Calibration& c, bool hudLock) { return hudLock ? c.meMs : c.meMs - c.hudMs; }
 

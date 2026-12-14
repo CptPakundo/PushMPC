@@ -8,6 +8,7 @@
 // The cut guard (the rule and its limits: logic/picture/cut.h): a cut pair's outputs show the nearer real frame (no morph).
 #pragma once
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -45,13 +46,14 @@ inline int DecidePair(const PairStats& st, const TransitionRules& r, const Thumb
 
 // Auto's budget on the GPU: one source frame's cost (upload, the duplicate test, motion both ways) and one output's
 // (generation, upscaling, the wait and the copy out), measured on a synthetic moving picture at the real size with a
-// configured engine (left empty afterwards). The median of `runs` after one warm-up.
+// configured engine (left empty afterwards). The seed's method: pm::measure::WarmMedian of kSeedSamples runs.
 struct GpuCalibration { double meMs = 0, genMs = 0; bool ok = false; };
-inline GpuCalibration CalibrateGpu(Engine& e, int runs = 3)
+inline GpuCalibration CalibrateGpu(Engine& e)
 {
     GpuCalibration cal;
-    // the trial pairs run HUD Lock as the stream will (its cost counts); the stream's rule and Auto gate start afresh
-    struct HudRestart { Engine& e; ~HudRestart() { e.HudReset(); } } hudRestart{ e };
+    // the trial runs in the engine's own reserve (an open stream's slots stay); its pairs run HUD Lock as the stream will
+    // (its cost counts), so the stream's rule and Auto gate start afresh after it
+    struct Trial { Engine& e; Trial(Engine& en) : e(en) { e.SetTrial(true); } ~Trial() { e.SetTrial(false); e.HudReset(); } } trial{ e };
     const Config& c = e.Cfg();
     const int bps = c.bits > 8 ? 2 : 1, cw = (c.width + 1) / 2, ch = (c.height + 1) / 2;
     std::vector<uint8_t> planes[2][3];
@@ -81,9 +83,10 @@ inline GpuCalibration CalibrateGpu(Engine& e, int runs = 3)
     for (int i = 0; i < 3; ++i) { sink[i].resize(size_t(i ? ocw * cmul * och : ow * oh) * size_t(bps)); o.data[i] = sink[i].data(); o.stride[i] = ptrdiff_t(i ? ocw * cmul : ow) * bps; }
     if (c.semiPlanarOut) { o.data[2] = nullptr; o.stride[2] = 0; }
     auto now = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
-    std::vector<double> me, gen;
     std::string err;
-    for (int r = 0; r <= runs; ++r) {
+    enum { kMotion, kGen, kColumns };   // one sample's columns
+    std::array<double, kColumns> med{};
+    cal.ok = pm::measure::WarmMedian(pmvs::portable::kSeedSamples, [&](std::array<double, kColumns>& s) {
         const int a = e.Upload(v[0], err);
         const double t0 = now();
         const int b = a >= 0 ? e.Upload(v[1], err) : -1;
@@ -97,12 +100,22 @@ inline GpuCalibration CalibrateGpu(Engine& e, int runs = 3)
         if (p >= 0) e.ReleasePair(p);
         if (a >= 0) e.ReleaseSlot(a);
         if (b >= 0) e.ReleaseSlot(b);
-        if (!ok) return cal;
-        if (r > 0) { me.push_back(t1 - t0); gen.push_back(t2 - t1); }
-    }
-    std::sort(me.begin(), me.end()); std::sort(gen.begin(), gen.end());
-    cal.meMs = me[me.size() / 2]; cal.genMs = gen[gen.size() / 2]; cal.ok = true;
+        s = { t1 - t0, t2 - t1 };
+        return ok;
+    }, med);
+    if (cal.ok) { cal.meMs = med[kMotion]; cal.genMs = med[kGen]; }
     return cal;
+}
+
+// the one seed every GPU route plans its first frame with: CalibrateGpu once per process and key (SeedOnce; the key is
+// the device and the engine's whole Config). A failed trial waits kSeedRetryMs before the next (SeedOnce).
+inline GpuCalibration SeedGpu(Engine& e)
+{
+    const DeviceInfo& d = e.Device();
+    return pmvs::portable::SeedOnce<GpuCalibration>(std::make_tuple(d.name, d.vendorId, d.deviceId, e.Cfg()), [&] {
+        const GpuCalibration cal = CalibrateGpu(e);
+        return cal.ok ? std::optional(cal) : std::nullopt;
+    });
 }
 
 template <class Frame> class GpuBackend : public Backend<Frame> {

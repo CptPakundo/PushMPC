@@ -11,6 +11,10 @@
 #include "logic/auto/step/keeps.h"
 #include "routes/dshow/src/PushMpcAdmission.h"
 #include "logic/auto/cadence.h"   // kFpsMoved, kSeenMoved (CapOnlyInput's rows)
+#include "logic/settings/stored.h"
+#include "platform/store/policy_files.h"
+#include "routes/dshow/src/PushMpcSettings.h"   // S14: pm::LoadSettings, the one reader (binds the policy set)
+#include "engine/include/pushmpc/pm_data_root.h"   // DataPath, EnvW   // S12: the user policy files' loader
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -45,6 +49,9 @@ pm::ScreenGate Gate(const pm::step::TraceRec& t)   // the record's 8-window scre
     for (int i = 0; i < t.scrN; ++i) { const pm::step::TraceScr& w = t.scr[i]; g.h[i] = { w.expected, w.drawn, w.rdrop, (w.bits & 1) != 0, (w.bits & 2) != 0, (w.bits & 4) != 0, (w.bits & 8) != 0, pm::ScrUnknown(w.bits >> 4) }; }
     g.n = t.scrN; return g;
 }
+// S8d: the walk's preset has no default; these rows walk Visuals' order (the record holds no preset: no move is replayed)
+pm::WalkPolicy VisWalk() { return pm::WalkPolicy(pm::policy::Resolve("visuals")); }
+pm::step::TickFacts VisFacts() { return { .m = { VisWalk() } }; }
 // the tick's one entry with the facts as set (no gather) and a store that holds unless told (n counts the stores)
 pm::step::TickOut Tick(pm::step::TickState s, pm::step::TickFacts f, bool hold = true, int* n = nullptr)
 {
@@ -57,7 +64,7 @@ pm::step::TickOut Tick(pm::step::TickState s, pm::step::TickFacts f, bool hold =
 Verdict ClassifyRec(const TraceRow& r, const TraceRow* prev, int graceAbove, int& busyRun)
 {
     const pm::step::TraceRec& x = r.rec; const int busyWas = busyRun; using pm::step::Entry; using pm::step::Exit;
-    pm::step::TickState s; pm::step::TickFacts f; s.busyRun = busyRun;
+    pm::step::TickState s; pm::step::TickFacts f = VisFacts(); s.busyRun = busyRun;
     f.judged = (x.flags & pm::kRecAdmOn) && r.w.mult >= 2 && !(x.flags & pm::kRecReloading) && (x.flags & pm::kRecActive);
     f.lock = x.lock != 0; f.moved = x.hasGate && x.factsSeen >= 0 && pm::step::FactsMoved(uint32_t(x.factsSeen), uint32_t(x.factsNow));   // R26: the gate's compare on its recorded words (-1: not reached)
     f.flushed = (x.flags & pm::kRecFlushed) != 0; f.w.running = (x.flags & pm::kRecRunning) != 0;
@@ -67,7 +74,7 @@ Verdict ClassifyRec(const TraceRow& r, const TraceRow* prev, int graceAbove, int
     else if (prev && prev->rec.has) s.e.scr = Gate(prev->rec);
     else gateBlind = r.w.scr.qpState == 1 && r.w.level < 2 && pm::ScrMissFrac(Scr(r)) > 0.50;
     s.e.histN = x.histIn; s.e.good = x.goodIn;
-    f.w.grace = x.graceIn - graceAbove; f.w.w = r.w; f.w.swap = r.swap; f.w.swap.coreMs = x.swapAgeMs; f.w.scr = Scr(r); f.w.screenOn = r.w.scr.qpState == 1;
+    f.w.grace = x.graceIn - graceAbove; f.w.w = r.w; f.w.swap = r.swap; f.w.swap.coreMs = x.swapAgeMs; f.w.swap.retryWait = (x.flags & pm::kRecRetryWait) != 0; f.w.scr = Scr(r); f.w.screenOn = r.w.scr.qpState == 1;
     f.w.fullFits = r.cost.predictedFull > 0 && r.cost.predictedFull <= r.cost.budget;
     const pm::step::TickOut o = Tick(s, f);
     busyRun = o.s.busyRun;
@@ -272,7 +279,7 @@ LOGIC_MODULE(step_state)
 //   D fast half cost [k=graph k] [b backstop] [r cost release] [o a swap is open] = LadderCtlDown -> PlanDown
 //   U fast half cost = LadderCtlUp (at full with a landed code: LadderCostLower) -> PlanUp, its clean count and clocks open
 //   B level = LadderCtlBackstopTo, F = LadderCtlFlushUp -> PlanFlush;  T mult ms signal [xN] [retry base] = LadderCtlTick
-//   (signal letters: o swap opened, s same graph, l landed, h held, - none);  S field=value.. = a field the hand row sets;
+//   (signal letters: o swap opened, s same graph, l landed, h held, w a failed swap's retry wait, - none);  S field=value.. = a field the hand row sets;
 //   N epoch = LadderCtlReseed(LadderCtlNewGraph(), LadderCostMemOf(ctl, {}, epoch)).  want: field=value, field!=value, field<value,
 //   kind=<Move>, moved=1/0 (the last call changed the position). A raw RungAvail{fast, half, cost} is halfPub = half at graph k 8.
 // For a14, by hand check title ("ladder half ON (..)", "ladder cost rung (..)", "ladder (..)" in auto_test.cpp). Replaced by rows
@@ -321,11 +328,11 @@ bool RunMoveRow(const MoveRow& w)
             in >> mult >> ms >> sig;
             for (std::string x; in >> x;) { if (x[0] == 'x') n = std::atoi(x.c_str() + 1); else base = std::atof(x.c_str()); }
             const auto has = [&](char c) { return sig.find(c) != std::string::npos; };
-            for (int i = 0; i < n; ++i) r.ctl = pm::LadderCtlTick(r.ctl, mult, ms, { has('o'), has('s'), has('l'), has('h') }, base);
+            for (int i = 0; i < n; ++i) r.ctl = pm::LadderCtlTick(r.ctl, VisWalk(), mult, ms, { has('o'), has('s'), has('l'), has('h'), has('w') }, base);
             continue;
         }
         before = r.ctl.pos;
-        MoveFacts f; f.q = 1000000000; f.freq = 1000.0; f.level = r.ctl.pos.level; f.rung2On = r.ctl.pos.rung2On; f.halfFor = f.graphK = 8; f.liftFits = f.fullFits = true;
+        MoveFacts f{ VisWalk() }; f.q = 1000000000; f.freq = 1000.0; f.level = r.ctl.pos.level; f.rung2On = r.ctl.pos.rung2On; f.halfFor = f.graphK = 8; f.liftFits = f.fullFits = true;
         Plan m;
         if (o == "D" || o == "U") {
             bool back = false, rel = false;
@@ -463,6 +470,8 @@ LOGIC_MODULE(step_move)
         { "P667 lift window: the lift landed", "", "D 0 4 0;T 4 250 -;U 0 4 0;T 8 250 -", "liftedCap=0" },
         { "P673 no fast: the first step asks the cheaper graph", "", "D 0 4 3", "costPending=1 costAsk=3 level=0 rung2On=0 halfOn=0 cap=0 pending=0 kind=CostAsk" },
         { "P673 no fast: cost 0, the half", "", "D 0 4 0", "halfOn=1 cap=4" },
+        { "a15 S8b: the half with a code published, no fast -> 2X, no ask (cost unreachable off full)", "halfOn=1 cap=4", "D 0 4 2", "kind=Down level=1 costPending=0" },
+        { "a15 S8b: 2X with a code published -> none, no ask", "level=1", "D 0 0 2", "kind=Down level=2 costPending=0" },
         { "P673 fast: rung 2 first", "", "D 1 4 3", "rung2On=1 costPending=0" },
         { "P673 fast: then the cost ask, rung 2 kept", "", "D 1 4 3;D 1 4 3", "costPending=1 rung2On=1 halfOn=0" },
         { "P673 fast: landed", "", "D 1 4 3;D 1 4 3;T 8 250 l", "costPending=0 costTaken!=0 level=0 rung2On=1 halfOn=0" },
@@ -490,6 +499,7 @@ LOGIC_MODULE(step_move)
         { "P673 give-up: both timers independent", "", "D 0 4 3;D 0 4 3 b;S cap=4 level=0 rung2On=0 halfOn=1 pending=1 pendingMs=1000;T 8 250 s", "costDead=1 pending=1 pendingMs=1250 cap=4 halfDead=0" },
         { "P676 several steps: a tighter code asks again", "costTaken=2", "D 0 4 3", "costPending=1 costAsk=3 halfOn=0" },
         { "P676 several steps: the same code, the half", "costTaken=2", "D 0 4 2", "costPending=0 halfOn=1" },
+        { "DR-L2 NR Performance: past deband with code 6 published, the walk asks nr.size", "costTaken=5", "D 0 4 6", "costPending=1 costAsk=6 halfOn=0 kind=CostAsk" },
         { "P676 ask after the pending: landed keeps the cap", "", "D 0 4 3;T 8 250 l", "costTaken=3 costAsk=3 costPending=0" },
         { "P676 ask after the pending: a give-up withdraws it", "", "D 0 4 3;T 8 250 s", "costDead=1 costAsk=0" },
         { "P676 ask after the pending: a later give-up keeps the landed code", "costTaken=2 costAsk=2", "D 0 4 3;T 8 250 s", "costDead=1 costAsk=2 costTaken=2" },
@@ -527,6 +537,8 @@ LOGIC_MODULE(step_move)
         { "P630 1 sensitivity: a kept cap, two ups", "rung2On=1", "D 1 4 0;S level=2 rung2On=0 halfOn=0 pending=0 pendingMs=0;U 1 4 0;U 1 4 0", "halfOn=1 pending=0 cap=4" },
         { "P630 2: the flush up with a held cap lands on the half", "level=1 cap=4", "F", "halfOn=1 cap=4" },
         { "P630 2: the flush up with no cap lands on full", "level=2", "F", "level=0 rung2On=0 halfOn=0 cap=0" },
+        { "S6b: inside a failed swap's retry wait the pending half neither counts, gives up (10 s) nor lands (applied = cap); rung 2 stays", "rung2On=1", "D 1 4 0;T 8 250 w x40;T 4 250 w", "pending=1 pendingMs=0 halfDead=0 cap=4 rung2On=1" },
+        { "S6b: after the wait the half's clock runs from 0 (2.75 s: still pending)", "rung2On=1", "D 1 4 0;T 8 250 w x40;T 8 250 - x11", "pending=1 pendingMs=2750 halfDead=0" },
     };
     for (const MoveRow& w : rows) {
         const bool ok = RunMoveRow(w);
@@ -683,7 +695,7 @@ LOGIC_MODULE(step_move)
 // state and of the last tick's actions; ev: 0 kept, 1 set, 2 yield, 3 cleared. Decide runs on default inputs: its plan is not in the
 // rows (the generated old-against-new run of notes-stepper-4 covers it). For a14: these rows drive the step; the hand checks of its
 // helpers in routes/dshow/tools/auto_test.cpp (50 lines call LadderSwapLatchTick, Rung2SwapLatch, SwapRungAllowed, LiveRungAccum,
-// LadderMultHoldTick, LadderMultHoldCap, LadderCapReadOnce, LadderCapResolved or LadderUpCapNext) are the ones to weigh against them
+// LadderMultHoldTick, LadderMultHoldCap, LadderCapReadOnce, LadderCapResolved or LadderCostNext) are the ones to weigh against them
 namespace {
 struct PlanRow { const char* id; const char* script; const char* want; };
 bool RunPlanRow(const PlanRow& w)
@@ -705,7 +717,7 @@ bool RunPlanRow(const PlanRow& w)
             if (one.count("retire")) td = q - int64_t(one["retire"] * 10000.0);
             ap.multiplier = uint32_t(v["mult"]); pm::Settings s; s.autoCap = int(v["dcap"]);
             const PlanFacts f{ q, 1e7, p, int(v["cap"]), int(v["ask"]), v["pend"] != 0, td, one.count("drop") != 0, v["swap"] != 0, one.count("clear") != 0, int(v["held"]), v["idle"] == 0, 0u, false, ap };
-            o = PlanTick(st, f, { s, src, d, costs, g });
+            o = PlanTick(st, f, { s, src, d, costs, g, pm::WalkPolicy(pm::policy::Resolve(s.preset)) });
             if (one.count("apply") && st.latch && !st.askQ) st.askQ = q;
         }
     }
@@ -745,6 +757,158 @@ LOGIC_MODULE(step_plan)
         CHECK(ok);
     }
     CHECK(!RunPlanRow({ "planted: a wrong value is seen", "pos=r2 mult=4 n=11", "latch=0" }) && !RunPlanRow({ "planted: an unknown field is seen", "pos=r2 mult=4 n=11", "latched=1" }));
+    // a15: the cost walk is the policy's down order (both built-ins) over the code map. Known answer (P676 / P801 / P809): the
+    // smallest code above the taken one whose plan is cheaper at the same FG plan; every set of cheaper codes x every taken code
+    for (const auto preset : { "visuals", "smoothness" }) {
+        const pm::LadderOrder& o = pm::policy::OrderOf(preset);
+        int bad = 0;
+        const int top = int(o.states.size()) - 1;   // the built-ins' down chain (mirror up: no other state)
+        for (int mask = 0; mask < 1 << top; ++mask) for (int taken = 0; taken <= top; ++taken) {
+            pm::Choice base; base.multiplier = 4; base.predictedMs = 10.0;
+            int want = 0; for (int k = taken + 1; k <= top && !want; ++k) if (mask >> (k - 1) & 1) want = k;
+            const int got = pm::LadderCostNext(o, base, taken, [&](int k) { pm::Choice t = base; if (mask >> (k - 1) & 1) t.predictedMs = 9.0; return t; });
+            bad += got != want;
+        }
+        pm::Choice b2; b2.multiplier = 4; b2.predictedMs = 10.0;   // a cheaper plan at another multiplier saves nothing: passed through
+        const int moved = pm::LadderCostNext(o, b2, 0, [&](int k) { pm::Choice t = b2; t.predictedMs = 9.0; t.multiplier = k < 5 ? 3 : 4; return t; });
+        if (!o.ok || bad || moved != 5) std::printf("  step plan: a15 cost walk (%s): ok %d, %d of %d differ, other multiplier -> %d\n", preset,int(o.ok), bad, (1 << top) * (top + 1), moved);
+        CHECK(o.ok && bad == 0 && moved == 5);
+    }
+    // S8b W1 / W2: the start report names a built-in that fails (never silent); the reader's own version decides (a types file
+    // needing a newer binary than the reader is rejected, with its reason)
+    auto bytes = [](std::string_view id) { for (auto& f : pm::policy::builtin::kFiles) if (std::string_view(f.id) == id) return std::string(f.bytes); return std::string(); };
+    const pm::LadderOrder older = pm::LadderOrderParse(bytes("types"), bytes("visuals"), "0.9.0"), same = pm::LadderOrderParse(bytes("types"), bytes("visuals"), pm::policy::builtin::kBinaryVersion);
+    const std::string rep = pm::LadderOrderReport();
+    if (rep != "ok" || older.ok || older.err.empty() || !same.ok) std::printf("  step plan: S8b report \"%s\"; read as 0.9.0: ok %d (%s); as this binary: ok %d\n", rep.c_str(), int(older.ok), older.err.c_str(), int(same.ok));
+    CHECK(rep == "ok" && !older.ok && !older.err.empty() && same.ok);
+    // S12 (DR-P1 P1, replaces S10's in-memory row): a user policy FILE reaches the walk. A third policy (Prefer visuals with deband's
+    // down block after fg.multiplier) in a scratch data folder's policy\user, selected by its id through the stored settings, then
+    // edited (deband back in place) with no rebuild: the loader reads it again. Every code cheaper, the next code from taken 0..7
+    namespace fs = std::filesystem;
+    const std::wstring dataWas = pm::EnvW(L"PUSHMPC_DATA_DIR");
+    const fs::path root = fs::temp_directory_path() / ("pm-policy-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));   // per run
+    std::error_code ec; fs::create_directories(root / "policy" / "user", ec);
+    _wputenv_s(L"PUSHMPC_DATA_DIR", root.wstring().c_str());
+    const auto own = [](std::string b) { for (const auto& [a, z] : { std::pair<std::string, std::string>{ "\"id\": \"visuals\"", "\"id\": \"s12\"" }, { "\"readOnly\": true", "\"readOnly\": false" } }) b.replace(b.find(a), a.size(), z); return b; };
+    std::string third = bytes("visuals"); const std::string db = "    {\"block\": \"deband\"},\n", fm = "    {\"block\": \"fg.multiplier\"},\n";
+    third.erase(third.rfind(db), db.size()); third.insert(third.rfind(fm) + fm.size(), db);
+    std::string got, report;
+    for (const std::string& file : { own(third), own(bytes("visuals")) }) {
+        std::ofstream(root / "policy" / "user" / "s12.json", std::ios::binary) << file;
+        report += pm::policy_files::Load(pm::DataPath(L"policy")) + " ";
+        const pm::Settings s = pm::stored::Read([](const char* n) { return pm::stored::Value{ std::string_view(n) == "AutoPreset" ? L"s12" : L"" }; });
+        for (int taken = 0; taken <= 7; ++taken) {
+            pm::Choice b; b.multiplier = 4; b.predictedMs = 10.0;
+            got += std::to_string(pm::LadderCostNext(pm::policy::OrderOf(s.preset), b, taken, [&](int) { pm::Choice t = b; t.predictedMs = 9.0; return t; }));
+        }
+    }
+    // S13 (P1's rest): a rejected user file stays an entry and falls back to ITS basedOn: a Prefer smoothness copy with a limit on a
+    // choice type (it fails after its header was read) resolves to smoothness, not to the default visuals; the report names it
+    std::string bad = bytes("smoothness");
+    for (const auto& [a, z] : { std::pair<std::string, std::string>{ "\"id\": \"smoothness\"", "\"id\": \"s13s\"" }, { "\"readOnly\": true", "\"readOnly\": false" }, { "\"limits\": []", "\"limits\": [{\"type\": \"fg.method\", \"ceiling\": 0, \"floor\": 1}]" } }) bad.replace(bad.rfind(a), a.size(), z);
+    std::ofstream(root / "policy" / "user" / "s13s.json", std::ios::binary) << bad;
+    const std::string badRep = pm::policy_files::Load(pm::DataPath(L"policy")), badTo = pm::policy::IdOf(pm::policy::Resolve("s13s"));
+    if (badTo != "smoothness" || badRep.find("s13s") == std::string::npos) std::printf("  step plan: S13 broken file s13s resolves to %s (want smoothness; report %s)\n", badTo.c_str(), badRep.c_str());
+    CHECK(badTo == "smoothness" && badRep.find("s13s") != std::string::npos);
+    // S14: THE Windows loader binds the user's files: the stored preset (a scratch registry root) names a user file of this data folder;
+    // pm::LoadSettings -> OrderOf walks THAT file's order (the S12 third policy, id s14), not Prefer visuals'
+    std::string t14 = own(third); t14.replace(t14.find("\"id\": \"s12\""), std::string("\"id\": \"s12\"").size(), "\"id\": \"s14\"");
+    std::ofstream(root / "policy" / "user" / "s14.json", std::ios::binary) << t14;
+    const std::wstring regWas = pm::SetRoot(L"Software\\PushMPC-test-s14-" + std::to_wstring(GetCurrentProcessId()));
+    HKEY k14 = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, pm::Root().c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k14, nullptr) == ERROR_SUCCESS) { RegSetValueExW(k14, L"AutoPreset", 0, REG_SZ, (const BYTE*)L"s14", DWORD(4 * sizeof(wchar_t))); RegCloseKey(k14); }
+    const pm::Settings u14 = pm::LoadSettings();
+    RegDeleteTreeW(HKEY_CURRENT_USER, pm::Root().c_str()); pm::SetRoot(regWas);
+    std::string got14;
+    for (int taken = 0; taken <= 7; ++taken) {
+        pm::Choice b; b.multiplier = 4; b.predictedMs = 10.0;
+        got14 += std::to_string(pm::LadderCostNext(pm::policy::OrderOf(u14.preset), b, taken, [&](int) { pm::Choice t = b; t.predictedMs = 9.0; return t; }));
+    }
+    if (got14 != "12345600") std::printf("  step plan: S14 loader: got %s (want 12345600; stored preset %s)\n", got14.c_str(), u14.preset.c_str());
+    CHECK(got14 == "12345600");
+    // S15 (DR-P2 P2a): the cost walk is the policy's state table, built from the data. X: Prefer visuals + a guard.flow block after
+    // nr.size (one more rung: 9 states, parsed). U: Prefer visuals with its own up list (level, anime, deband, nr.size taken back in
+    // that order): down to the bottom by the order's next down, then up by LadderCostLower to the top, each state named by the tiers
+    // Decide's CostTier reads. S: U without nr.size's up block (it would strand nr.size: a parse error naming it). L: U + guard.flow in
+    // both lists (past the ladder word's 32 states: a parse error naming the limit). Pack: asks 0..7 pack where they always did
+    {
+        const auto nStates = [](const pm::LadderOrder& o) { return int(o.states.size()); };
+        const auto tiers = [](const pm::LadderOrder& o, int code) { std::string t; for (auto& r : o.rungs) t += std::to_string(pm::CostTier(o, r.type, code)); return t; };
+        const std::string nr = "    {\"block\": \"nr.size\"},\n", gf = "    {\"block\": \"guard.flow\"},\n";
+        const std::string upS = "[{\"block\": \"fg.on\"}, {\"block\": \"fg.multiplier\"}, {\"block\": \"upscale.level\"}, {\"block\": \"upscale.anime\"}, {\"block\": \"deband\"}";
+        const std::string upU = upS + ", {\"block\": \"nr.size\"}]", upL = upS + ", {\"block\": \"nr.size\"}, {\"block\": \"guard.flow\"}]";
+        std::string x = bytes("visuals"); x.insert(x.rfind(nr) + nr.size(), gf);
+        const auto file = [&](const std::string& id, std::string body, const std::string& up) {
+            for (const auto& [a, z] : { std::pair<std::string, std::string>{ "\"id\": \"visuals\"", "\"id\": \"" + id + "\"" }, { "\"readOnly\": true", "\"readOnly\": false" }, { "\"up\": \"mirror\"", "\"up\": " + up } }) body.replace(body.find(a), a.size(), z);
+            std::ofstream(root / "policy" / "user" / (id + ".json"), std::ios::binary) << body;
+        };
+        file("s15u", bytes("visuals"), upU); file("s15s", bytes("visuals"), upS + "]"); file("s15l", x, upL);
+        pm::policy_files::Load(pm::DataPath(L"policy"));
+        pm::Choice b; b.multiplier = 4; b.predictedMs = 10.0;
+        const auto cheaper = [&](int) { pm::Choice t = b; t.predictedMs = 9.0; return t; };
+        const pm::LadderOrder ox = pm::LadderOrderParse(bytes("types"), x, pm::policy::builtin::kBinaryVersion);
+        std::string xw; for (int k = 0, n = 0; n < 40; ++n) { k = pm::LadderCostNext(ox, b, k, cheaper); xw += std::to_string(k) + " "; if (!k) break; }
+        std::printf("  S15 X: ok %d, states %d, err %s, down %s\n", int(ox.ok), nStates(ox), ox.err.c_str(), xw.c_str());
+        const pm::WalkPolicy pu(pm::policy::Resolve("s15u")); const pm::LadderOrder& ou = pm::policy::OrderOf(pu.v);
+        int bottom = 0; for (int n = 0; n < 40; ++n) { const int k = pm::LadderCostNext(ou, b, bottom, cheaper); if (!k) break; bottom = k; }
+        pm::LadderCtl c; c.costTaken = c.costAsk = bottom; std::string uw = tiers(ou, bottom);
+        for (int n = 0; n < 40; ++n) { c = pm::LadderCostLower(c, pu); if (!c.costPending) { uw += " top"; break; } uw += " " + tiers(ou, c.costAsk); c.costTaken = c.costAsk; c.costPending = false; }
+        std::printf("  S15 U up: %s (id %s)\n", uw.c_str(), pm::policy::IdOf(pu.v).c_str());
+        const pm::policy::Entry* es = pm::policy::Find(pm::policy::Current(), "s15s"); const pm::policy::Entry* el = pm::policy::Find(pm::policy::Current(), "s15l");
+        std::printf("  S15 S: ok %d, err %s\n  S15 L: ok %d, err %s\n", es ? int(es->order.ok) : -1, es ? es->order.err.c_str() : "none", el ? int(el->order.ok) : -1, el ? el->order.err.c_str() : "none");
+        std::string counts; for (const auto& e : pm::policy::Current().entries) counts += " " + e.id + " " + std::to_string(nStates(e.order));
+        std::printf("  S15 states:%s\n", counts.c_str());
+        bool packOk = true;
+        for (int a = 0; a < 8; ++a) for (int p = 0; p < 2; ++p) { pm::LadderWord w; w.costAsk = a; w.costPending = p != 0; packOk = packOk && pm::LadderPack(w) == ((uint64_t(a) << 2) | (uint64_t(p) << 5)) && pm::LadderUnpack(pm::LadderPack(w)).costAsk == a; }
+        const bool xOk = ox.ok && nStates(ox) == 9 && xw == "1 2 3 4 5 6 7 8 0 ", uOk = pm::policy::IdOf(pu.v) == "s15u" && uw == "1312 1212 1112 1012 0012 0002 0001 top";
+        const bool sOk = es && !es->order.ok && es->order.err.find("nr.size") != std::string::npos, lOk = el && !el->order.ok && el->order.err.find("holds 32") != std::string::npos;
+        CHECK(packOk); CHECK(xOk); CHECK(uOk); CHECK(sOk); CHECK(lOk);
+        // S16 (DR-P2 P2b): U's first lowering is a state the closure appended after the down chain (its index RISES, its depth falls).
+        // Every site compares depths: the give-up is a lowering's (lowerDead), Same / Held fire, the end is a lowering, the ask reads
+        // lowered, the hold latched by the down ask does not re-latch, and the bottom (deeper, lower index) stays available after it landed
+        {
+            const auto dep = [&](int k) { const pm::CostState* s = pm::LadderAt(ou, k); return s ? s->depth : -1; };
+            pm::LadderCtl t; t.costTaken = t.costAsk = bottom;
+            const pm::LadderCtl lo = pm::LadderCostLower(t, pu);
+            const bool s16Pre = lo.costPending && lo.costAsk > bottom && dep(lo.costAsk) >= 0 && dep(lo.costAsk) < dep(bottom);
+            pm::LadderCostSig same, held, land; same.sameGraph = true; held.held = true; land.landed = true;
+            const pm::LadderCtl g = pm::LadderCtlTick(lo, pu, 2, pm::kCostPendingMaxMs, {}), l = pm::LadderCtlTick(lo, pu, 2, 250.0, land);
+            const bool endG = pm::LadderCostEnded(lo, g, pu).lowering, endL = pm::LadderCostEnded(lo, l, pu).lowering;
+            pm::LadderMultHold h0; const pm::LadderMultHold h1 = pm::LadderMultHoldTick(h0, pu, bottom, true, 4, 0.0), h2 = pm::LadderMultHoldTick(h1, pu, lo.costAsk, true, 2, 1000.0);
+            const bool s16Tick = g.lowerDead && !g.costDead, s16Same = pm::LadderCostLowerSame(lo, pu, same), s16Held = pm::LadderCostLowerHeld(lo, pu, held);
+            const bool s16End = endG && endL, s16Asked = pm::LadderAskLowered(pu, lo.costAsk, bottom, true), s16Hold = h1.latched == 4 && h2.latched == 4;
+            const bool s16Avail = l.costTaken == lo.costAsk && pm::LadderAvailNow(l, { pu, false, 0, bottom }).cost == bottom;
+            std::printf("  S16 U indices: bottom %d ask %d avail-code %d; depths %d %d\n", bottom, lo.costAsk, bottom, dep(bottom), dep(lo.costAsk));
+            std::printf("  S16 U lowering: tick lowerDead %d costDead %d, same %d, held %d, end %d%d, asked %d, hold latched %d, avail %d\n", int(g.lowerDead), int(g.costDead),
+                        int(s16Same), int(s16Held), int(endG), int(endL), int(s16Asked), h2.latched, int(s16Avail));
+            CHECK(s16Pre); CHECK(s16Tick); CHECK(s16Same); CHECK(s16Held); CHECK(s16End); CHECK(s16Asked); CHECK(s16Hold); CHECK(s16Avail);
+            // S16c (P2c): a move is named from its two states (the rung whose tier differs), not from the code above the ask nor from
+            // the taken code alone: U's up walk names the rungs its data's up list takes back, in order (labels from the types data);
+            // Prefer visuals' chain names stay what `ask + 1` named
+            std::string names;
+            for (int f = bottom, n = 0; f > 0 && n < 40; ++n) { const int t = pm::LadderUp(ou, f); if (t < 0) break; names += std::string(pm::LadderStepName(ou, f, t)) + "|"; f = t; }
+            const bool s16Name = names == "Upscaler level|Upscaler level|Upscaler level|Drawn-video upscaler|Deband|Neural rendering size|Neural rendering size|";
+            const pm::LadderOrder& ov = pm::policy::OrderOf("visuals"); bool s16NameVis = true;
+            for (int k = 0; k + 1 < int(ov.states.size()); ++k) s16NameVis = s16NameVis && std::string(pm::LadderStepName(ov, k + 1, k)) == pm::LadderStepName(ov, k + 1) && std::string(pm::LadderStepName(ov, pm::LadderDown(ov, k), k)) == pm::LadderStepName(ov, k + 1);
+            std::printf("  S16c U up names: %s\n", names.c_str());
+            CHECK(s16Name); CHECK(s16NameVis);
+        }   // S16
+        // S18 (DR-P1 P3): a handle change mid-ladder. A = s14 (deband past the cost walk), B = Prefer visuals: different down orders,
+        // equal per type up to code 4, apart from code 5 (A: nr.size given up, B: deband). A walked to 5 and asks 6; the handle moves to B.
+        // The tick clears the ask and re-seeds taken as B's longest down prefix the running graph holds (4): B's next rung is Deband
+        {
+            const pm::WalkPolicy pa(pm::policy::Resolve("s14")), pv(pm::policy::Resolve("visuals")); const pm::LadderOrder& ov = pm::policy::OrderOf(pv.v);
+            pm::LadderCostMem m; m.taken = 5; m.ask = 6; m.pending = true; m.walk = pa.v.h; pm::LadderWord w; w.costAsk = 6; w.costPending = true; const uint64_t now = pm::LadderPack(w);
+            const pm::LadderTickTopOut o = pm::LadderTickTop(pm::LadderCtlReseed({}, m), pv, m, false, now, now, 0, false, {}, false, 2, 250.0);
+            const int next = pm::LadderCostNext(ov, b, o.nc.costTaken, cheaper);
+            const std::string s18 = "S18 switch taken " + std::to_string(o.nc.costTaken) + " ask " + std::to_string(o.nc.costAsk) + " pending " + std::to_string(int(o.nc.costPending)) + " next " + pm::LadderStepName(ov, o.nc.costTaken, next);
+            std::printf("  %s (A %s)\n", s18.c_str(), pm::policy::IdOf(pa.v).c_str());
+            CHECK(s18 == "S18 switch taken 4 ask 4 pending 0 next Deband");
+        }   // S18
+    }   // S15
+    _wputenv_s(L"PUSHMPC_DATA_DIR", dataWas.c_str()); pm::policy_files::Load(pm::DataPath(L"policy")); fs::remove_all(root, ec);
+    if (got != "1234560012345670") std::printf("  step plan: S12 file policy: selected by id, then edited: got %s (want 1234560012345670; loads %s)\n", got.c_str(), report.c_str());
+    CHECK(got == "1234560012345670");
 }
 
 // a08: a yes / no rule of the tick on data rows: the rule's answer for the row's facts, and the expected one
@@ -753,9 +917,9 @@ struct YesNoRow { const char* id; bool got, want; };
 bool YesNoOk(const YesNoRow& w) { return w.got == w.want; }
 }  // namespace
 // a08: the delivery check's window step (pm::step::CapTick) on data rows. script: ticks split by ';', a tick is "key=value ..." and runs
-// n times (default 1), dt seconds apart (default 1). Added per tick while they stand: late, gen, old (late by the old stamp), sv / sc
-// (trusted / confirming screen windows). Kept: m (the applied multiplier), ex (held-on-time rule without its net). One tick: settle.
-// want: cap, and of the last tick closed, over, unconf, oldw, changed, was. For a14: auto_test's hand rows of DeliveryCap.Update,
+// n times (default 1), dt seconds apart (default 1). Added per tick while they stand: late, gen, sv / sc (trusted / confirming
+// screen windows). Kept: m (the applied multiplier). One tick: settle.
+// want: cap, and of the last tick closed, over, unconf, changed, was. For a14: auto_test's hand rows of DeliveryCap.Update,
 // DeliveryOverloaded and DeliveryCapConfirmed (lines 1141 to 1204 there) are the ones to weigh against these
 namespace {
 struct CapRow { const char* id; const char* script; const char* want; };
@@ -769,11 +933,11 @@ bool RunCapRow(const CapRow& w)
         for (std::string kv; ts >> kv;) { const size_t e = kv.find('='); const std::string k = kv.substr(0, e); (k == "n" || k == "dt" || k == "settle" ? one : v)[k] = std::atof(kv.c_str() + e + 1); }
         for (int rep = one.count("n") ? int(one["n"]) : 1; rep-- > 0;) {
             q += int64_t((one.count("dt") ? one["dt"] : 1.0) * 1e7);
-            c.late += uint64_t(v["late"]); c.gen += uint64_t(v["gen"]); c.lateOld += uint64_t(v["old"]); c.scrValid += uint64_t(v["sv"]); c.scrConf += uint64_t(v["sc"]);
-            o = CapTick(st, { q, 1e7, c, one.count("settle") != 0, int(v["m"]), v["ex"] != 0 });
+            c.late += uint64_t(v["late"]); c.gen += uint64_t(v["gen"]); c.scrValid += uint64_t(v["sv"]); c.scrConf += uint64_t(v["sc"]);
+            o = CapTick(st, { q, 1e7, c, one.count("settle") != 0, int(v["m"]) });
         }
     }
-    const std::map<std::string, double> got{ { "cap", st.cap.cap }, { "closed", o.closed }, { "over", o.over }, { "unconf", o.unconfirmed }, { "oldw", o.oldWould }, { "changed", o.changed }, { "was", o.capWas }, { "dlate", double(o.d.late) } };
+    const std::map<std::string, double> got{ { "cap", st.cap.cap }, { "closed", o.closed }, { "over", o.over }, { "unconf", o.unconfirmed },{ "changed", o.changed }, { "was", o.capWas }, { "dlate", double(o.d.late) } };
     std::istringstream ws(w.want); bool ok = true;
     for (std::string kv; ws >> kv;) { const size_t e = kv.find('='); const auto i = got.find(kv.substr(0, e)); ok = ok && i != got.end() && i->second == std::atof(kv.c_str() + e + 1); }
     return ok;
@@ -795,8 +959,6 @@ LOGIC_MODULE(step_cap)
         { "at the cap a late window lowers again", "late=5 gen=100 n=11;m=3 n=10", "cap=2 over=1 changed=1 was=3" },
         { "60 s clean opens the cap one step", "late=5 gen=100 n=11;m=3 late=0 n=60", "cap=4 changed=1 over=0 was=3" },
         { "50 s clean does not", "late=5 gen=100 n=11;m=3 late=0 n=50", "cap=3 changed=0" },
-        { "P376: the old stamp alone would cap: a line, no cap", "ex=1 old=5 gen=100 n=11", "cap=0 oldw=1 over=0" },
-        { "P376: not without the held-on-time rule", "old=5 gen=100 n=11", "cap=0 oldw=0" },
     };
     for (const CapRow& w : rows) {
         const bool ok = RunCapRow(w);
@@ -965,7 +1127,7 @@ LOGIC_MODULE(step_gates)
     const auto hk = [](bool inputs, bool swap, uint32_t mult) { PushCoreSettings c{}, n{}; c.multiplier = 3; c.holdFlags = 1; n.multiplier = mult; n.holdFlags = 9; const pm::HoldsKeepOut o = pm::HoldsKeep(c, n, inputs, swap); return std::pair{ o, n.holdFlags }; };
     const double mid = (pm::step::kParams.upgradeWatchFromMs + pm::step::kParams.upgradeWatchMs) / 2;
     // a10: the tick's one entry (pm::step::TickDecide): the window's facts as set, judged with the lock unless named; exit, reason and trace feed
-    const auto tick = [](bool judged, bool flushed, bool running, int grace, uint64_t pres, uint64_t late, bool hold) { pm::step::TickFacts f; f.judged = f.lock = judged; f.flushed = flushed; f.w.running = running; f.w.grace = grace; f.w.w.pres = pres; f.w.w.late = late; f.w.w.holdExcused = hold; f.m.pres = pres; f.m.late = late; return Tick({}, f); };
+    const auto tick = [](bool judged, bool flushed, bool running, int grace, uint64_t pres, uint64_t late, bool hold) { pm::step::TickFacts f = VisFacts(); f.judged = f.lock = judged; f.flushed = flushed; f.w.running = running; f.w.grace = grace; f.w.w.pres = pres; f.w.w.late = late; f.w.w.holdExcused = hold; f.m.pres = pres; f.m.late = late; return Tick({}, f); };
     const auto is = [](const pm::step::TickOut& o, pm::step::Exit x, const char* why, int feed) { return o.exit == x && o.feed == feed && std::string_view(o.why ? o.why : "") == why; };
     using pm::step::Exit;
     // a10 (S2b): the Auto tick's exits (pm::step::AutoGate): the facts as named, the rest at their passing defaults
@@ -984,11 +1146,16 @@ LOGIC_MODULE(step_gates)
         { "auto: an exit is ruled by the facts up to its gate (later gates' facts change nothing) and an early exit returns the retry unchanged (a12)", [&] {
             const auto late = [&](pm::step::AutoFacts& f) { f.same = f.up = f.routeDue = f.failed = true; f.partSame = false; retry(f, 7, 4999); };
             pm::step::SwapRetry s7; s7.Fail(7, 0); const pm::step::AutoOut q = og([&](auto& f) { late(f); f.quick = true; });
-            return q.exit == AX::Quick && q.retry == s7 && ag([&](auto& f) { late(f); f.nowWord.epoch = 1; }) == AX::Stale && ag([&](auto& f) { late(f); upBack(f); }) == AX::UpgradeBack
+            return q.exit == AX::Quick && q.retry == s7 && ag([&](auto& f) { late(f); f.nowWord.epoch = 1; }) == AX::Stale && ag([&](auto& f) { late(f); upBack(f); f.upPos.level = 2; }) == AX::UpgradeBack
                 && ag([&](auto& f) { late(f); f.display = false; }) == AX::NoDisplay && ag(late) == AX::SameLeave; }(), true },
         { "auto: the same graph always ends the tick", ag([](auto& f) { f.same = true; }) == AX::SameLeave && ag([](auto& f) { f.same = f.inputs = true; }) == AX::SameLeave, true },
         { "auto: an upgrade waits off full; a held lowering's end is a cap-only input (held at level > 0 only)", ag([](auto& f) { f.up = f.tickWord.pos.rung2On = true; }) == AX::UpgradeHeld && ag([](auto& f) { f.up = f.inputs = true; f.tickWord.pos.level = 1; }) == AX::Apply && ag([](auto& f) { f.up = f.heldEnd = true; f.tickWord.pos.level = 1; }) == AX::UpgradeHeld && ag([](auto& f) { f.up = f.heldEnd = f.tickWord.pos.rung2On = true; }) == AX::Apply, true },
-        { "auto: a refused swap's plan waits its back-off, then is asked again (no cost wait); an input change, a display move or another plan frees it", ag([&](auto& f) { retry(f, 7, 4999); }) == AX::RetryHold && ag([&](auto& f) { retry(f, 7, 5000); f.partSame = false; }) == AX::Apply && ag([](auto& f) { f.partSame = false; }) == AX::CostWaits && ag([&](auto& f) { retry(f, 7, 4999); f.inputsBase = true; }) == AX::Apply && ag([&](auto& f) { retry(f, 7, 4999); f.displayMoved = true; }) == AX::Apply && ag([&](auto& f) { retry(f, 8, 4999); }) == AX::Apply, true },
+        // S6a (user card 12-13 14:5x "Hold steady"): inside the back-off another plan that moves the FG multiplier (a13: the 2x cap plan, a Grow step) waits too
+        { "auto: a refused swap's plan waits its back-off, then is asked again (no cost wait); inside the back-off any plan moving the multiplier waits too, and an upgrade's step back that moves it waits unless no generated frames are left (S6b, S6c); an input change, a display move, another plan at the same multiplier, the back-off's end or the last try frees it", [&] {
+            const auto other = [&](auto& f) { retry(f, 8, 4999); f.multiplierMoves = true; }; const auto out = [](pm::step::AutoFacts& f) { f.retry.Fail(7, 5000); f.retry.Fail(7, 15000); f.retryKey = 8; f.retryNowMs = 15001; f.multiplierMoves = true; };
+            return ag([&](auto& f) { retry(f, 7, 4999); }) == AX::RetryHold && ag([&](auto& f) { retry(f, 7, 5000); f.partSame = false; }) == AX::Apply && ag([](auto& f) { f.partSame = false; }) == AX::CostWaits && ag([&](auto& f) { retry(f, 7, 4999); f.inputsBase = true; }) == AX::Apply && ag([&](auto& f) { retry(f, 7, 4999); f.displayMoved = true; }) == AX::Apply && ag([&](auto& f) { retry(f, 8, 4999); }) == AX::Apply
+                && ag(other) == AX::RetryHold && ag([&](auto& f) { other(f); f.growStep = true; }) == AX::RetryHold && ag([&](auto& f) { other(f); f.capOnlyInput = f.inputsBase = true; }) == AX::RetryHold && ag([&](auto& f) { other(f); f.retryNowMs = 5000; }) == AX::Apply
+                && ag([&](auto& f) { other(f); f.inputsBase = true; }) == AX::Apply && ag([&](auto& f) { other(f); f.displayMoved = true; }) == AX::Apply && ag([&](auto& f) { other(f); upBack(f); f.upBackMoves = true; }) == AX::RetryHold && ag([&](auto& f) { other(f); upBack(f); f.upBackMoves = true; f.upPos.level = 2; }) == AX::UpgradeBack && ag([&](auto& f) { retry(f, 8, 0); out(f); }) == AX::Apply; }(), true },
         { "auto: the output carries the retry state after its gate, its gate, the due plan's hand-over and the cost-path stamp (S3a)", [&] { using G = pm::step::SwapRetry::Gate; pm::step::SwapRetry s7; s7.Fail(7, 0); const auto h = og([&](auto& f) { retry(f, 7, 4999); }), d = og([&](auto& f) { retry(f, 7, 5000); f.partSame = false; }), r = og([&](auto& f) { retry(f, 7, 4999); f.inputsBase = true; }); const auto c = [&](auto set) { return og(set).costChanged; }; return h.retryGate == G::Hold && h.retry == s7 && d.retryGate == G::Due && d.retry.asked && !d.costChanged && r.retryGate == G::None && r.retry == pm::step::SwapRetry{} && c(upBack) && c([](auto& f) { f.gone = true; }) && c([](auto& f) { f.routeDue = true; f.partSame = false; }) && c([](auto& f) { f.growStep = true; }) && c([](auto& f) { f.nrDue = true; }) && c([](auto& f) { f.partSame = false; f.cost.sinceGraphMs = 1e9; }) && !c([](auto& f) { f.partSame = false; }) && !c([](auto& f) { f.heldEnd = true; }) && !c([](auto&) {}); }(), true },
         { "auto: the output carries the route take: a growth nothing decides or Decide keeps, a disarm that stays, a route due on the same graph or a kept lateral, a barred route, an apply (S3b)", [&] { const auto t = [&](auto set) { return og(set).routeTake; }; return t([](auto& f) { f.grown = true; f.partSame = false; }) && t([](auto& f) { f.grown = f.smootherAuto = true; f.partSame = false; }) && !t([](auto& f) { f.partSame = false; }) && t([](auto& f) { f.gone = true; }) && t([](auto& f) { f.same = f.routeDue = true; }) && !t([](auto& f) { f.same = true; }) && t([](auto& f) { f.lateral = f.routeDue = true; }) && !t([](auto& f) { f.lateral = true; }) && t([](auto& f) { f.routeDue = f.failed = true; }) && t([](auto&) {}) && !t(upBack); }(), true },
         { "auto: the output carries the ladder's cost-seen word and held ask: stored on the same graph (held only when the holds made it same), a held answer taken back once the plan differs, none before (S3b)", [&] { using L = pm::step::LadderSeenAct; const auto same = [](bool pre) { return [pre](pm::step::AutoFacts& f) { f.same = true; f.tickWord.epoch = 5; f.tickWord.costAsk = 2; f.tickWord.costPending = true; f.nowWord = f.tickWord; f.preHoldSame = pre; }; }; const auto h = og(same(false)), s = og(same(true)), a = og([](auto&) {}), b = og(upBack); return h.ladSeen == L::Store && h.heldAsk == 2 && h.ladSeenWord == pm::LadderCostSeenPack({ 5, 2, true, false, true }) && s.ladSeen == L::Store && s.heldAsk == 0 && s.ladSeenWord == pm::LadderCostSeenPack({ 5, 2, true, false, false }) && a.ladSeen == L::Unhold && a.heldAsk == 0 && b.ladSeen == L::None; }(), true },
@@ -996,14 +1163,35 @@ LOGIC_MODULE(step_gates)
         { "auto: the output carries the exit's plan: back to the graph before the upgrade (in place at level 2), the apply's plan with its ladder terms and cost-seen word, the choice on the same graph, the content key on a kept lateral, none on a wait (S3c)", [&] { using S = pm::step::AutoPlanSet; const auto w = [](pm::step::AutoFacts& f) { f.tickWord = f.nowWord = { 6, {}, 0, 3, true }; }; const auto b = og([&](auto& f) { w(f); upBack(f); f.upPos.level = 2; }).plan, a = og([&](auto& f) { w(f); f.capRaw = f.capResolved = 4; f.planUser = f.displayMoved = f.inputsBase = f.holdsViaSwap = true; }).plan, a2 = og([](auto& f) { f.capRaw = 4; f.capResolved = 3; f.inputsBase = f.capAlone = true; }).plan;
             return b.set == S::Back && b.appliedEpoch == 6 && b.appliedAsk == 3 && b.pendAsk == 3 && b.pend && b.noSwap && b.pendEpoch == 0 && b.seenWord == 0 && !b.user && !b.holdsFresh && !b.holdsOnly && b.cap == 0 && a.set == S::Next && a.appliedEpoch == 6 && a.pendEpoch == 6 && a.appliedAsk == 3 && a.seenWord == pm::LadderCostSeenPack({ 6, 3, false, true }) && a.cap == 4 && a.user && a.noSwap && a.holdsFresh && a.holdsOnly && a2.cap == 0 && !a2.holdsFresh && !a2.noSwap && a2.appliedAsk == 0 && a2.seenWord == pm::LadderCostSeenPack({ 0, 0, false, false }) && og([](auto& f) { f.same = true; }).plan.set == S::Choice && og([](auto& f) { f.lateral = f.up = true; f.tickWord.pos.level = 1; f.nowWord = f.tickWord; }).plan.set == S::Content && og([](auto& f) { f.partSame = false; }).plan == pm::step::AutoPlan{} && og(upBack).plan.noSwap == false; }(), true },
         { "auto: the input terms the host and AutoGate read: cap-only for a cap-only input, a lowered ask alone or a held end; fresh for an input other than the cap alone", [] { const auto it = [](auto set) { pm::step::AutoFacts f; set(f); const pm::step::InputTerms t = pm::step::InputTermsOf(f); return t.capOnly * 2 + t.fresh; }; return it([](auto&) {}) == 0 && it([](auto& f) { f.capOnlyInput = f.inputsBase = true; }) == 2 && it([](auto& f) { f.askLowered = true; }) == 2 && it([](auto& f) { f.askLowered = f.inputsBase = true; }) == 1 && it([](auto& f) { f.heldEnd = true; }) == 2; }(), true },
-        { "tick: not judged before the flush (history reset)", is(tick(false, true, true, 0, 10, 0, false), Exit::NotJudged, "not judged: admission off, single multiplier, reloading or not active (history reset)", -1), true },
+        // S6c (user card 12-13 14:5x "Hold steady": the FG level steady until the retry finishes): what a held plan leaves due, the step back's own move fact, the watch's clock
+        { "auto: inside the wait a route switch, a growth step-down or an NR cut that moves the multiplier is held with nothing taken (no route reading, no cost stamp, no plan), so the same facts apply after the back-off; an NR cut that keeps it and a route gone with nothing else due are no FG change and pass (S6c)", [&] {
+            const auto in = [&](double now, auto set) { return og([&](pm::step::AutoFacts& f) { retry(f, 8, now); f.multiplierMoves = true; set(f); }); };
+            const auto held = [](const pm::step::AutoOut& o) { return o.exit == AX::RetryHold && !o.routeTake && !o.costChanged && o.plan.set == pm::step::AutoPlanSet::None; };
+            const auto done = [](const pm::step::AutoOut& o) { return o.exit == AX::Apply && o.routeTake && o.costChanged && o.plan.set == pm::step::AutoPlanSet::Next; };
+            const auto r = [](auto& f) { f.routeDue = true; }; const auto g = [](auto& f) { f.grown = f.smootherAuto = f.growStep = true; }; const auto n = [](auto& f) { f.nrDue = true; }; const auto gn = [](auto& f) { f.gone = f.nrDue = true; };
+            return held(in(4999, r)) && held(in(4999, g)) && held(in(4999, n)) && held(in(4999, gn)) && done(in(5000, r)) && done(in(5000, g)) && done(in(5000, n)) && done(in(5000, gn))
+                && ag([&](auto& f) { retry(f, 8, 4999); n(f); }) == AX::Apply && in(4999, [](auto& f) { f.gone = true; }).exit == AX::RouteStays; }(), true },
+        { "auto: inside the wait the step back waits only when it moves the multiplier (PlanMoveOf, the plan half's fact); the watch's clock stops for the wait, so a watch that would end inside it steps back after it (S6c)", [&] {
+            const auto w = [&](double now, double since, bool moves) { return ag([&](pm::step::AutoFacts& f) { retry(f, 8, now); f.upArmed = true; f.upSinceMs = since; f.upPos.level = 1; f.upBackMoves = moves; }); };
+            return w(4000, mid, false) == AX::UpgradeBack && w(4000, mid, true) != AX::UpgradeBack && w(9000, 12000, true) == AX::UpgradeBack && w(6000, 7000, true) != AX::UpgradeBack && w(9000, 12000, false) != AX::UpgradeBack; }(), true },
+        { "replay: a recorded window inside a failed swap's retry wait (record flag kRecRetryWait) is left out as the filter left it; the same window without the flag is judged (S6c)", [] {
+            const auto v = [](int extra) { TraceRow r; r.w.mult = 2; r.w.pres = 10; r.rec.has = true; r.rec.flags = pm::kRecAdmOn | pm::kRecActive | pm::kRecRunning | pm::kRecCtl | extra; r.rec.lock = 1; r.rec.graceIn = r.rec.histIn = r.rec.goodIn = 0; int busy = 0; return Classify(r, nullptr, 0, &busy).cls; };
+            return v(pm::kRecRetryWait) == Cls::LeftOut && v(0) == Cls::Judged; }(), true },
+        // S6b (user card 12-13 14:5x "Hold steady"): a failed swap's retry wait holds the ladder as an open swap does, uncapped (the back-off bounds it)
+        { "tick: inside a failed swap's retry wait a bad window is left out (no step, no store, not counted); the catastrophic backstop still steps first", [] {
+            const auto run = [](bool wait, bool cat, int& n) { pm::step::TickState s; s.e.histN = 1; s.e.hist[0] = { 10, 10 }; pm::step::TickFacts f = VisFacts(); f.judged = f.lock = true; f.w.running = true; f.w.screenOn = cat; f.w.w.pres = f.w.w.late = 10; f.w.swap.retryWait = wait;
+                const pm::ScrWin miss{ 28, 7, 0, true }; if (cat) { for (int i = 0; i < pm::kScrWins; ++i) s.e.scr.Push(miss); f.w.scr = miss; } n = 0; return Tick(s, f, true, &n); };
+            int nw = 0, nj = 0, nb = 0; const pm::step::TickOut w = run(true, false, nw), j = run(false, false, nj), b = run(true, true, nb);
+            return w.exit == Exit::SwapHold && nw == 0 && w.s.e.histN == 1 && std::string_view(w.why ? w.why : "") == "left out: a failed swap's retry waits, the ladder takes no step [S6b]"
+                && j.exit == Exit::Judged && nj == 1 && b.exit == Exit::Backstop && nb == 1; }(), true },
+        { "tick: not judged before the flush (history reset)",is(tick(false, true, true, 0, 10, 0, false), Exit::NotJudged, "not judged: admission off, single multiplier, reloading or not active (history reset)", -1), true },
         { "tick: the flush before the window (a flushed tick that is not running is a flush)", is(tick(true, true, false, 0, 10, 0, false), Exit::Flush, "flush or rate change (history reset)", -1), true },
         { "tick: a grace window left out (not severe); a late window after a held pair left out apart (feed 0)", is(tick(true, false, true, 2, 10, 1, false), Exit::Grace, "grace window, left out (not severe)", 2) && is(tick(true, false, true, 0, 10, 1, true), Exit::HoldExcuse, "left out: hold excuse", 0), true },
         { "tick: a clean judged window at full groups keeps", is(tick(true, false, true, 0, 10, 0, false), Exit::Judged, "history pushed, keep", 2), true },
-        { "tick: the rung-2 poll: rung 2 off where the fast model is not loaded, only from a locked window's stats and only when on (S3c)", [] { const auto p = [](bool stats, bool avail, bool on) { pm::step::TickState s; s.r.ctl.pos.rung2On = on; pm::step::TickFacts f; f.judged = f.lock = true; f.statsOk = stats; f.r2Avail = avail; f.m.q = 5; return Tick(s, f); }; const auto l = p(true, false, true); return l.lost.kind == pm::step::Move::Rung2Lost && l.lost.r2Was && !l.s.r.ctl.pos.rung2On && l.s.r.rung2Change == 5 && p(false, false, true).lost.kind == pm::step::Move::None && p(true, true, true).lost.kind == pm::step::Move::None && p(true, false, false).lost.kind == pm::step::Move::None; }(), true },
+        { "tick: the rung-2 poll: rung 2 off where the fast model is not loaded, only from a locked window's stats and only when on (S3c)", [] { const auto p = [](bool stats, bool avail, bool on) { pm::step::TickState s; s.r.ctl.pos.rung2On = on; pm::step::TickFacts f = VisFacts(); f.judged = f.lock = true; f.statsOk = stats; f.r2Avail = avail; f.m.q = 5; return Tick(s, f); }; const auto l = p(true, false, true); return l.lost.kind == pm::step::Move::Rung2Lost && l.lost.r2Was && !l.s.r.ctl.pos.rung2On && l.s.r.rung2Change == 5 && p(false, false, true).lost.kind == pm::step::Move::None && p(true, true, true).lost.kind == pm::step::Move::None && p(true, false, false).lost.kind == pm::step::Move::None; }(), true },
         { "tick: the store (a12): a held move Commits (the grace set); a lost one keeps the plan's state without Commit and writes its dropped row; a lost poll store goes on; a keep never stores; a grace window takes one", [] {
             using pm::step::Exit; int n = 0;
-            pm::step::TickFacts f; f.judged = f.lock = true; f.flushed = true; f.m.rateChanged = true; f.m.predictedFull = 30.0; f.m.budget = 10.0; f.m.reducedPredicted = 9.0; f.m.q = 5; f.m.freq = 1000.0;
+            pm::step::TickFacts f = VisFacts(); f.judged = f.lock = true; f.flushed = true; f.m.rateChanged = true; f.m.predictedFull = 30.0; f.m.budget = 10.0; f.m.reducedPredicted = 9.0; f.m.q = 5; f.m.freq = 1000.0;
             const pm::step::TickOut held = Tick({}, f, true, &n); const int nHeld = n; n = 0;
             const pm::step::TickOut lost = Tick({}, f, false, &n); const int nLost = n; n = 0;
             pm::step::TickState r2; r2.r.ctl.pos.rung2On = true; f.statsOk = true; f.r2Avail = false;
@@ -1013,9 +1201,9 @@ LOGIC_MODULE(step_gates)
                 && lost.dropped && !lost.held && nLost == 1 && lost.s.p.changes == 0 && lost.grace == -1 && lost.feed == -1 && std::string_view(lost.why) == "rate change step dropped: a new graph came in"
                 && nPoll == 2 && poll.lost.kind == pm::step::Move::None && poll.exit == Exit::Flush && poll.dropped
                 && n == 0 && keep.exit == Exit::Flush && !keep.held && !keep.dropped
-                && Tick({}, [] { pm::step::TickFacts g; g.judged = g.lock = true; g.w.running = true; g.w.grace = 2; g.w.w.pres = 10; g.w.w.late = 1; return g; }()).grace == 1; }(), true },
+                && Tick({}, [] { pm::step::TickFacts g = VisFacts(); g.judged = g.lock = true; g.w.running = true; g.w.grace = 2; g.w.w.pres = 10; g.w.w.late = 1; return g; }()).grace == 1; }(), true },
         { "tick: a Held move never reaches the store, on each way to Held (post-land, pending step, pending cost ask; after a held poll store only the poll's); without a hold the same bad window stores once (S4c)", [] {
-            using pm::step::Move; pm::step::TickFacts f; f.judged = f.lock = true; f.w.running = true; f.w.w.pres = f.w.w.late = 10;   // with hist[0] late too: two bad windows
+            using pm::step::Move; pm::step::TickFacts f = VisFacts(); f.judged = f.lock = true; f.w.running = true; f.w.w.pres = f.w.w.late = 10;   // with hist[0] late too: two bad windows
             const auto run = [&](auto set, int& n) { pm::step::TickState s; s.e.histN = 1; s.e.hist[0] = { 10, 10 }; pm::step::TickFacts g = f; set(s, g); n = 0; return Tick(s, g, true, &n); };
             const auto held = [&](auto set) { int n; const pm::step::TickOut o = run(set, n); return n == 0 && o.exit == Exit::Judged && o.mv.kind == Move::Held && !o.why && !o.held && !o.dropped; };
             int nc, np; const pm::step::TickOut c = run([](auto&, auto&) {}, nc), p = run([](auto& s, auto& g) { s.r.ctl.pending = s.r.ctl.pos.rung2On = true; g.statsOk = true; g.r2Avail = false; }, np);
@@ -1088,7 +1276,7 @@ LOGIC_MODULE(step_gates)
         { "route: a growth under a forced multiplier is taken", pm::step::RouteVerdictsOf(false, true, true, true, false).take, true },
         { "lateral: q1 L3 -> q0 L4 at one multiplier and method, no upgrade", mv(3, 0, 0, 1, 4, false).lateral && !mv(3, 0, 0, 1, 4, false).up, true },
         { "lateral: a growth step is neither lateral nor up", mv(3, 0, 0, 1, 4, true).lateral || mv(3, 0, 0, 1, 4, true).up, false },
-        { "lateral: not at another multiplier", mv(4, 0, 0, 1, 4, false).lateral, false },
+        { "lateral: not at another multiplier (a multiplier move, S6a; one multiplier is none)", mv(4, 0, 0, 1, 4, false).lateral || !mv(4, 0, 0, 1, 4, true).multiplier || mv(3, 2, 0, 1, 4, false).multiplier, false },
         { "lateral: not to another method", mv(3, 2, 0, 1, 4, false).lateral, false },
         { "lateral: not without the upscaler", mv(3, 0, 0, 0, 4, false).lateral, false },
         { "up: a higher FG quality alone", mv(3, 0, 2, 1, 3, false).up, true },
@@ -1103,7 +1291,7 @@ LOGIC_MODULE(step_gates)
         { "holds swap fresh: not without an input", pm::step::HoldsSwapFresh(false, false), false },
         { "holds swap fresh: not for the cap alone", pm::step::HoldsSwapFresh(true, true), false },
         { "route: a disarm with nothing else due keeps the choice; a switch or a due NR switch-off does not", pm::step::RouteVerdictsOf(false, false, true, false, false, true, false).stays && !pm::step::RouteVerdictsOf(true, false, true, false, false, false, false).stays && !pm::step::RouteVerdictsOf(false, false, true, false, false, true, true).stays, true },
-        { "ladder ask lowered: pending and below the acted ask; not unpending, equal or raised", pm::LadderAskLowered(1, 2, true) && !pm::LadderAskLowered(1, 2, false) && !pm::LadderAskLowered(2, 2, true) && !pm::LadderAskLowered(3, 2, true), true },
+        { "ladder ask lowered: pending and below the acted ask; not unpending, equal or raised", pm::LadderAskLowered(VisWalk(), 1, 2, true) && !pm::LadderAskLowered(VisWalk(), 1, 2, false) && !pm::LadderAskLowered(VisWalk(), 2, 2, true) && !pm::LadderAskLowered(VisWalk(), 3, 2, true), true },
         { "apply path: the route's switch (no input), a growth, NR's cut (no input), a held lowering, in that order; else the regular way", pm::step::ApplyPathOf(false, true, true, true, true) == pm::step::ApplyPath::Route && pm::step::ApplyPathOf(true, true, true, true, true) == pm::step::ApplyPath::Grow &&
           pm::step::ApplyPathOf(false, false, false, true, true) == pm::step::ApplyPath::NrCut && pm::step::ApplyPathOf(true, false, false, true, true) == pm::step::ApplyPath::HeldEnd && pm::step::ApplyPathOf(true, true, false, false, false) == pm::step::ApplyPath::None && pm::step::ApplyPathOf(false, false, false, false, false) == pm::step::ApplyPath::None, true },
         { "route dwell: an unsettled switch or disarm is held; not once settled, beside an input, or for a growth", pm::step::RouteDwellHolds(false, false, true) && !pm::step::RouteDwellHolds(true, false, true) && !pm::step::RouteDwellHolds(false, true, true) && !pm::step::RouteDwellHolds(false, false, false), true },

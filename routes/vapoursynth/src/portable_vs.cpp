@@ -8,7 +8,7 @@
 // The output keeps the source's format and colour (YUV 4:2:0, same bits), at the upscaled size when the GPU engine
 // upscales; real frames are copied unchanged when it does not. Settings: platform.h (registry on Windows,
 // ~/.config/pushmpc/settings.ini elsewhere), then the plugin arguments. Auto picks k from the display rate (mpv's
-// display_fps) within the budget this machine measures (backend.h DecidePortableK). Frame property PushMPCEngine says
+// display_fps) within the budget this machine measures (portable_k.h DecidePortable). Frame property PushMPCEngine says
 // which engine made the frame ("gpu" or "cpu").
 // Each instance has its own engine; the Vulkan device is shared by the process (vk_context.h).
 #include <algorithm>
@@ -215,20 +215,6 @@ void VS_CC PFree(void* inst, VSCore*, const VSAPI* a)
     delete d;
 }
 
-// the measured cost per size (one calibration per process and size: mpv reloads the script on every seek)
-portable::Calibration CalibrateCached(int w, int h, int bits, int threads, int quality)
-{
-    static std::mutex m;
-    static std::map<std::tuple<int, int, int, int, int>, portable::Calibration> cache;
-    std::lock_guard<std::mutex> lk(m);
-    auto key = std::make_tuple(w, h, bits, threads, quality);
-    auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
-    const portable::Calibration c = portable::Calibrate(w, h, bits, threads, quality);
-    cache[key] = c;
-    return c;
-}
-
 #ifdef PMVS_GPU
 // ------------------------------------------------------------------------------------------------ the GPU engine
 struct GInst {
@@ -355,8 +341,6 @@ void VS_CC GFree(void* inst, VSCore*, const VSAPI* a)
     delete d;
 }
 
-struct GpuCalKey { int w, h, bits, ow, oh, up, quality; std::string device; bool operator<(const GpuCalKey& o) const { return std::tie(w, h, bits, ow, oh, up, quality, device) < std::tie(o.w, o.h, o.bits, o.ow, o.oh, o.up, o.quality, o.device); } };
-
 // the GPU path, or false (with the reason) when there is no usable Vulkan device: the caller then runs the CPU engine
 bool GpuCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const PortableSettings& s, const std::string& overrides, std::string& why)
 {
@@ -398,20 +382,11 @@ bool GpuCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode
     const bool hudSet = hudlock::SetHudLock(d->be, hudMode);
     const double srcFps = vi->fpsNum > 0 && vi->fpsDen > 0 ? double(vi->fpsNum) / double(vi->fpsDen) : 23.976;
     const double displayHz = PArgF(in, a, "display_fps", 0);
-    // Auto's budget: measured once per process, size and device (mpv reloads the script on every seek)
-    static std::mutex calLock;
-    static std::map<GpuCalKey, gpu::GpuCalibration> calCache;
-    gpu::GpuCalibration cal;
-    {
-        std::lock_guard<std::mutex> lk(calLock);
-        const GpuCalKey key{ w, h, bits, c.outWidth, c.outHeight, int(c.upscaler), c.quality, s.device };
-        auto it = calCache.find(key);
-        if (it != calCache.end()) cal = it->second;
-        else { cal = gpu::CalibrateGpu(d->be.engine); calCache[key] = cal; }
-    }
+    // Auto's budget: the one GPU seed (once per process, device and configuration; mpv reloads the script on every seek)
+    const gpu::GpuCalibration cal = gpu::SeedGpu(d->be.engine);
     if (!cal.ok) { why = "the GPU engine failed its trial run on " + d->be.engine.Device().name; delete d; return false; }
-    const PortableK pk = DecidePortableK(s.smoother, srcFps, displayHz, h, cal.meMs, cal.genMs, true,
-                                         PArgI(in, a, "display_fs", -1) == 1 ? 0.0 : -1.0, VrrActive(int(PArgI(in, a, "display_fs", -1))));   // pushmpc-display.lua; vrr_probe.h
+    const pm::PortablePlan pk = pm::DecidePortable({ s.smoother, srcFps, displayHz, h, VrrActive(int(PArgI(in, a, "display_fs", -1))), true,
+                                                     PArgI(in, a, "display_fs", -1) == 1 ? 0.0 : -1.0, false, cal.meMs, cal.genMs });   // pushmpc-display.lua; vrr_probe.h
     Log(std::format("portable: GPU engine on {}; motion from {}; {}x{} {}-bit, {}/{} fps, {} frames; display {:.3f} Hz{}; quality {}; settings from {}{}",
         d->be.engine.Device().Describe(), !d->be.engine.OpticalFlowActive() ? "PushFPS's block matcher on the GPU" : c.nvofHybrid ? "PushFPS's block matcher with NVIDIA optical flow as a candidate (hybrid)" : "NVIDIA optical flow (VK_NV_optical_flow)",
         w, h, bits, vi->fpsNum, vi->fpsDen, vi->numFrames, displayHz, displayHz > 1 ? " (mpv's display_fps)" : " (unknown)",
@@ -493,8 +468,8 @@ void PortableCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, V
     const int cpuQuality = pm::wire::CpuLevel(s.quality);
     const double srcFps = vi->fpsNum > 0 && vi->fpsDen > 0 ? double(vi->fpsNum) / double(vi->fpsDen) : 23.976;
     const double displayHz = PArgF(in, a, "display_fps", 0);
-    const portable::Calibration cal = CalibrateCached(w, h, bits, s.threads, cpuQuality);
-    const PortableK pk = DecidePortableK(s.smoother, srcFps, displayHz, h, portable::PairMs(cal, s.hudLock != 0), cal.genMs, false, -1, VrrActive(int(PArgI(in, a, "display_fs", -1))));
+    const portable::Calibration cal = portable::Seed(w, h, bits, s.threads, cpuQuality);   // once per process and size: mpv reloads the script on every seek
+    const pm::PortablePlan pk = pm::DecidePortable({ s.smoother, srcFps, displayHz, h, VrrActive(int(PArgI(in, a, "display_fs", -1))), false, -1, false, portable::PairMs(cal, s.hudLock != 0), cal.genMs });
     Log(std::format("portable: {}x{} {}-bit, {}/{} fps, {} frames; display {:.3f} Hz{}; {} threads, quality {}; settings from {}{}", w, h, bits, vi->fpsNum, vi->fpsDen,
         vi->numFrames, displayHz, displayHz > 1 ? " (mpv's display_fps)" : " (unknown)", cal.threads, cpuQuality ? "balanced" : "fast",
 #ifdef _WIN32

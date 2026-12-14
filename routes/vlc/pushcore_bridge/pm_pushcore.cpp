@@ -441,7 +441,7 @@ static void Prepare(pm_pc* pc, const pm_pc_cfg* cfg)
     // presets without writing the user's settings. Read on every open (GetEnvironmentVariableW: the test sets it at run time)
     if (cfg->warp == 1) {
         const std::wstring p = EnvStr(L"PUSHMPC_TEST_PC_PRESET");
-        if (!p.empty()) { s.preset = pm::ParseAutoPreset(p, s.preset); Log("VLC: test hook: Auto preset " + Narrow(pm::AutoPresetStr(s.preset))); }
+        if (!p.empty()) { pm::stored::ReadValue(pm::settings::kTable[pm::settings::kRow_preset], pm::stored::Value{ p }, s.preset, pm::stored::kIni); Log("VLC: test hook: Auto preset " + s.preset); }
     }
     // P427 test hook (WARP only, read at the open alone): the open's frame generation multiplier capped, so a reopen row
     // can see the lower-only rule keep the open's step when the new decision asks for more
@@ -878,25 +878,16 @@ extern "C" int pm_pc_decide(const pm_pc_cfg* cfgIn, int* kOut, char* err, size_t
 }
 
 // Auto's anime upscaler against a frame generation step, by the preset (pm_pushcore.h pm_pc_anime_step): the open's
-// inputs with the picture measured as drawn, decided by the shared pm::Decide (it applies GivesWay itself) under
-// the user's preset and under Prefer visuals. Only a step lost for the anime upscaler under Prefer smoothness says no;
-// a decline for any other reason (no model fits, DVD size, HDR) is left to the caller's own rules, as before.
+// inputs with the picture measured as drawn (as Build), answered by the shared pm::AnimeStepKept under the user's preset
+// (decide.h: only a step the anime upscaler gave way to says no, in the preset's own name).
 extern "C" int pm_pc_anime_step(pm_pc* pc, char* err, size_t errsize)
 {
     if (!pc) { SetErr(err, errsize, "no instance"); return -1; }
-    if (pc->s.preset != pm::AutoPreset::Smoothness || pc->s.upscaler != pm::Upscaler::Auto) return 1;
     pm::Source src = pc->src;
     src.contentClass = pushmpc::content::kDrawn; src.contentCg = false; src.contentConf = 1.0f;
-    const pm::Settings s = ViewOf(pc, pc->cfg);   // as Build
-    pm::Settings sv = s; sv.preset = pm::AutoPreset::Visuals;
-    const pm::Choice smooth = pm::Decide(s, src, pc->real, pc->costs, pc->g);
-    const pm::Choice vis = pm::Decide(sv, src, pc->real, pc->costs, pc->g);
-    if (vis.srMethod == pm::Upscaler::Anime && smooth.srMethod != pm::Upscaler::Anime && smooth.multiplier > vis.multiplier) {
-        SetErr(err, errsize, std::format("Prefer smoothness keeps {}x with {} (the anime upscaler would lower frame generation to {}x)",
-                                         smooth.multiplier, Narrow(pm::UpRowOf(smooth.srMethod).full), vis.multiplier));
-        return 0;
-    }
-    return 1;
+    const std::wstring kept = pm::AnimeStepKept(ViewOf(pc, pc->cfg), src, pc->real, pc->costs, pc->g);
+    if (!kept.empty()) SetErr(err, errsize, Narrow(kept));
+    return kept.empty() ? 1 : 0;
 }
 
 extern "C" int pm_pc_busy(void) { return CoreHost::Get().Busy() ? 1 : 0; }

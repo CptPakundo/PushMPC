@@ -1,17 +1,19 @@
 // policy: contract of logic/auto/policy.h (P1). The embedded built-ins (schema/auto via gen.js) parse, validate and are
 // stored in canonical form; parse -> format -> parse is stable; an unknown type id is kept; every validation failure
-// class rejects the WHOLE file (nothing half-read). Tool: logic_test --tool policy_format <out> <policy> <types> (or <out>
+// class rejects the WHOLE file (nothing half-read). The evaluator (nextDown / nextUp / fill) has ONE table against the live
+// ladder and the spec rules (a15e). Tool: logic_test --tool policy_format <out> <policy> <types> (or <out>
 // <types>) writes the canonical form, for editing the built-ins.
 #include "logic_test.h"
 #include "logic/auto/policy.h"
 #include "logic/auto/policy_builtin.h"
-#include "engine/include/pushmpc/eabi_settings.h"
+#include "logic/auto/policy_set.h"   // S13: Listed, InstallDefault
+#include "logic/settings/eabi_rules.h"
 #include <fstream>
 #include <sstream>
 
 namespace {
 using namespace pm::policy;
-const char* kBinary = "1.0.0";
+const char* kBinary = builtin::kBinaryVersion;   // the binary's version, generated from its one home
 
 std::string Builtin(const char* id) {
     for (auto& f : builtin::kFiles) if (std::string(f.id) == id) return f.bytes;
@@ -61,6 +63,60 @@ LOGIC_MODULE(policy) {
     Policy q;
     CHECK(parsePolicy(format(p), T, q, err) && format(q) == format(p));
 
+    // ---- S13 (policy_set.h): the menus offer the policies meant for users (the data's "listed"); a reader's default install never
+    // replaces a set a loader installed
+    {
+        // S25 (ruling S24-1): the menus' order is data: each file's "menuOrder" (unset: types' defaultMenuOrder), ties by name, then id
+        const auto ids = [] { std::string s; for (const Entry* e : Listed()) s += (s.empty() ? "" : " ") + e->id; return s; };
+        Install(Build({}));
+        const std::string builtins = ids();
+        const auto mk = [&](const std::string& id, const std::string& name, const std::string& order) { return File{ id, Rep(Rep(Rep(Rep(vis, "\"id\": \"visuals\"", "\"id\": \"" + id + "\""),
+            "\"name\": \"Prefer visuals\"", "\"name\": \"" + name + "\""), "\"readOnly\": true", "\"readOnly\": false"), "  \"menuOrder\": 10,\n", order) }; };
+        Install(Build({ mk("aa", "Zz", ""), mk("mine", "Mine", "  \"menuOrder\": 15,\n"), mk("zz", "Aa", "") }));
+        const std::string menu = ids();
+        std::printf("  policy: S25 built-ins: %s\n  policy: S25 menu order: %s\n", builtins.c_str(), menu.c_str());
+        CHECK(builtins == "visuals smoothness" && menu == "visuals mine smoothness zz aa");
+        Install(Build({}));
+        const Set& user = Install(Build({ { "mine", Rep(Rep(vis, "\"id\": \"visuals\"", "\"id\": \"mine\""), "\"readOnly\": true", "\"readOnly\": false") } }));
+        InstallDefault();
+        const bool kept = &Current() == &user && Find(Current(), "mine") && Find(Current(), "mine")->err.empty();
+        // S21 (AUDIT-26 F6): past a handle's 64 policies each extra file is rejected on its own, never the whole set: the set
+        // installs, the last file that fits loads, the next is "(not loaded)" and resolves to an entry a handle can hold
+        // S22: each file named after itself, so the label shows the file's own name, not the fallback's ("Prefer visuals")
+        std::vector<File> many; for (int i = 0; i <= int(kMaxEntries); ++i) { const std::string m = "m" + std::to_string(i);
+            many.push_back({ m, Rep(Rep(Rep(vis, "\"id\": \"visuals\"", "\"id\": \"" + m + "\""), "\"name\": \"Prefer visuals\"", "\"name\": \"" + m + "\""), "\"readOnly\": true", "\"readOnly\": false") }); }
+        const Set& over = Install(Build(many));
+        const size_t fit = kMaxEntries - (over.entries.size() - many.size()) - 1;   // the last file whose entry index is kMaxEntries - 1
+        const Entry* last = Find(over, "m" + std::to_string(fit)), *next = Find(over, "m" + std::to_string(fit + 1));
+        std::string nextLabel; for (const MenuItem& m : Menu()) if (m.e == next) nextLabel = m.label;
+        const Entry* ran = EntryOf(Resolve(next ? next->id : ""));
+        const bool S21_perFile = &Current() == &over && last && last->err.empty() && next && !next->err.empty() && nextLabel == next->name + " (not loaded)"
+            && ran && size_t(ran - over.entries.data()) < kMaxEntries && ran->err.empty();
+        std::printf("  policy: S21 65 files: set in effect %d, %s %s, %s label \"%s\" -> runs %s\n", int(&Current() == &over), last ? last->id.c_str() : "-",
+            last && last->err.empty() ? "loads" : "NOT LOADED", next ? next->id.c_str() : "-", nextLabel.c_str(), ran ? ran->id.c_str() : "-");
+        CHECK(S21_perFile);
+        // S19 (F-c): an id neither loaded nor based on a loaded one resolves to the set's declared default, not to a name in code
+        { Set d = Build({}); d.def = "smoothness"; Install(std::move(d)); }
+        const std::string S19_default = IdOf(Resolve("no-such-policy"));
+        if (S19_default != "smoothness") std::printf("  policy: S19 unknown id -> %s\n", S19_default.c_str());
+        CHECK(S19_default == "smoothness");
+        const std::string S23_default = IdOf(Default());   // S23 (F5): the handle seed is the set's default, not a name in code
+        if (S23_default != "smoothness") std::printf("  policy: S23 default seed -> %s\n", S23_default.c_str());
+        CHECK(S23_default == "smoothness");
+        Install(Build({}));
+        {   // S23 (S20's refusal): past kMaxSets sets a reload is refused: the set in effect stays and the start report names it
+            Registry& g = Reg(); const Set* was = &Current(); const uint32_t n = g.n; g.n = kMaxSets;
+            const std::string got = Install(Build({})).report, start = pm::LadderOrderReport();
+            const bool S23_refused = got.rfind("REFUSED reload", 0) == 0 && &Current() == was && start.find(got) != std::string::npos;
+            g.n = n;
+            if (!S23_refused) std::printf("  policy: S23 refused: %s | %s\n", got.c_str(), start.c_str());
+            CHECK(S23_refused);
+            Install(Build({}));
+        }
+        if (!kept) std::printf("  policy: S13 default install replaced the user set\n");
+        CHECK(kept);
+    }
+
     // ---- every failure class: whole reject, the result left empty
     const std::string down = "\"down\": [\n    {\"block\": \"upscale.anime\"},\n    {\"block\": \"upscale.level\"}";
     const struct { const char* name; std::string text; const char* want; } bad[] = {   // want: the error class it must report
@@ -68,7 +124,7 @@ LOGIC_MODULE(policy) {
         {"duplicate key", Rep(vis, "\"readOnly\": true", "\"readOnly\": true, \"readOnly\": true"), "duplicate key"},
         {"bad number", Rep(vis, "\"format\": 1", "\"format\": 1.0.0"), "bad number"},
         {"format version", Rep(vis, "\"format\": 1", "\"format\": 2"), "not supported"},
-        {"unknown field", Rep(vis, "\"readOnly\": true", "\"readOnly\": true, \"colour\": \"red\""), "unknown field"},
+        {"unknown field", Rep(vis, "\"readOnly\": true", "\"readOnly\": true, \"colour\": \"red\""), "The value 'colour' is not one this file can hold"},
         {"wrong field type", Rep(vis, "\"readOnly\": true", "\"readOnly\": \"yes\""), "must be true or false"},
         {"edge twice", Rep(vis, down, "\"down\": [{\"block\": \"upscale.anime\"}, {\"block\": \"upscale.anime\"}, {\"block\": \"upscale.level\"}"), "edge listed twice"},
         {"edges out of order", Rep(vis, down, "\"down\": [{\"step\": \"upscale.level\", \"from\": 1, \"to\": 2}, {\"step\": \"upscale.level\", \"from\": 0, \"to\": 1}, {\"block\": \"upscale.anime\"}"), "out of order"},
@@ -164,6 +220,80 @@ LOGIC_MODULE(policy) {
         std::swap(badSlot.providers[0], badSlot.providers[1]);
         CHECK_EQ(rowFails(T, badSlot, r.slot, r.autoPick, r.count, r.autoRuns), 3);
     }
+
+    // ---- a15e / a15d: the evaluator's ONE table over the three built-ins (design notes-dr-a15d). fg.multiplier's context levels
+    // are the running graph's live list [k, the half-step] (no half = one entry); rung 2, the 2X midpoints and none are stepper
+    // mechanisms (step/ladder.h; auto_test's ladder walk rows), not policy edges. facts = the caller's limits now (pins, no path).
+    using pm::costs::Estimate; using pm::costs::Confidence;
+    const Effective known = [](const Edge&) { return Estimate{ 1.0, 1.0, Confidence::Measured }; };
+    const Limit fgOnFact{ "fg.on", 0, 0 };   // mid-video the adapter offers no fg.on edge (a fact, a15d 2)
+    auto st = [&](int levels, bool bottom, std::vector<Limit> facts) {   // the per-frame types at their floor (bottom) or the top
+        State s; s.levels["fg.multiplier"] = levels; s.tier["fg.multiplier"] = 0; s.tier["fg.on"] = 0; s.facts = std::move(facts);
+        for (const char* id : { "upscale.anime", "upscale.level", "deband", "nr.size" }) s.tier[id] = bottom ? int(T.find(id)->impls.front().levels.size()) - 1 : 0;
+        return s;
+    };
+    auto same = [](const Edge& a, const Edge& b) { return a.set() && a.type == b.type && a.from == b.from && a.to == b.to; };
+    auto took = [](State s, const Answer& a) { if (a.edge.set()) s.tier[a.edge.type] = a.edge.to; return s; };
+    const Edge halfEdge{ "fg.multiplier", 0, 1 };
+    int presetsRun = 0, rowsOk = 0, rowsRun = 0;
+    for (auto& f : builtin::kFiles) {
+        if (std::string(f.id) == "types") continue;
+        Policy P; CHECK(parsePolicy(f.bytes, T, P, err));
+        ++presetsRun;
+        auto row = [&](const char* name, bool ok) { CHECK(ok); ++rowsRun; rowsOk += ok; if (!ok) std::printf("policy table %s / %s: FAIL\n", f.id, name); };
+        // a. [k, half], fg.on fact-limited, per-frame types at the floor: the half (the live ladder's first rung without a fast
+        //    model), then nothing left to give up (the stepper's admission levels 2X / none take over)
+        const State a0 = st(2, true, { fgOnFact });
+        const Answer a1 = nextDown(T, P, a0, known), a2 = nextDown(T, P, took(a0, a1), known);
+        row("a", same(a1.edge, halfEdge) && !a2.edge.set() && a2.why == "nothing left to give up");
+        // b. a pin fact on fg.multiplier (Auto does not own it) or a graph without the half (one live entry): no multiplier edge
+        row("b", !nextDown(T, P, st(2, true, { fgOnFact, { "fg.multiplier", 0, 0 } }), known).edge.set() && !nextDown(T, P, st(1, true, { fgOnFact }), known).edge.set());
+        // c. a pin fact on fg.quality changes nothing in a (rung 2 is no edge; fg.quality is in no built-in down list)
+        row("c", same(nextDown(T, P, st(2, true, { fgOnFact, { "fg.quality", 0, 0 } }), known).edge, halfEdge));
+        // d. nr.size held at its tier by a fact (the ladder has no NR size code): deband, then the half (today's mid-video order)
+        State d0 = st(2, true, { fgOnFact, { "nr.size", 0, 0 } }); d0.tier["deband"] = 0; d0.tier["nr.size"] = 0;
+        const Answer d1 = nextDown(T, P, d0, known);
+        row("d", same(d1.edge, { "deband", 0, 1 }) && same(nextDown(T, P, took(d0, d1), known).edge, halfEdge));
+        // e. non-effective pass-through (P809 0 -> 5): both upscalers save nothing measured, deband saves -> deband
+        const Effective upscalers0 = [](const Edge& e) { return Estimate{ e.type.rfind("upscale.", 0) == 0 ? 0.0 : 1.0, 1.0, Confidence::Measured }; };
+        const Answer e1 = nextDown(T, P, st(2, false, { fgOnFact }), upscalers0);
+        row("e", same(e1.edge, { "deband", 0, 1 }) && e1.why.find("Drawn-video upscaler saves nothing") != std::string::npos && e1.why.find("Upscaler level saves nothing") != std::string::npos);
+        // f. upscale.level running at "2" (P801: the cumulative cap is the running tier): the next down edge is 2 -> 1
+        State f0 = st(2, false, { fgOnFact }); f0.tier["upscale.anime"] = 1; f0.tier["upscale.level"] = 2;
+        const Answer f1 = nextDown(T, P, f0, known);
+        row("f", same(f1.edge, { "upscale.level", 2, 3 }) && f1.why == "Upscaler level: 2 -> 1");
+        // g. a taken ceiling: upscale.level at "2", nothing taken (ceiling fact = its tier): no up edge; and the tightest of the
+        //    policy's limits and the facts wins (limit ceiling 2, fact ceiling 1: still none)
+        State g0 = st(2, false, {}); g0.tier["upscale.level"] = 2; g0.facts = { Limit{ "upscale.level", 2, 3 } };
+        const bool g1 = !nextUp(T, P, g0, known).edge.set();
+        Policy lim = P; lim.limits.push_back({ "upscale.level", 2, 3 }); g0.facts = { Limit{ "upscale.level", 1, 3 } };
+        row("g", g1 && !nextUp(T, lim, g0, known).edge.set());
+        // rules rows (spec notes-p4 A): everything at the top
+        const State top = st(2, false, {});
+        CHECK(same(nextDown(T, P, top, [](const Edge&) { return Estimate{}; }).edge, { "upscale.anime", 0, 1 }));   // no measurement yet: taken
+        Policy fut = P; fut.down.insert(fut.down.begin(), Segment{ Segment::Block, "future.kind" });   // an unknown id is skipped
+        CHECK(same(nextDown(T, fut, top, known).edge, { "upscale.anime", 0, 1 }));
+        // down to the bottom, then back up: every edge once, motion.source never, the same state again
+        State s = top; int downs = 0, ups = 0; bool motion = false;
+        for (Answer d = nextDown(T, P, s, known); d.edge.set() && downs < 50; d = nextDown(T, P, s, known)) { s.tier[d.edge.type] = d.edge.to; ++downs; motion |= d.edge.type == "motion.source"; }
+        CHECK_EQ(downs, 9);                                           // anime 1 + level 3 + deband 1 + NR size 2 + multiplier 1 + FG 1
+        CHECK(!motion && nextDown(T, P, s, known).why == "nothing left to give up");
+        const State bottom = s;
+        for (Answer u = nextUp(T, P, s, known); u.edge.set() && ups < 50; u = nextUp(T, P, s, known)) { s.tier[u.edge.type] = u.edge.to; ++ups; }
+        CHECK_EQ(ups, 9);
+        for (auto& [id, t] : top.tier) CHECK_EQ(s.tier[id], t);
+        // fill: the start order (protected most first) while the cost fits, to a fixed point; FG comes back first in all three
+        const State f2 = fill(T, P, bottom, 2.5, known);
+        int moved = 0; for (auto& [id, t] : bottom.tier) moved += t - (f2.tier.count(id) ? f2.tier.at(id) : 0);
+        CHECK_EQ(moved, 2);
+        CHECK_EQ(f2.tier.at("fg.on"), 0);
+        const State all = fill(T, P, bottom, 100.0, known);
+        for (auto& [id, t] : top.tier) CHECK_EQ(all.tier.at(id), t);
+        CHECK(fill(T, P, all, 100.0, known).tier == all.tier);       // a fixed point
+        CHECK(fill(T, P, bottom, 100.0, [](const Edge&) { return Estimate{}; }).tier == bottom.tier);   // no cost known: nothing taken (Standard 6)
+    }
+    CHECK_EQ(presetsRun, 3);
+    std::printf("policy table: %d of %d rows a-g green over %d built-ins\n", rowsOk, rowsRun, presetsRun);
 }
 
 LOGIC_TOOL(policy_format) {   // writes the file itself (byte-exact LF; stdout is text mode on Windows)

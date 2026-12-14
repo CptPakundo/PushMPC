@@ -240,7 +240,7 @@ Setup runs the same steps as the script install, which also works from a release
 
 `PushMPC-Setup.exe` options for scripted installs: `--quiet` (no window), `--install-dir <folder>`,
 `--package-cache <folder>` (a folder that already holds Veyra's zip), `--no-existing` (never reuse an installed PushFPS
-or Veyra), `--repair`, `--uninstall`, `--dry-run`, `--mpv-build`.
+or Veyra), `--repair`, `--uninstall`, `--dry-run`, `--mpv-build`; `--gpu` prints the graphics card Setup plans for and exits.
 
 The installer picks Veyra's runtime package for the GPU (`-Gpu Auto|NVIDIA|AMD`; Auto: NVIDIA when an NVIDIA card is
 present, else the AMD package, which also serves Intel), and takes the runtime files, in this order, from:

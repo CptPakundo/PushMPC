@@ -30,7 +30,7 @@ namespace detail {
 // later ones (after a seek, the next file) reuse the loaded session. A ContentModel that goes away while the build runs
 // does not wait for it: its own thread only waits for the loader's signal, and wakes on its stop. The loader touches
 // only this state (never a ContentModel or its log); the module stays loaded for it (pmml::pinHostModule). Kept for the
-// process, as pushcore keeps VideoSuperRes (engine/src/PushCoreGpu.cpp, vfxpool): it lives only in a player's process
+// process, as pushcore keeps VideoSuperRes (engine/src/warm_state.cpp, vfxpool): it lives only in a player's process
 // and does nothing between runs. Runs are one at a time (runMx): one session, DirectML allows no concurrent Run, and
 // pmml's run wrapper keeps a counter.
 struct SharedImageModel {

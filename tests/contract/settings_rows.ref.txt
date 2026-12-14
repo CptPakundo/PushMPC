@@ -21,7 +21,7 @@ onBattery (store): Light=0 | Light>Light=0 | Same>Same=1 | ~junk~>Light=0
 hdrPin (store): Everywhere=2 | Off>Off=0 | PushMPC>PushMPC=1 | Everywhere>Everywhere=2 | no>Off=0 | false>Off=0 | 0>Off=0 | none>Off=0 | ~junk~>Everywhere=2
 displayPeak (option): Auto=0 | Auto>Auto=0 | 5050>5050=5050 | ~junk~>Auto=0 | 99>Auto=0 | 10001>Auto=0 | 20001>Auto=0
 fgQuality (option): Auto=3 | Low>Low=0 | Medium>Medium=1 | High>High=2 | Auto>Auto=3 | ~junk~>High=2
-preset (option): Visuals=0 | Visuals>Visuals=0 | Smoothness>Smoothness=1 | PreferVisuals>Visuals=0 | Balanced>Visuals=0 | PreferSmoothness>Smoothness=1 | Performance>Smoothness=1 | PreferPerformance>Smoothness=1 | ~junk~>Smoothness=1
+preset (option): visuals | visuals>visuals | smoothness>smoothness | PreferVisuals>visuals | Balanced>visuals | PreferSmoothness>smoothness | Performance>smoothness | PreferPerformance>smoothness | ~junk~>~junk~
 fgMethod (option): Auto=0 | Auto>Auto=0 | VFG>VFG=1 | DLSSG>DLSSG=2 | PushFlow>PushFlow=3 | FSR>FSR=4 | AMDFRC>AMDFRC=5 | NVOF>NVOF=6 | XeFG>XeFG=7 | VPL>VPL=8 | HELIXFG>HELIXFG=9 | DLSS-G>DLSSG=2 | FRC>AMDFRC=5 | XeSSFG>XeFG=7 | opticalflow>NVOF=6 | optical-flow>NVOF=6 | fsr1>FSR=4 | VFG-EMA>Auto=-1 | DmlVfg>Auto=-1 | VfgEma>Auto=-1 | VfgPort>Auto=-1 | ~junk~>XeFG=7
 vrr (store): Auto=0 | Auto>Auto=0 | On>On=1 | Off>Off=2 | yes>On=1 | true>On=1 | no>Off=2 | false>Off=2 | 0>Off=2 | none>Off=2 | ~junk~>Auto=0
 upscaler (option): Auto=0 | Auto>Auto=0 | RTX>RTX=1 | FSR>FSR=2 | NIS>NIS=3 | XeSS>XeSS=4 | IntelVSR>IntelVSR=5 | Anime>Anime=7 | DLSS>DLSS=9 | IVSR>IntelVSR=5 | 0>Auto=-1 | none>Auto=-1 | fsr1>FSR=2 | Off>Auto=-1 | On>Auto=0 | 1>Auto=0 | yes>Auto=0 | true>Auto=0 | no>Auto=-1 | false>Auto=-1 | ~junk~>IntelVSR=5

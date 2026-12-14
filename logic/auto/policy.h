@@ -5,20 +5,23 @@
 //   policy/<id>.json in which order it moves: start (protected most first), down (given up first), up ("mirror" | list),
 //                   limits (tiers, 0 = top), holds; segments = step | block (whole setting) | auto (Auto stretch)
 // Built-ins and user copies share one format and this one path (embedded bytes: policy_builtin.h). Any error rejects the
-// WHOLE file (the caller falls back to the embedded built-in); unknown type ids are kept and round-trip. Nothing reads a
-// policy yet (P1): the evaluator is P2.
+// WHOLE file (the caller falls back to the embedded built-in); unknown type ids are kept and round-trip. The evaluator
+// (nextDown / nextUp / fill, at the end) reads a policy; nothing in the product calls it yet (a15 / a16).
 #pragma once
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
 #include "../json.h"
+#include "costs.h"
 
 namespace pm::policy {
 
@@ -35,7 +38,8 @@ struct Hold { std::string type; bool autoGap = true; double ms = 0; std::string 
 struct LossRow { std::string type, provider; int fromTier = 0, toTier = 0; std::string content; double loss = 0; std::string source, confidence; };
 struct Types {
     int format = 0;
-    std::string minBinary;
+    std::string minBinary, defaultPolicy;   // defaultPolicy: the set's fallback id when neither a stored id nor its basedOn is loaded
+    int defaultMenuOrder = 0;               // S25: the menu place of a policy file that sets no "menuOrder" (data: user presets after the built-ins)
     std::vector<Type> types;
     std::vector<Hold> holds;
     std::vector<LossRow> loss;
@@ -56,7 +60,8 @@ struct Limit { std::string type; int ceiling = 0, floor = 0; };
 struct Policy {
     int format = 0;
     std::string id, name, basedOn;
-    bool readOnly = false, avoidVisible = true;
+    bool readOnly = false, avoidVisible = true, listed = true;   // listed: offered in the preset menus (optional; false = internal)
+    std::optional<int> menuOrder;     // its place in the preset menus (optional; unset = types' defaultMenuOrder; ties by name)
     std::vector<std::string> knownTypes;
     std::vector<Segment> start, down, up;
     bool upMirror = true;
@@ -113,34 +118,36 @@ inline bool readJson(const std::string& text, JValue& v, std::string& err) {
     if (!JsonParse(text, v, e)) return fail(err, "syntax: " + e);
     return noDupKeys(v, err) && (v.type == JValue::Object || fail(err, "top level is not an object"));
 }
-// field access: every key of an object must be in `allowed`; missing required = error
+// field access: every key of an object must be in `allowed`; missing required = error. S21 (user card 12-14 01:2x): the reason is a
+// plain sentence that keeps the fact (which value, what it must be); a top-level value (where "") names no place, a nested one adds it
+inline std::string Value(const std::string& where, const std::string& k, const char* what = "value") { return std::string("The ") + what + " '" + k + "'" + (where.empty() ? "" : " (in " + where + ")"); }
 inline bool onlyKeys(const JValue& o, std::initializer_list<const char*> allowed, const std::string& where, std::string& err) {
     if (o.type != JValue::Object) return fail(err, where + ": object expected");
     for (auto& kv : o.o) if (std::none_of(allowed.begin(), allowed.end(), [&](const char* a) { return kv.first == a; }))
-        return fail(err, where + ": unknown field \"" + kv.first + "\"");
+        return fail(err, Value(where, kv.first) + " is not one this file can hold");
     return true;
 }
 inline bool getStr(const JValue& o, const char* k, std::string& out, const std::string& where, std::string& err, bool required = true) {
     const JValue* v = o.get(k);
-    if (!v) return !required || fail(err, where + ": \"" + k + "\" missing");
-    if (v->type != JValue::String || v->s.empty()) return fail(err, where + ": \"" + k + "\" must be a non-empty string");
+    if (!v) return !required || fail(err, Value(where, k) + " is missing");
+    if (v->type != JValue::String || v->s.empty()) return fail(err, Value(where, k) + " must be text, not empty");
     out = v->s; return true;
 }
 inline bool isInt(const JValue& v) { return v.type == JValue::Number && v.n >= 0 && v.n <= 1e6 && v.n == std::floor(v.n); }
 inline bool getInt(const JValue& o, const char* k, int& out, const std::string& where, std::string& err) {
     const JValue* v = o.get(k);
-    if (!v || !isInt(*v)) return fail(err, where + ": \"" + k + "\" must be a whole number >= 0");
+    if (!v || !isInt(*v)) return fail(err, Value(where, k) + " must be a whole number (0 or more)");
     out = int(v->n); return true;
 }
 inline bool getBool(const JValue& o, const char* k, bool& out, const std::string& where, std::string& err) {
     const JValue* v = o.get(k);
-    if (!v || v->type != JValue::Bool) return fail(err, where + ": \"" + k + "\" must be true or false");
+    if (!v || v->type != JValue::Bool) return fail(err, Value(where, k) + " must be true or false");
     out = v->b; return true;
 }
 inline bool getStrList(const JValue& o, const char* k, std::vector<std::string>& out, const std::string& where, std::string& err) {
     const JValue* v = o.get(k);
-    if (!v || v->type != JValue::Array) return fail(err, where + ": \"" + k + "\" must be a list");
-    for (auto& e : v->a) { if (e.type != JValue::String || e.s.empty()) return fail(err, where + ": \"" + k + "\" holds a non-string"); out.push_back(e.s); }
+    if (!v || v->type != JValue::Array) return fail(err, Value(where, k) + " must be a list");
+    for (auto& e : v->a) { if (e.type != JValue::String || e.s.empty()) return fail(err, Value(where, k, "list") + " holds something that is not text"); out.push_back(e.s); }
     return true;
 }
 inline bool getHold(const JValue& h, Hold& out, bool needSource, const std::string& where, std::string& err) {
@@ -149,7 +156,7 @@ inline bool getHold(const JValue& h, Hold& out, bool needSource, const std::stri
     const JValue* s = h.get("spareMs");
     if (s && s->type == JValue::String && s->s == "auto") { out.autoGap = true; return true; }
     if (s && s->type == JValue::Number && s->n >= 0 && std::isfinite(s->n)) { out.autoGap = false; out.ms = s->n; return true; }
-    return fail(err, where + ": \"spareMs\" must be \"auto\" or a number >= 0");
+    return fail(err, Value(where, "spareMs") + " must be \"auto\" or a number (0 or more)");
 }
 // limits and holds are one row per type: a second row for a type already listed is an error
 template <class Row> bool onePerType(const std::vector<Row>& rows, const Row& r, const std::string& where, std::string& err) {
@@ -182,8 +189,9 @@ inline bool versionLe(const std::string& a, const std::string& b, bool& ok) {
 inline bool parseTypesRaw(const std::string& bytes, const std::string& binaryVersion, const Declared* declared, Types& out, std::string& err) {
     using namespace detail;
     JValue r;
-    if (!readJson(bytes, r, err) || !onlyKeys(r, {"format", "minBinary", "types", "holds", "loss"}, "types", err)
-        || !getInt(r, "format", out.format, "types", err) || !getStr(r, "minBinary", out.minBinary, "types", err)) return false;
+    if (!readJson(bytes, r, err) || !onlyKeys(r, {"format", "minBinary", "defaultPolicy", "defaultMenuOrder", "types", "holds", "loss"}, "types", err)
+        || !getInt(r, "format", out.format, "types", err) || !getStr(r, "minBinary", out.minBinary, "types", err)
+        || !getStr(r, "defaultPolicy", out.defaultPolicy, "types", err) || !getInt(r, "defaultMenuOrder", out.defaultMenuOrder, "types", err)) return false;
     if (out.format != kFormat) return fail(err, "types: format " + std::to_string(out.format) + " not supported");
     bool vok = false;
     const bool le = versionLe(out.minBinary, binaryVersion, vok);
@@ -349,7 +357,7 @@ inline bool checkSequence(const std::vector<Segment>& seq, bool down, const Type
 }
 inline bool getSequence(const JValue& r, const char* k, std::vector<Segment>& out, std::string& err) {
     const JValue* v = r.get(k);
-    if (!v || v->type != JValue::Array) return fail(err, std::string("policy: \"") + k + "\" must be a list");
+    if (!v || v->type != JValue::Array) return fail(err, Value("", k) + " must be a list");
     for (auto& sv : v->a) { Segment s; if (!getSegment(sv, s, false, std::string(k) + " #" + std::to_string(out.size()), err)) return false; out.push_back(s); }
     return true;
 }
@@ -359,12 +367,13 @@ inline bool parsePolicyRaw(const std::string& bytes, const Types& T, Policy& out
     using namespace detail;
     JValue r;
     if (!readJson(bytes, r, err)
-        || !onlyKeys(r, {"format", "id", "name", "basedOn", "readOnly", "avoidVisible", "knownTypes", "start", "down", "up", "limits", "holds"}, "policy", err)
-        || !getInt(r, "format", out.format, "policy", err)) return false;
+        || !onlyKeys(r, {"format", "id", "name", "basedOn", "readOnly", "avoidVisible", "listed", "menuOrder", "knownTypes", "start", "down", "up", "limits", "holds"}, "", err)
+        || !getInt(r, "format", out.format, "", err)) return false;
     if (out.format != kFormat) return fail(err, "policy: format " + std::to_string(out.format) + " not supported");
-    if (!getStr(r, "id", out.id, "policy", err) || !getStr(r, "name", out.name, "policy", err) || !getStr(r, "basedOn", out.basedOn, "policy", err)
-        || !getBool(r, "readOnly", out.readOnly, "policy", err) || !getBool(r, "avoidVisible", out.avoidVisible, "policy", err)
-        || !getStrList(r, "knownTypes", out.knownTypes, "policy", err) || !getSequence(r, "start", out.start, err)
+    if (!getStr(r, "id", out.id, "", err) || !getStr(r, "name", out.name, "", err) || !getStr(r, "basedOn", out.basedOn, "", err)
+        || !getBool(r, "readOnly", out.readOnly, "", err) || !getBool(r, "avoidVisible", out.avoidVisible, "", err)
+        || (r.get("listed") && !getBool(r, "listed", out.listed, "", err))
+        || (r.get("menuOrder") && !getInt(r, "menuOrder", out.menuOrder.emplace(), "", err)) || !getStrList(r, "knownTypes", out.knownTypes, "", err) || !getSequence(r, "start", out.start, err)
         || !getSequence(r, "down", out.down, err)) return false;
     if (std::set<std::string>(out.knownTypes.begin(), out.knownTypes.end()).size() != out.knownTypes.size()) return fail(err, "policy: knownTypes lists a type twice");
     const JValue* up = r.get("up");
@@ -374,7 +383,7 @@ inline bool parsePolicyRaw(const std::string& bytes, const Types& T, Policy& out
     if (!checkSequence(out.start, false, T, "start", err) || !checkSequence(out.down, true, T, "down", err)
         || (!out.upMirror && !checkSequence(out.up, false, T, "up", err))) return false;
     const JValue* ls = r.get("limits");
-    if (!ls || ls->type != JValue::Array) return fail(err, "policy: \"limits\" must be a list");
+    if (!ls || ls->type != JValue::Array) return fail(err, Value("", "limits") + " must be a list");
     for (auto& lv : ls->a) {
         Limit L;
         if (!onlyKeys(lv, {"type", "ceiling", "floor"}, "limit", err) || !getStr(lv, "type", L.type, "limit", err)
@@ -387,7 +396,7 @@ inline bool parsePolicyRaw(const std::string& bytes, const Types& T, Policy& out
         out.limits.push_back(L);
     }
     const JValue* hs = r.get("holds");
-    if (!hs || hs->type != JValue::Array) return fail(err, "policy: \"holds\" must be a list");
+    if (!hs || hs->type != JValue::Array) return fail(err, Value("", "holds") + " must be a list");
     for (auto& hv : hs->a) {
         Hold h;
         if (!getHold(hv, h, false, "policy hold", err)) return false;
@@ -476,7 +485,7 @@ inline JValue sequence(const std::vector<Segment>& l) { JValue a = A(); for (aut
 inline std::string format(const Types& t) {
     using namespace detail;
     JValue r = O(), ts = A(), hs = A(), ls = A();
-    add(r, "format", N(t.format)); add(r, "minBinary", S(t.minBinary));
+    add(r, "format", N(t.format)); add(r, "minBinary", S(t.minBinary)); add(r, "defaultPolicy", S(t.defaultPolicy)); add(r, "defaultMenuOrder", N(t.defaultMenuOrder));
     for (auto& x : t.types) {
         JValue o = O(), is = A();
         add(o, "id", S(x.id)); add(o, "kind", S(x.kind)); add(o, "onScreen", S(x.onScreen)); add(o, "reach", S(x.reach));
@@ -503,12 +512,81 @@ inline std::string format(const Policy& p) {
     using namespace detail;
     JValue r = O(), lim = A(), hs = A();
     add(r, "format", N(p.format)); add(r, "id", S(p.id)); add(r, "name", S(p.name)); add(r, "basedOn", S(p.basedOn));
-    add(r, "readOnly", B(p.readOnly)); add(r, "avoidVisible", B(p.avoidVisible)); add(r, "knownTypes", strs(p.knownTypes));
+    add(r, "readOnly", B(p.readOnly)); add(r, "avoidVisible", B(p.avoidVisible)); if (!p.listed) add(r, "listed", B(false)); if (p.menuOrder) add(r, "menuOrder", N(*p.menuOrder)); add(r, "knownTypes", strs(p.knownTypes));
     add(r, "start", sequence(p.start)); add(r, "down", sequence(p.down)); add(r, "up", p.upMirror ? S("mirror") : sequence(p.up));
     for (auto& L : p.limits) { JValue o = O(); add(o, "type", S(L.type)); add(o, "ceiling", N(L.ceiling)); add(o, "floor", N(L.floor)); lim.a.push_back(o); }
     for (auto& h : p.holds) hs.a.push_back(hold(h));
     add(r, "limits", lim); add(r, "holds", hs);
     return document(r);
+}
+
+// ------------------------------------------------------------------ the evaluator (a15e, spec notes-p4 A): which edge Auto takes
+// next. Pure: the state, the policy's limits and a cost question come in, (edge, why) goes out. Nothing in the product calls it
+// yet (a15 / a16 route the ladder and the fill through it). Choice types (providers) are not stepped: no built-in lists one.
+struct Edge { std::string type; int from = -1, to = -1; bool set() const { return !type.empty(); } };   // one adjacent tier move
+struct Answer { Edge edge; std::string why; };
+// tier per type (missing = 0 = top); levels: a "context" type's count; facts: the caller's limits now (pins = the user's non-Auto
+// values, no path to apply a type now, the ladder's taken ceilings), read with the policy's limits, tightest wins (a15d)
+struct State { std::map<std::string, int> tier, levels; std::vector<Limit> facts; };
+using Effective = std::function<costs::Estimate(const Edge&)>;   // the edge's ms: a down edge saves it, an up edge costs it (MEAS)
+
+namespace detail {
+inline int tierOf(const State& s, const std::string& id) { auto f = s.tier.find(id); return f == s.tier.end() ? 0 : f->second; }
+inline std::string levelId(const Type& t, int tier) {
+    const Impl& i = t.impls.front();
+    return tier >= 0 && tier < int(i.levels.size()) ? i.levels[size_t(tier)].id : std::to_string(tier);
+}
+// the ONE walker: per segment of `seq` (Auto members in file order; reversed = the down list read upward, the mirror) the
+// adjacent move from the current tier inside the segment's span, the policy's limits and the state's facts (a pin: ceiling == floor)
+inline std::vector<Edge> candidates(const Types& T, const Policy& P, const std::vector<Segment>& seq, const State& s, bool down, bool reversed) {
+    std::vector<Segment> flat;
+    for (auto& g : seq) if (g.kind == Segment::Auto) flat.insert(flat.end(), g.members.begin(), g.members.end()); else flat.push_back(g);
+    if (reversed) std::reverse(flat.begin(), flat.end());
+    std::vector<Edge> out;
+    for (auto& g : flat) {
+        const Type* t = T.find(g.type);
+        if (!t || t->kind != "ordinal") continue;   // an unknown id is kept and skipped; choice types are not stepped here
+        int a = 0, b = 0; bool bad = false; std::string e;
+        if (!span(g, *t, a, b, "", e, bad)) continue;
+        const Impl& im = t->impls.front();
+        int lo = 0, hi = (im.contextLevels ? (s.levels.count(t->id) ? s.levels.at(t->id) : 0) : int(im.levels.size())) - 1;
+        for (auto* ls : { &P.limits, &s.facts }) for (auto& L : *ls) if (L.type == t->id) { lo = std::max(lo, L.ceiling); hi = std::min(hi, L.floor); }
+        const int c = tierOf(s, t->id), to = down ? c + 1 : c - 1;
+        if (to >= lo && to <= hi && std::min(c, to) >= a && std::max(c, to) <= b) out.push_back({ t->id, c, to });
+    }
+    return out;
+}
+// a down edge that saves nothing measured is passed through (its tier taken, the walk starts again: P809 0 -> 5), so the walk
+// reaches every tier in list order; the answer's edge starts where the pass-through left its type
+inline Answer next(const Types& T, const Policy& P, State s, const Effective& eff, bool down) {
+    std::string skipped;
+    for (bool passed = true; passed;) {
+        passed = false;
+        for (auto& e : candidates(T, P, down || P.upMirror ? P.down : P.up, s, down, !down && P.upMirror)) {
+            const Type& t = *T.find(e.type);
+            const costs::Estimate m = eff(e);
+            if (down && m.confidence != costs::Confidence::None && !(m.ms > 0)) { skipped += "; " + t.label + " saves nothing measured"; s.tier[e.type] = e.to; passed = true; break; }
+            return { e, t.label + ": " + levelId(t, e.from) + " -> " + levelId(t, e.to) + skipped };
+        }
+    }
+    return { {}, std::string(down ? "nothing left to give up" : "nothing left to take back") + skipped };
+}
+}  // namespace detail
+
+inline Answer nextDown(const Types& T, const Policy& P, const State& s, const Effective& eff) { return detail::next(T, P, s, eff, true); }
+inline Answer nextUp(const Types& T, const Policy& P, const State& s, const Effective& eff) { return detail::next(T, P, s, eff, false); }
+// from `s`, the start order's up edges (protected most first) while their known cost fits the budget, to a fixed point; an edge
+// whose cost is not known is never taken (no guessed cost, Standard 6)
+inline State fill(const Types& T, const Policy& P, State s, double budgetMs, const Effective& eff) {
+    for (bool took = true; took;) {
+        took = false;
+        for (auto& e : detail::candidates(T, P, P.start, s, false, false)) {
+            const costs::Estimate m = eff(e);
+            if (m.confidence == costs::Confidence::None || !(m.ms <= budgetMs)) continue;
+            budgetMs -= m.ms; s.tier[e.type] = e.to; took = true; break;
+        }
+    }
+    return s;
 }
 
 }  // namespace pm::policy

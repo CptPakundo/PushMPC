@@ -11,7 +11,7 @@
 
 namespace pushmpc::hdrcurve {
 
-// s: as copySettings left it (bit clear = fields zeroed, id NUL-terminated); an unknown id is logged (once per settings change)
+// s: as eabi::Intake left it (bit clear = fields zeroed, id NUL-terminated); an unknown id is logged (once per settings change)
 inline Resolved Resolve(const PushCoreSettings& s) {
     const Resolved r = ResolveCurve(s.hdrCurve, s.hdrCurvePeakNits);
     if (!r.known) veyra::log::info("pushcore", std::format("HDR curve: unknown Veyra preset \"{}\": off", s.hdrCurve));

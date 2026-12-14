@@ -22,7 +22,7 @@ on:
     branches: ['track/vendor-intelvp', 'track/vendor-xess']
     paths: ['.github/workflows/vendor.yml', 'engine/src/PushCoreD3D11Bridge.*', 'engine/src/PushCoreD3D11Bridge.*', 'engine/src/PushCoreIntelVsr.*', 'engine/src/PushCoreIntelVsr.*', 'engine/src/PushCoreVplFi.*', 'engine/src/PushCoreVplFi.*',
             'engine/src/PushCoreIntel.*', 'engine/src/PushCoreIntel.*', 'engine/src/PushCoreXe*', 'engine/src/PushCoreXe*', 'engine/src/PushCoreSelfTest.*', 'engine/src/PushCoreSelfTest.*', 'engine/tools/pushcore_selftest.cpp',
-            'patches/engine/**', 'scripts/engine-pin.json', 'scripts/xess-fetch.ps1', 'routes/dshow/src/PushMpcAuto.h', 'logic/**', 'platform/**', 'routes/dshow/tools/auto_test.cpp',
+            'patches/engine/**', 'scripts/engine-pin.json', 'scripts/xess-fetch.ps1', 'scripts/xess-pin.json', 'routes/dshow/src/PushMpcAuto.h', 'logic/**', 'base/**', 'schema/**', 'engine/include/pushmpc/pm_names*', 'engine/include/pushmpc/pm_players.h', 'engine/include/pushmpc/pm_components.h', 'engine/include/pushmpc/pushcore_abi.h', 'platform/**', 'routes/dshow/tools/auto_test.cpp',
             'tests/intel-*-manual.ps1']
   workflow_dispatch:
 

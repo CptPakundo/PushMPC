@@ -16,6 +16,7 @@
 #include <vector>
 #include "cap_core.h"
 #include "cap_engines.h"
+#include "portable_engine.h"   // the calibration fact
 
 using namespace pmc;
 
@@ -133,6 +134,16 @@ static void TestTimeline()
     CHECK(t3.Delay() >= t3.Interval() + maxLag - 0.0005, "the delay %.1f ms covers the arrival lag (interval %.1f + lag %.1f ms)",
           t3.Delay() * 1000, t3.Interval() * 1000, maxLag * 1000);
     CHECK(std::fabs(t3.Interval() - 1001.0 / 24000) < 0.0002, "arrival lag leaves the fitted interval alone (%.5f s)", t3.Interval());
+    // a start-up burst (three frames 20 ms apart, then 41.7 ms) must not lock the fit at twice the rate; drawings held on twos,
+    // then threes, after ones must not restart the line
+    Timeline t4, t5;
+    int restarts = 0;
+    for (int i = 0, f = 0; i < 120; f += i < 40 ? 1 : i < 80 ? 2 : 3, ++i) {
+        t4.Add(i < 3 ? 0.020 * i : 0.040 + (i - 2) * (1001.0 / 24000), disc);
+        t5.Add(f * (1001.0 / 24000), disc); restarts += disc && i > 0;
+    }
+    CHECK(std::fabs(t4.Fps() - 24000.0 / 1001) < 0.1, "a start-up burst does not lock the rate (%.2f fps)", t4.Fps());
+    CHECK(restarts == 0, "drawings held on twos and threes keep the line (%d restarts)", restarts);
 }
 
 static void TestChoose()
@@ -155,10 +166,16 @@ static void TestChoose()
     CHECK(p.a == 10 && p.b == 12 && std::fabs(p.t - 0.5f) < 1e-6, "a gap: t over two indices");
 }
 
-struct RunResult { double meanStep = 0, sdStep = 0, minStep = 0; int frames = 0, generated = 0, backwards = 0; };
+struct RunResult { double meanStep = 0, sdStep = 0, minStep = 0; int frames = 0, generated = 0, backwards = 0, steps = -1; };
 
-// the player (a 24 fps square at `speed` px per source frame, 3:2 on 60 Hz), capture, timeline, engine, 60 Hz screen
-static RunResult Simulate(int smoother, const std::string& engine, bool withPause)
+// the CPU engine's costs as fixed facts (no clock decides a row), at 480x180, 23.976 fps on 60 Hz: budget 1000 / fps x 0.6 = 25.0 ms.
+// FITS: this PC's real calibration (CAP1, notes-cap1/result.md: me 2.6-2.9, gen 5.4-5.7 ms): every refresh 2.8 + 2 x 5.6 = 14.0 ms
+// OVER: CAP1's forced probe: every refresh 10 + 2 x 8 = 26 ms is over, x2 at 18 ms fits
+static const pmvs::portable::Calibration kFits{ 2.8, 5.6, 0, 1 }, kOver{ 10, 8, 0, 1 };
+
+// the player (a 24 fps square at `speed` px per source frame, 3:2 on 60 Hz), capture, timeline, engine, 60 Hz screen;
+// cal: the CPU engine's calibration fact (null: it calibrates itself)
+static RunResult Simulate(int smoother, const std::string& engine, bool withPause, const pmvs::portable::Calibration* cal)
 {
     const int w = 480, h = 180;
     const double speed = 4.0, fps = 24000.0 / 1001, hz = 60.0;
@@ -167,10 +184,13 @@ static RunResult Simulate(int smoother, const std::string& engine, bool withPaus
     for (size_t i = 0; i < arr.size(); ++i) x[i] = 10 + speed * double(i);
     if (withPause) for (size_t i = 48; i < arr.size(); ++i) arr[i] += 1.0;   // the player pauses for a second after frame 47
     EngineRequest req; req.w = w; req.h = h; req.srcFps = fps; req.displayHz = hz; req.smoother = smoother == 1 ? 1 : 0;
+    req.calibration = cal;
     std::string why;
     auto eng = OpenHostEngine(engine, req, why);
     RunResult rr;
     if (!eng) { CHECK(false, "engine %s: %s", engine.c_str(), why.c_str()); return rr; }
+    std::printf("engine: %s\n", eng->Describe().c_str());
+    rr.steps = eng->Steps();
     const int eff = smoother == 0 && eng->Steps() > 0 ? eng->Steps() : smoother;
     HostPipeline pipe(std::move(eng));
     Timeline tl;
@@ -219,19 +239,23 @@ static RunResult Simulate(int smoother, const std::string& engine, bool withPaus
 static void TestPipeline()
 {
     const double want = 4.0 * (24000.0 / 1001) / 60.0;   // px per refresh
-    const RunResult on = Simulate(0, "cpu", false);
-    const RunResult off = Simulate(1, "cpu", false);
+    const RunResult on = Simulate(0, "cpu", false, &kFits);
+    const RunResult over = Simulate(0, "cpu", false, &kOver);
+    const RunResult off = Simulate(1, "cpu", false, nullptr);   // the product's own calibration: off decides nothing from it
     std::printf("pipeline (cpu, Auto): %d refreshes, %d generated, step %.2f px (want %.2f), sd %.2f, min %.2f, backwards %d\n",
                 on.frames, on.generated, on.meanStep, want, on.sdStep, on.minStep, on.backwards);
     std::printf("pipeline (cpu, off):  %d refreshes, %d generated, step %.2f px, sd %.2f, min %.2f (the 3:2 judder)\n",
                 off.frames, off.generated, off.meanStep, off.sdStep, off.minStep);
+    std::printf("pipeline (cpu, Auto, over budget): %d refreshes, %d generated, sd %.2f, min %.2f\n", over.frames, over.generated, over.sdStep, over.minStep);
+    CHECK(on.steps == 0, "fits: every refresh its own frame (Steps %d)", on.steps);
+    CHECK(over.steps == 2, "over budget: x2 (Steps %d)", over.steps);
     CHECK(std::fabs(on.meanStep - want) < 0.25, "mean step %.2f px, want %.2f", on.meanStep, want);
     CHECK(on.sdStep < 0.25 * want, "even motion with frame generation: sd %.2f px of %.2f", on.sdStep, want);
     CHECK(on.backwards == 0, "never backwards (%d)", on.backwards);
     CHECK(on.generated > on.frames / 3, "most refreshes generated (%d of %d)", on.generated, on.frames);
     CHECK(off.sdStep > 2 * on.sdStep, "without frame generation the steps are uneven (sd %.2f vs %.2f)", off.sdStep, on.sdStep);
     CHECK(off.generated == 0, "off: no generated frames");
-    const RunResult pz = Simulate(0, "cpu", true);
+    const RunResult pz = Simulate(0, "cpu", true, &kFits);
     std::printf("pipeline (cpu, pause): %d refreshes, %d generated, backwards %d\n", pz.frames, pz.generated, pz.backwards);
     CHECK(pz.backwards == 0, "pause: never backwards (%d)", pz.backwards);
 }

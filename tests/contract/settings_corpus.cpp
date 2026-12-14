@@ -137,6 +137,7 @@ struct PageMap {   // the settings page's controls as a map; blank = every combo
     void setText(int id, const std::wstring& s) { words[id] = s; }
     std::string curve() const { return curveId; }
     void setCurve(const std::string& id) { curveId = id; }
+    std::map<int, std::vector<std::wstring>> items; void fill(int id, std::vector<std::wstring> v) { items[id] = std::move(v); }
 };
 struct Redirect {   // HKCU -> HKCU\<path> for this process; ok only when a sentinel written through HKCU arrived there
     std::wstring path = L"Software\\PushMPC-test-a3-" + std::to_wstring(GetCurrentProcessId());
@@ -275,6 +276,11 @@ LOGIC_MODULE(settings) {
     }
     const FILETIME after = RealKeyStamp();
     CHECK(CompareFileTime(&before, &after) == 0);   // the real key was not written
+    {   // the page's combo items from the descriptors (b07) and the row maps with their own items (S23: the preset set's labels):
+        // a changed shown word, label or order moves the reference
+        PageMap page{ false }; Settings none; PageRows(PageFill<PageMap>{ page }, none, false);
+        for (auto& [id, v] : page.items) { text += "# page combo " + std::to_string(id) + ":"; for (auto& w : v) { text += " "; for (wchar_t ch : w) text += char(ch); text += ";"; } text += "\n"; }
+    }
     text += "# rows per stored version:";
     for (auto& [v, n] : perVersion) text += " " + v + "=" + std::to_string(n);
     text += "\n# values per name (each stored version):";

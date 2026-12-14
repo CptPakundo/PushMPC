@@ -38,14 +38,13 @@ public:
     // that always waits (held_test TestTransientReads, which models no deadline release). The hold decisions under the
     // deadline releases of this regime (the switch moves when they come) are NOT measured: no clip has a flash inside the
     // quick phase, so the A-B alone cannot justify shipping it off. Ships on (1, as before).
-    bool open(Device11& device);   // the event a waiting read waits on (device open); false = none (reads then wait inside Map)
+    bool open(Device11& device);   // the device its reads use, the event a waiting read waits on (device open); false = no event (reads then wait inside Map)
     void close();                  // device close
     void logSwitches() { (void)fenceOn(); (void)aheadOn(); }   // log how a test read waits (the -Step mpcread / mpcstart switch proofs)
     bool aheadOn();   // the flash test's reads wait from one source interval before the presentation deadline (round 9)
     bool fenceOn();   // a read that waits for the GPU waits on the CPU (fence), outside the D3D11 device's lock (round 7)
     // one result of det for source frame seq (test11: fence11's value after its compares); wait = wait for the GPU if not in yet
-    bool read(Device11& device, pushmpc::HeldDetector& det, uint64_t seq, uint64_t test11, pushmpc::held::DiffStats& out, bool wait,
-              pushmpc::held::CellGrid* grid = nullptr);
+    bool read(pushmpc::HeldDetector& det, uint64_t seq, uint64_t test11, pushmpc::held::DiffStats& out, bool wait, pushmpc::held::CellGrid* grid = nullptr);
     uint64_t waited() const { return readWaited; }   // reads that took > 0.5 ms so far (the pump compares before / after a read)
     // the pump's notes for the ledger: a frame waited only for the rule ahead of the deadline; an armed result not there; an armed
     // read that comes later without a CPU wait (true the first time for this frame); an armed read that waited, at the release or not
@@ -60,6 +59,7 @@ public:
     void logTotals(bool flashPairs);   // this instance so far: the reads that waited, the reads held by the rule ahead of the deadline
 
 private:
+    Device11* device_ = nullptr;  // the core's device (open() on)
     HANDLE readEvent = nullptr;   // round 7: the CPU wait on fence11
     int readAheadCached = -1;
     uint64_t readAheadWaits = 0;   // frames whose reads waited only for the rule one interval ahead of the deadline

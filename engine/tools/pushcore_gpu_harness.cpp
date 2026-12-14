@@ -29,7 +29,7 @@
 // installed PushFPS carries its upstream shaders, without PushMPC's (VfgFourierMellin, the patched
 // VfgShotChange and YuvToLinearRgb), so the cut guard and the DV P5 path would not be what the filter runs.
 // --start defaults to 1752 s (clip A's motion scene): a shorter clip needs --start 0, else "no first frame".
-// Live HUD Lock's fidelity test (synthetic only: real content has no ground truth):
+// Live HUD Lock's and Subtitle Hold's fidelity tests (synthetic, or a file with --keep: the dropped frames are the truth):
 // --grain N[,AT:M ...]: PushCoreSettings.grainRemoval (settings route), changed live to M after source AT
 // --hudlock 0|1|2: PushCoreSettings.hudLock (settings route); the HUD LOCK line reports its state and what it found
 // --hdrcurve ID[:PEAK] | settings: Veyra's HDR curve preset through the hosts' one fill (PushMpcNrWire.h HdrCurveFillCore; PEAK as
@@ -38,7 +38,10 @@
 // number, sent through wire::Fill as every host sends it (the core alone drops what its run does not use); --holdflags N: holdFlags
 // --scene logo|ticker|translucent|noise|null|slowpan|startmove|subtitle: with synthetic:WxH, a textured background that pans under
 //   static overlays composited before the NV12 conversion, as broadcast video has them (HudScene below); mask.raw = the
-//   overlay's pixels (uint32 width, height, then one byte per pixel, 1 = overlay)
+//   overlay's pixels (uint32 width, height, then one byte per pixel, 1 = overlay). On a file (8-bit NV12 only) the same
+//   overlay, still, onto every decoded frame (HudScene::nv12Over). Either way SUBZONE = Subtitle Hold's band at that size
+// --keep N: file input, every Nth decoded frame from --start on is submitted (the stream rate / N, the decoder's times): a
+//   --keep 1 --backend none run of the same file and --start is the full-rate truth of a --keep N frame generation run
 // --fine K: the synthetic source at K times the rate (frame i shows time i/K, 30*K fps): the ground truth run, with
 //   --backend none, for a K-times frame generation run of the same scene
 // --dump N: every output of source frame >= N appended to dump.raw (uint32 width, height; then per output uint32
@@ -62,6 +65,8 @@
 #include "pushmpc/pushcore_abi.h"
 #include "pushmpc/hud_scene.h"
 #include "engine/src/frame_spans.h"   // the span block's rule (SpanFault)
+#include "routes/vapoursynth/third_party/pushfps-portable/include/veyra/pipeline/PushOverlay.h"   // subtitleZoneFor (SUBZONE)
+#include "engine/tools/warp_adapter.h"   // --adapter warp: the one WARP pick
 
 #define NOMINMAX
 #include <windows.h>
@@ -334,7 +339,8 @@ struct SpanLook {
                                  faults ? " (" + first + ")" : "", last.spanOutside, last.spanClockErrorMs[0], last.spanClockErrorMs[1], last.spanClockTied ? "one offset for both" : "its own offset, from the CPU's times");
         std::cout << std::format("SPANS source frame {}: {:.3f} ms from its submit to its last result; ms after the submit:\n", best.spanFrame, double(best.spanSeen100ns - best.spanSubmit100ns) / 1e4);
         for (uint32_t i = 0; i < best.spanCount; ++i) {
-            const auto& x = best.spans[i]; const int parent = sc::kStages[x.stage].parent;
+            const auto& x = best.spans[i]; int parent = sc::kStages[x.stage].parent;   // named only where that stage's span of this frame holds it
+            if (std::none_of(best.spans, best.spans + best.spanCount, [&](const PushCoreStageSpan& y) { return int(y.stage) == parent && y.begin100ns <= x.begin100ns && x.end100ns <= y.end100ns; })) parent = -1;
             std::cout << std::format("SPAN {:<10} {:<5} {:9.3f} .. {:9.3f} = {:8.3f}{}\n", sc::Name(int(x.stage)), x.queue ? "host" : "graph", double(x.begin100ns - best.spanSubmit100ns) / 1e4,
                                      double(x.end100ns - best.spanSubmit100ns) / 1e4, double(x.end100ns - x.begin100ns) / 1e4, parent < 0 ? std::string() : std::format("  inside {}", sc::Name(parent)));
         }
@@ -362,6 +368,7 @@ int wmain(int argc, wchar_t** argv) {
                                  // 3 donor kept open, both close together (two threads); 4 = 3 without the upgrade (parked session never taken);
                                  // 5 a parked quick graph (P312); 6 / 7 its route gate handed over / adopted across a reopen (C5c)
     unsigned twoGraphAt = 0;   // --two-graph N: a donor graph opens first; the main graph opens as the swap's; handover after N frames
+    int warmWaitMs = -1;   // --warm-reopen N: pushcore_prewarm2, N ms wait, the open, a second open after the close; WARM lines from pushcore.log (-1 = off)
     double start = 1752;
     bool paced = false, copy = false;
     std::set<uint64_t> save{0, 1, 2, 60};
@@ -390,7 +397,7 @@ int wmain(int argc, wchar_t** argv) {
     // (--record 1 stores the hardware results; tools/pushcore_selftest is the stand-alone version)
     std::wstring adapterPick = L"nvidia", selfTest, runtimeOpt;
     SpanLook spanLook; bool spanCheck = false;
-    HudScene hud; bool hudWanted = false; uint32_t fine = 1; int64_t dumpFrom = -1;
+    HudScene hud; bool hudWanted = false; uint32_t fine = 1, keep = 1; int64_t dumpFrom = -1;
     std::vector<std::pair<uint64_t, uint64_t>> drawnFrom; uint64_t cutAt = 0, drawn = 1, flashAt = 0, flashLen = UINT64_MAX, redraw = 0; float synMeta[3]{}; bool synHdr = false, checkMotion = false, selfTestRecord = false, flagged = true, prepared = false;
     uint64_t stepAt = 0, stepOut = UINT64_MAX, shown = 0; unsigned stepMode = 0;   // P423 TEST ONLY
     uint64_t discAt = 0;   // P675g TEST ONLY (--disc-at N): source frame N is submitted with PUSHCORE_SUBMIT_DISCONTINUITY (a cut at that frame)
@@ -541,6 +548,7 @@ int wmain(int argc, wchar_t** argv) {
         if (k == L"--scene") { if (!hud.set(utf8(v))) { std::cout << "unknown scene " << utf8(v) << "\n"; return 2; } hudWanted = true; continue; }
         if (k == L"--spans") { spanCheck = _wtoi(v.c_str()) != 0; continue; }   // the span block of every source frame checked (SpanFault), the fullest one shown
         if (k == L"--fine") { fine = uint32_t(std::clamp(_wtoi(v.c_str()), 1, 16)); continue; }
+        if (k == L"--keep") { keep = uint32_t(std::max(1, _wtoi(v.c_str()))); continue; }
         if (k == L"--dump") { dumpFrom = _wtoi64(v.c_str()); continue; }
         if (k == L"--runtime") { runtimeOpt = v; continue; }
         if (k == L"--gray") { grayWidth = uint32_t(_wtoi(v.c_str())); continue; }
@@ -563,6 +571,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (k == L"--swap-open") swapOpen = _wtoi(v.c_str()) != 0;   // P290 test hook: open as a seamless swap's graph
         else if (k == L"--two-graph") { twoGraphAt = unsigned(_wtoi(v.c_str())); swapOpen = twoGraphAt > 0; }   // P294: donor + swap graph, release/upgrade after N frames
         else if (k == L"--two-graph-mode") twoGraphMode = unsigned(_wtoi(v.c_str()));   // P301, see above
+        else if (k == L"--warm-reopen") warmWaitMs = std::max(0, _wtoi(v.c_str()));   // see above
         else if (k == L"--step-at") stepAt = uint64_t(_wtoi64(v.c_str()));   // P423 TEST ONLY: after source N, step --step-mode
         else if (k == L"--disc-at") discAt = uint64_t(_wtoi64(v.c_str()));   // P675g TEST ONLY, see discAt
         else if (k == L"--step-out") stepOut = uint64_t(_wtoi64(v.c_str()));
@@ -602,12 +611,11 @@ int wmain(int argc, wchar_t** argv) {
     // --- D3D11 device on the NVIDIA adapter (or --adapter's), as LAV/MPC-VR would have it ---
     const bool warpAdapter = adapterPick == L"warp";
     const bool synthetic = input.rfind(L"synthetic:", 0) == 0;
-    if (warpAdapter) SetEnvironmentVariableW(L"PUSHMPC_TEST_WARP", L"1");   // pushcore's D3D12 side may then take WARP (by LUID)
     ComPtr<IDXGIFactory1> factory;
     CreateDXGIFactory1(IID_PPV_ARGS(&factory));
     ComPtr<IDXGIAdapter1> adapter, best;
     SIZE_T bestMem = 0;
-    if (warpAdapter) { ComPtr<IDXGIFactory4> f4; if (SUCCEEDED(factory.As(&f4))) f4->EnumWarpAdapter(IID_PPV_ARGS(&best)); }
+    if (warpAdapter) best = WarpAdapter();   // warp_adapter.h: pushcore's D3D12 side may then take WARP (by LUID)
     else for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
         DXGI_ADAPTER_DESC1 d{}; adapter->GetDesc1(&d);
         const uint32_t want = adapterPick == L"intel" ? 0x8086u : adapterPick == L"amd" ? 0x1002u : adapterPick == L"any" ? 0u : 0x10DEu;
@@ -670,18 +678,9 @@ int wmain(int argc, wchar_t** argv) {
             for (uint32_t y = H / 16; y < H / 16 + S; ++y) for (uint32_t x = W / 2; x < W / 2 + S; ++x)
                 std::fill_n(&img[(size_t(y) * W + x) * 3], 3, uint8_t((((x / 8) * 73) ^ ((y / 8) * 151) ^ (drawing * 199) ^ ((x / 8) * (y / 8) * (drawing + 3))) % 8 * 36));
         }
-        void nv12(const std::vector<uint8_t>& rgb, uint8_t* dst, uint32_t pitch) const {   // BT.709 limited range
-            auto Y = [&](const uint8_t* p) { return 16.0 + 219.0 * (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255.0; };
-            for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) dst[size_t(y) * pitch + x] = uint8_t(std::lround(Y(&rgb[(size_t(y) * W + x) * 3])));
+        void nv12(const std::vector<uint8_t>& rgb, uint8_t* dst, uint32_t pitch) const {   // BT.709 limited range (hud_scene.h RgbTo420)
             uint8_t* uv = dst + size_t(pitch) * H;
-            for (uint32_t y = 0; y < H / 2; ++y) for (uint32_t x = 0; x < W / 2; ++x) {
-                double r = 0, g = 0, b = 0;
-                for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) { const uint8_t* p = &rgb[(size_t(2 * y + dy) * W + 2 * x + dx) * 3]; r += p[0]; g += p[1]; b += p[2]; }
-                r /= 4 * 255.0; g /= 4 * 255.0; b /= 4 * 255.0;
-                const double yy = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                uv[size_t(y) * pitch + 2 * x] = uint8_t(std::clamp(std::lround(128 + 224 * (b - yy) / 1.8556), 0L, 255L));
-                uv[size_t(y) * pitch + 2 * x + 1] = uint8_t(std::clamp(std::lround(128 + 224 * (r - yy) / 1.5748), 0L, 255L));
-            }
+            pushmpc::hud::scene::RgbTo420(rgb.data(), W, H, dst, pitch, uv, uv + 1, pitch, 2);
         }
         void p010(uint8_t* dst, uint32_t pitch) const {   // --synth-hdr: BT.2020 NCL limited range, PQ, 10 bits in the high bits
             auto pq = [](double nits) { const double y = std::pow(nits / 10000.0, 0.1593017578125); return std::pow((0.8359375 + 18.8515625 * y) / (1 + 18.6875 * y), 78.84375); };
@@ -701,7 +700,24 @@ int wmain(int argc, wchar_t** argv) {
             }
         }
     } syn;
-    ComPtr<ID3D11Texture2D> synTex, synStaging;
+    ComPtr<ID3D11Texture2D> synTex, synStaging;   // the harness's own picture (synthetic, or a file frame with the scene on it)
+    auto ownTextures = [&](uint32_t w, uint32_t h, DXGI_FORMAT f) {
+        D3D11_TEXTURE2D_DESC d{}; d.Width = w; d.Height = h; d.MipLevels = 1; d.ArraySize = 1; d.Format = f; d.SampleDesc = {1, 0};
+        d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(device->CreateTexture2D(&d, nullptr, &synTex))) { std::cout << "no NV12 texture on this device\n"; return false; }
+        d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE | D3D11_CPU_ACCESS_READ;
+        if (FAILED(device->CreateTexture2D(&d, nullptr, &synStaging))) { std::cout << "no NV12 staging texture\n"; return false; }
+        return true;
+    };
+    auto sceneAt = [&](uint32_t w, uint32_t h) {   // the scene at the picture's size: mask.raw, SUBZONE; returns the overlay's pixel count
+        hud.W = w; hud.H = h;
+        const auto m = hud.mask();
+        size_t n = 0; for (uint8_t b : m) n += b;
+        if (FILE* fp = _wfopen((outDir / L"mask.raw").wstring().c_str(), L"wb")) { const uint32_t dims[2] = { hud.W, hud.H }; fwrite(dims, 4, 2, fp); fwrite(m.data(), 1, m.size(), fp); fclose(fp); }
+        const auto z = veyra::pipeline::overlay::subtitleZoneFor(w, h);
+        std::cout << std::format("SUBZONE {}x{}+{}+{}\n", z.w, z.h, z.x, z.y);
+        return n;
+    };
     uint64_t synIndex = 0;
     AVFormatContext* fmt = nullptr; AVStream* st = nullptr; AVCodecContext* dec = nullptr; AVBufferRef* hwdev = nullptr;
     AVPacket* pkt = nullptr; AVFrame* decoded = nullptr;
@@ -712,16 +728,9 @@ int wmain(int argc, wchar_t** argv) {
         swscanf_s(input.c_str() + 10, L"%ux%u", &w, &h);
         syn.W = std::max(64u, w) & ~1u; syn.H = std::max(64u, h) & ~1u; syn.S = std::max(16u, syn.H / 5);
         syn.vx = std::max(2.0, syn.W / 80.0); syn.vy = std::max(0.5, syn.H / 240.0); syn.cut = cutAt;
-        D3D11_TEXTURE2D_DESC d{}; d.Width = syn.W; d.Height = syn.H; d.MipLevels = 1; d.ArraySize = 1; d.Format = synHdr ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12; d.SampleDesc = {1, 0};
-        d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(device->CreateTexture2D(&d, nullptr, &synTex))) { std::cout << "no NV12 texture on this device\n"; return 1; }
-        d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        if (FAILED(device->CreateTexture2D(&d, nullptr, &synStaging))) { std::cout << "no NV12 staging texture\n"; return 1; }
+        if (!ownTextures(syn.W, syn.H, synHdr ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12)) return 1;
         if (hudWanted) {
-            hud.W = syn.W; hud.H = syn.H;
-            const auto m = hud.mask();
-            size_t n = 0; for (uint8_t b : m) n += b;
-            if (FILE* fp = _wfopen((outDir / L"mask.raw").wstring().c_str(), L"wb")) { const uint32_t dims[2] = { hud.W, hud.H }; fwrite(dims, 4, 2, fp); fwrite(m.data(), 1, m.size(), fp); fclose(fp); }
+            const size_t n = sceneAt(syn.W, syn.H);
             std::cout << std::format("HUDSCENE {} {}x{} at {} fps (time step 1/{} frame), pan {:.2f},{:.2f} px a frame from frame {:.0f}, overlay pixels {}\n",
                                      hud.name, syn.W, syn.H, 30 * fine, fine, hud.vx, hud.vy, hud.t0, n);
         } else
@@ -742,6 +751,9 @@ int wmain(int argc, wchar_t** argv) {
     dec->get_format = pickD3D11;
     dec->extra_hw_frames = 4;
     if (!codec || avcodec_open2(dec, codec, nullptr) < 0) { std::cout << "no decoder\n"; return 1; }
+    if (const AVPixFmtDescriptor* pd = av_pix_fmt_desc_get(AVPixelFormat(st->codecpar->format)); hudWanted && (!pd || pd->comp[0].depth != 8)) {
+        std::cout << "--scene on file input needs 8-bit NV12\n"; return 2;
+    }
     if (start > 0) av_seek_frame(fmt, -1, int64_t(start * AV_TIME_BASE), AVSEEK_FLAG_BACKWARD);
     pkt = av_packet_alloc();
     decoded = av_frame_alloc();
@@ -760,6 +772,25 @@ int wmain(int argc, wchar_t** argv) {
     };
     std::vector<std::vector<uint8_t>> pictures;   // --prepared
     if (synthetic && prepared) for (uint64_t i = 0; i < maxFrames; ++i) pictures.push_back(drawingOf(i) != i ? pictures.back() : synRgb(i));
+    uint64_t sinceStart = 0;   // file frames decoded from --start on (--keep)
+    auto sceneOnFrame = [&]() {   // --scene on a file: the decoded frame (its whole coded texture) -> staging, the overlay on, -> synTex
+        if (decoded->format != AV_PIX_FMT_D3D11) return false;
+        auto* src = reinterpret_cast<ID3D11Texture2D*>(decoded->data[0]);
+        D3D11_TEXTURE2D_DESC d{}; src->GetDesc(&d);
+        if (!synTex) {
+            if (!ownTextures(d.Width, d.Height, d.Format)) return false;
+            std::cout << std::format("HUDSCENE {} {}x{} on the file's frames, still, keep 1 of {}, overlay pixels {}\n", hud.name,
+                                     decoded->width, decoded->height, keep, sceneAt(uint32_t(decoded->width), uint32_t(decoded->height)));
+        }
+        imm->CopySubresourceRegion(synStaging.Get(), 0, 0, 0, 0, src, UINT(reinterpret_cast<intptr_t>(decoded->data[1])), nullptr);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (FAILED(imm->Map(synStaging.Get(), 0, D3D11_MAP_READ_WRITE, 0, &m))) return false;
+        uint8_t* y = static_cast<uint8_t*>(m.pData);
+        hud.nv12Over(y, y + size_t(m.RowPitch) * d.Height, m.RowPitch, 0);
+        imm->Unmap(synStaging.Get(), 0);
+        imm->CopyResource(synTex.Get(), synStaging.Get());
+        return true;
+    };
     auto decodeNext = [&]() -> bool {   // leaves a D3D11 frame in `decoded` (synthetic: makes the next frame)
         if (synthetic) {
             std::vector<uint8_t> rgb = synIndex < pictures.size() ? std::move(pictures[synIndex]) : synRgb(synIndex);
@@ -778,8 +809,9 @@ int wmain(int argc, wchar_t** argv) {
             if (r == 0) {
                 if (start > 0 && decoded->best_effort_timestamp != AV_NOPTS_VALUE &&
                     decoded->best_effort_timestamp * av_q2d(st->time_base) < start - 0.001) { av_frame_unref(decoded); continue; }
+                if (sinceStart++ % keep) { av_frame_unref(decoded); continue; }   // --keep N
                 decodeMs += msBetween(t, Clock::now()); ++decodedCount;
-                return true;
+                return !hudWanted || sceneOnFrame();
             }
             if (r != AVERROR(EAGAIN) || eof) return false;
             for (;;) {
@@ -809,7 +841,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     si.width = uint32_t(decoded->width); si.height = uint32_t(decoded->height);
     si.format = sw == AV_PIX_FMT_P010 ? PUSHCORE_INPUT_P010 : PUSHCORE_INPUT_NV12;
-    si.fpsNum = st->avg_frame_rate.num; si.fpsDen = st->avg_frame_rate.den ? st->avg_frame_rate.den : 1;
+    si.fpsNum = st->avg_frame_rate.num; si.fpsDen = (st->avg_frame_rate.den ? st->avg_frame_rate.den : 1) * int(keep);
     si.range = decoded->color_range; si.matrix = decoded->colorspace; si.primaries = decoded->color_primaries; si.transfer = decoded->color_trc;
     }
     si.displayHdr = hdrDisplay ? 1 : 0;
@@ -907,6 +939,13 @@ int wmain(int argc, wchar_t** argv) {
         shareNext(1);
     }
     if (swapOpen) { std::cout << (swapNext ? "swap-open: pushcore_swap_next_open(1) around the open\n" : "swap-open: pushcore_swap_next_open missing\n"); if (swapNext) swapNext(1); }
+    int warmRc = 0;   // --warm-reopen: the fast start as the filter calls it at the input connection
+    if (warmWaitMs >= 0) {
+        auto prewarm2 = reinterpret_cast<int (*)(const PushCoreConfig*, const PushCoreSettings*, uint64_t)>(GetProcAddress(dll, "pushcore_prewarm2"));
+        warmRc = prewarm2 ? prewarm2(&cfg, cfg.settings, bestLuid) : -99;
+        std::cout << "WARM prewarm2 rc " << warmRc << " wait " << warmWaitMs << " ms" << std::endl;
+        Sleep(DWORD(warmWaitMs));   // a wait that covers the prewarm's NGX Init lets the prewarm, not the open, build the core
+    }
     PushCore* core = api->open(&cfg, &si, device.Get(), err, sizeof(err));
     if (swapOpen && swapNext) swapNext(0);
     if (twoGraphAt) shareNext(0);
@@ -1190,11 +1229,11 @@ int wmain(int argc, wchar_t** argv) {
                 tm.presentLead100ns = 0; tm.fgLevel = std::max(fgLevelOpt, 0);
                 for (const auto& [at, lv] : fgLevelAt) if (submitted >= at) tm.fgLevel = lv;   // P490: live level schedule
                 for (const auto& [at, pk] : pairKAt) if (submitted >= at) tm.pairMultiplier = uint32_t(pk);   // CAD-4a: per-pair k schedule
-                r = synthetic ? api->submit2(core, synTex.Get(), 0, pts, disc, &tm)
+                r = synTex ? api->submit2(core, synTex.Get(), 0, pts, disc, &tm)
                               : api->submit2(core, reinterpret_cast<ID3D11Texture2D*>(decoded->data[0]), uint32_t(reinterpret_cast<intptr_t>(decoded->data[1])),
                                              pts, disc, &tm);
             } else
-            r = synthetic ? api->submit(core, synTex.Get(), 0, pts, disc)
+            r = synTex ? api->submit(core, synTex.Get(), 0, pts, disc)
                                     : api->submit(core, reinterpret_cast<ID3D11Texture2D*>(decoded->data[0]), uint32_t(reinterpret_cast<intptr_t>(decoded->data[1])),
                                                   pts, disc);
             { const double d = msBetween(t, Clock::now()); submitMs += d; if (submitted && d > submitMax) { submitMax = d; submitMaxAt = submitted; } }
@@ -1401,8 +1440,23 @@ int wmain(int argc, wchar_t** argv) {
     } else if (donor && twoGraphMode == 2) { std::cout << "two-graph: main graph closes first" << std::endl; api->close(core); core = nullptr; api->close(donor); donor = nullptr; std::cout << "two-graph: both closed" << std::endl; }
     if (donor) api->close(donor);
     if (core) api->close(core);
+    bool warmOk = true;
+    if (warmWaitMs >= 0) {   // the second open of this process: what the first kept (NGX core, VideoSuperRes model) must be reused
+        PushCore* again = api->open(&cfg, &si, device.Get(), err, sizeof(err));
+        std::cout << "WARM reopen open " << (again ? "ok" : "FAILED") << std::endl;
+        if (again) api->close(again);
+        std::ifstream log(logFile, std::ios::binary);
+        size_t prewarmed = 0, coreHit = 0, coreInit = 0;
+        for (std::string l; std::getline(log, l);) {
+            prewarmed += l.find("fast start: D3D12 device ready") != std::string::npos;
+            coreHit += l.find("ngx-core-cache") != std::string::npos && l.find("event=hit") != std::string::npos;
+            coreInit += l.find("NGX core initialised and kept for the graph") != std::string::npos;
+        }
+        warmOk = warmRc == PUSHCORE_OK && again && prewarmed >= 1 && coreInit == 1 && coreHit == 2;
+        std::cout << "WARM prewarm done " << prewarmed << "\nWARM NGX core reused " << coreHit << "\nWARM NGX init " << coreInit << "\nWARM " << (warmOk ? "PASS" : "FAIL") << std::endl;
+    }
     av_frame_free(&decoded); av_packet_free(&pkt);
     avcodec_free_context(&dec); av_buffer_unref(&hwdev); avformat_close_input(&fmt);
     CoUninitialize();
-    return pass ? 0 : 1;
+    return pass && warmOk ? 0 : 1;
 }

@@ -19,10 +19,11 @@
 #   win-packaging   winget validate (Setup's SHA-256 from the CI release), Scoop: schema + a real install/uninstall
 #   setup-graph     the x64 Setup silently on windows-2025 and on windows-11-arm (Prism): structure, registration,
 #                   MPC-HC x64 with MPC Video Renderer must create the filter (its log), uninstall
-# win-build makes the filter and pushmpc_vs.dll from this commit; the jobs that install the release take release_run, else the newest run's
-# artifact (skipped with a notice when there is none).
+# win-build makes the filter and pushmpc_vs.dll from this commit; the jobs that install the release take release_run, else this
+# run's own release (jobs all with build_release), else the artifact of a run on this very commit (none: release-artifact fails
+# and they do not run).
 # ==== setup: the one-step Setup per OS
-#   autoplan      Setup's Auto plan and capture mode against simulated GPUs (scripts/test-autoplan.ps1), Windows
+#   autoplan      Setup's Auto plan and capture mode against simulated GPUs (scripts/test-autoplan.ps1; the family per name: tests/setup_family_test.ps1), Windows
 #                 PowerShell 5.1 and PowerShell 7; setup.sh's plan per GPU under sh and dash
 #   release       (dispatch with build_release) the release.yml build of this commit, which makes PushMPC-Setup.exe
 #   win-setup     PushMPC-Setup.exe /S on windows-2025 with players installed from their packages (MPC-HC, VLC, KMPlayer):
@@ -50,14 +51,14 @@ on:
   workflow_dispatch:
     inputs:
       jobs: { description: 'which group', type: choice, options: [players, setup, apps, apps-linux, apps-macos, companion, all], default: players }
-      release_run: { description: 'run id of a release.yml (dry) run to test; empty = players: the newest one that still has its artifact; setup: build_release', default: '' }
+      release_run: { description: 'run id of a release.yml (dry) run to test; empty = this run''s release (setup with build_release), else the one on this commit that still has its artifact', default: '' }
       build_release: { description: 'setup: without release_run, build PushMPC-Setup.exe from this commit (release.yml, about 25 min)', type: boolean, default: true }
-      hook_run: { description: 'apps-linux: run id of a mpv.yml or release.yml run with mpvnative-hook-ubuntu-24.04 (empty = release_run, else the newest one)', default: '' }
+      hook_run: { description: 'apps-linux: run id of a mpv.yml or release.yml run with mpvnative-hook-ubuntu-24.04 (empty = release_run, else this run''s release, else the one on this commit)', default: '' }
   push:
     branches: ['track/**']   # each group names its own below (job pick)
-    paths: ['integrations/**', 'logic/**', 'packaging/**', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/pushmpc-capture.ps1', 'scripts/pm_names.*', 'scripts/pm_players.*', 'scripts/pm_fetch.ps1',
-            'scripts/runtime-pins.json', 'scripts/test-*-install.ps1', 'scripts/test-autoplan.ps1', 'scripts/ci-players.ps1', '.github/workflows/integrations.yml',
-            'app/**', 'schema/**', 'platform/**', 'routes/dshow/src/PushMpcSettings.h', 'engine/include/**', 'engine/include/**', 'cmake/**', 'tests/app_host_test.js', 'scripts/app-webview-pin.json', 'scripts/build-*', 'scripts/cmake-configure.cmd', '.github/actions/apt/**']
+    paths: ['integrations/**', 'logic/**', 'base/**', 'schema/**', 'engine/include/**', 'packaging/**', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/pushmpc-capture.ps1', 'scripts/pm_names.*', 'scripts/pm_gpu.ps1', 'scripts/pm_players.*', 'scripts/pm_fetch.ps1',
+            'scripts/runtime-pins.json', 'scripts/test-*-install.ps1', 'scripts/test-autoplan.ps1', 'tests/setup_family_test.ps1', 'scripts/ci-players.ps1', '.github/workflows/integrations.yml', 'app/updater/**',
+            'app/**', 'platform/**', 'routes/dshow/src/PushMpcSettings.h', 'engine/include/**', 'cmake/**', 'tests/app_host_test.js', 'scripts/app-webview-pin.json', 'scripts/build-*', 'scripts/cmake-configure.cmd', '.github/actions/apt/**', '.github/actions/pushmpc-updater/**']
 
 concurrency:
   # "-run-": the workflows job release calls (vlc-plugin.yml, kodi-addon.yml, mpv.yml) put the caller's name in their own groups.
@@ -93,9 +94,9 @@ jobs:
             for g in players setup apps-linux apps-macos companion; do case $JOBS in all|"$g"|"${g%-*}") echo "$g=true" | tee -a "$GITHUB_OUTPUT";; esac; done
           else
             scripts/ci-changes.sh \
-            'players|push|track/integrations track/integrations-2 track/integrations-3|integrations/** logic/** packaging/** scripts/pushmpc-install.ps1 scripts/pm_install* routes/*/install/** scripts/pm_names.* scripts/pm_players.* scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-*-install.ps1 scripts/ci-players.ps1 .github/workflows/integrations.yml' \
-            'setup|push|track/release-ux|scripts/pushmpc-install.ps1 scripts/pm_install* routes/*/install/** scripts/pushmpc-capture.ps1 scripts/pm_names.* scripts/pm_players.* scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-autoplan.ps1 integrations/linux/setup.sh integrations/linux/tests/setup.tests.sh scripts/ci-players.ps1 .github/workflows/integrations.yml' \
-            'companion|push|track/*|app/* logic/* platform/* routes/dshow/src/PushMpcSettings.h engine/include/* engine/include/* cmake/* schema/* tests/app_host_test.js scripts/app-webview-pin.json scripts/build-* scripts/cmake-configure.cmd'
+            'players|push|track/integrations track/integrations-2 track/integrations-3|integrations/** logic/** base/** schema/** engine/include/pushmpc/pm_names* engine/include/pushmpc/pm_players.h engine/include/pushmpc/pm_components.h engine/include/pushmpc/pushcore_abi.h packaging/** scripts/pushmpc-install.ps1 scripts/pm_install* routes/*/install/** scripts/pm_names.* scripts/pm_players.* scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-*-install.ps1 scripts/ci-players.ps1 .github/workflows/integrations.yml' \
+            'setup|push|track/release-ux|scripts/pushmpc-install.ps1 scripts/pm_install* routes/*/install/** scripts/pushmpc-capture.ps1 scripts/pm_names.* scripts/pm_gpu.ps1 scripts/pm_players.* scripts/pm_fetch.ps1 scripts/runtime-pins.json scripts/test-autoplan.ps1 tests/setup_family_test.ps1 app/updater/** logic/components/** schema/components.json schema/gpu.json integrations/linux/setup.sh integrations/linux/tests/setup.tests.sh scripts/ci-players.ps1 .github/actions/pushmpc-updater/** .github/workflows/integrations.yml' \
+            'companion|push|track/*|app/* logic/* base/* platform/* routes/dshow/src/PushMpcSettings.h engine/include/* engine/include/* cmake/* schema/* tests/app_host_test.js scripts/app-webview-pin.json scripts/build-* scripts/cmake-configure.cmd'
           fi
 
   # ---------------------------------------------------------------------------------------------------- the companion app
@@ -160,21 +161,30 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: t4-windows-bits, path: '${{ runner.temp }}/bits' }
 
-  # the run with the release artifact (Setup and the release zips): the given one, else the newest that still has it (this branch first)
+  # the one resolver of the release run every job that takes a release artifact reads: given = release_run, else this run when its
+  # job release ran; run = given, else the one on this commit (players and setup; none fails here). apps-linux reads given only
+  # (its hook may come from a mpv.yml run). Its users name their condition: a skipped release would skip them
   release-artifact:
-    needs: pick
-    if: needs.pick.outputs.players == 'true'
+    needs: [pick, release]
+    if: ${{ !cancelled() && (needs.pick.outputs.players == 'true' || (github.event_name == 'workflow_dispatch' && (needs.pick.outputs.setup == 'true' || needs.pick.outputs.apps-linux == 'true'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      given: ${{ steps.r.outputs.given }}
       run: ${{ steps.r.outputs.run }}
     steps:
       - uses: actions/checkout@v4
       - id: r
         env:
           GH_TOKEN: ${{ github.token }}
-          GIVEN: ${{ inputs.release_run }}
-        run: bash scripts/ci-find-artifact.sh pushmpc-release "$GIVEN"
+          RELEASE_RUN: ${{ inputs.release_run }}
+          RELEASE: ${{ needs.release.result }}
+          THIS_RUN: ${{ github.run_id }}
+          LOOKUP: ${{ needs.pick.outputs.players == 'true' || needs.pick.outputs.setup == 'true' }}
+        run: |
+          given=$RELEASE_RUN; [ -n "$given" ] || [ "$RELEASE" = skipped ] || given=$THIS_RUN
+          echo "given=$given" >> "$GITHUB_OUTPUT"
+          [ "$LOOKUP" != true ] || bash scripts/ci-find-artifact.sh pushmpc-release "$given"
 
   win-writers:
     needs: pick
@@ -747,7 +757,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get install -y -qq dash >/dev/null
+      - { uses: ./.github/actions/apt, with: { packages: dash lua5.4, recommends: true } }
       - name: install.sh (fake HOME, stub players) under sh and dash
         run: |
           sh integrations/linux/tests/install.tests.sh
@@ -762,7 +772,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          sudo apt-get install -y -qq lua5.4 >/dev/null
           n=$(git ls-files '*.lua' | wc -l); [ "$n" -gt 0 ] || { echo "::error::no tracked .lua files found"; exit 1; }
           rc=0; while IFS= read -r f; do luac5.4 -p "$f" || { echo "::error file=$f::luac5.4 -p failed"; rc=1; }; done < <(git ls-files '*.lua')
           echo "luac5.4 -p: $n files checked"; exit $rc
@@ -1110,7 +1119,7 @@ jobs:
         with: { name: t4-linux-x86_64, path: dist }
       - uses: actions/cache@v4
         with: { path: ~/.local/share/flatpak, key: flatpak-io.mpv.Mpv-v1 }
-      - { uses: ./.github/actions/apt, timeout-minutes: 8, with: { packages: mpv flatpak ffmpeg, recommends: true } }
+      - { uses: ./.github/actions/apt, timeout-minutes: 8, with: { packages: mpv flatpak ffmpeg xvfb libgl1-mesa-dri libegl-mesa0 mesa-vulkan-drivers, recommends: true } }
       - name: Ubuntu's mpv (no VapourSynth expected), flatpak, test clip
         timeout-minutes: 8
         run: |
@@ -1138,7 +1147,6 @@ jobs:
         timeout-minutes: 8
         run: |
           set -eu
-          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libegl-mesa0 mesa-vulkan-drivers >/dev/null
           python3 integrations/mpv/make-shaders.py /tmp/shaders
           ls -la /tmp/shaders
           cat > /tmp/passes.lua <<'LUA'
@@ -1260,8 +1268,8 @@ jobs:
 
   # ---------------------------------------------------------------------------------------------------- packaging, ARM64
   win-packaging:
-    needs: release-artifact
-    if: needs.release-artifact.outputs.run != ''
+    needs: [pick, release-artifact]
+    if: ${{ !cancelled() && needs.pick.outputs.players == 'true' && needs.release-artifact.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 30
     defaults: { run: { shell: pwsh } }
@@ -1312,7 +1320,7 @@ jobs:
   # the x64 Setup silently on x64 (baseline) and on ARM64 under Prism, then MPC-HC x64 with MPC Video Renderer on WARP
   setup-graph:
     needs: [release-artifact, win-build]
-    if: needs.release-artifact.outputs.run != ''
+    if: ${{ !cancelled() && needs.release-artifact.result == 'success' && needs.win-build.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1455,8 +1463,8 @@ jobs:
   # settings diff is kept (artifact dshow-players-logs): the format for Setup's entry. Gating: the filter plays with EVR and MPC VR,
   # and MPC-BE creates it.
   dshow-players:
-    needs: release-artifact
-    if: needs.release-artifact.outputs.run != ''
+    needs: [pick, release-artifact]
+    if: ${{ !cancelled() && needs.pick.outputs.players == 'true' && needs.release-artifact.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 45
     defaults: { run: { shell: pwsh } }
@@ -1581,17 +1589,25 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: The component engine Setup reads (PushMpcUpdater.exe --components plan)
+        uses: ./.github/actions/pushmpc-updater
+      - name: Setup's GPU family per adapter name (the one table, as the core)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/setup_family_test.ps1 -UpdaterExe $env:UPD
+      - name: Setup's GPU family per adapter name (PowerShell 7)
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/setup_family_test.ps1 -UpdaterExe $env:UPD
       - name: Auto plan and capture mode (Windows PowerShell 5.1)
         shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-autoplan.ps1
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-autoplan.ps1 -UpdaterExe $env:UPD
       - name: Auto plan and capture mode (PowerShell 7)
         shell: pwsh
-        run: pwsh -NoProfile -File scripts/test-autoplan.ps1
+        run: pwsh -NoProfile -File scripts/test-autoplan.ps1 -UpdaterExe $env:UPD
       - name: The runner's own adapter
         shell: pwsh
         run: |
           $d = "$env:RUNNER_TEMP\ap"; New-Item -ItemType Directory $d -Force | Out-Null
-          pwsh -NoProfile -File scripts/pushmpc-install.ps1 autoplan -InstallDir $d | Tee-Object "$env:RUNNER_TEMP\ap.txt"
+          pwsh -NoProfile -File scripts/pushmpc-install.ps1 autoplan -InstallDir $d -UpdaterExe $env:UPD | Tee-Object "$env:RUNNER_TEMP\ap.txt"
           @('## autoplan (runner adapter)', '', '```') + (Get-Content "$env:RUNNER_TEMP\ap.txt") + @('```') -join "`n" >> $env:GITHUB_STEP_SUMMARY
 
   setup-sh:
@@ -1601,7 +1617,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get install -y -qq dash >/dev/null
+      - { uses: ./.github/actions/apt, with: { packages: dash, recommends: true } }
       - name: setup.sh plan per GPU (sh and dash)
         run: |
           sh integrations/linux/tests/setup.tests.sh
@@ -1618,8 +1634,8 @@ jobs:
       contents: write
 
   win-setup:
-    needs: [autoplan, release]
-    if: always() && github.event_name == 'workflow_dispatch' && needs.autoplan.result == 'success' && (needs.release.result == 'success' || needs.release.result == 'failure' || inputs.release_run != '')
+    needs: [autoplan, release-artifact]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.autoplan.result == 'success' && needs.release-artifact.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 70
     defaults: { run: { shell: pwsh } }
@@ -1631,7 +1647,7 @@ jobs:
         with:
           name: pushmpc-release
           path: '${{ runner.temp }}/release'
-          run-id: '${{ inputs.release_run || github.run_id }}'
+          run-id: '${{ needs.release-artifact.outputs.run }}'
           github-token: '${{ github.token }}'
       - name: Players from their packages (MPC-HC's installer, VLC and KMPlayer from Chocolatey)
         timeout-minutes: 15
@@ -1796,10 +1812,10 @@ jobs:
       # on WARP, which must say "pushcore" in its log line; the real core goes back right after
       - uses: actions/download-artifact@v4
         continue-on-error: true
-        with: { name: bridge-win64, path: '${{ runner.temp }}/bridge', run-id: '${{ inputs.release_run || github.run_id }}', github-token: '${{ github.token }}' }
+        with: { name: bridge-win64, path: '${{ runner.temp }}/bridge', run-id: '${{ needs.release-artifact.outputs.run }}', github-token: '${{ github.token }}' }
       - uses: actions/download-artifact@v4
         continue-on-error: true
-        with: { name: clips, path: '${{ runner.temp }}/vlcclips', run-id: '${{ inputs.release_run || github.run_id }}', github-token: '${{ github.token }}' }
+        with: { name: clips, path: '${{ runner.temp }}/vlcclips', run-id: '${{ needs.release-artifact.outputs.run }}', github-token: '${{ github.token }}' }
       - name: VLC on pushcore (stub core, WARP) and PushMPC's Direct3D 11 output, from Setup's install
         timeout-minutes: 10
         run: |
@@ -2022,8 +2038,8 @@ jobs:
   # vendor, the "graphics card changed" log line, gpu-vendor's plan row, the FSR self-test value. The runner has no GPU: PUSHMPC_TEST_GPU
   # stands in for the adapter as in win-setup.
   win-vendor-swap:
-    needs: [autoplan, release]
-    if: always() && github.event_name == 'workflow_dispatch' && needs.autoplan.result == 'success' && (needs.release.result == 'success' || needs.release.result == 'failure' || inputs.release_run != '')
+    needs: [autoplan, release-artifact]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.autoplan.result == 'success' && needs.release-artifact.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 60
     defaults: { run: { shell: pwsh } }
@@ -2034,7 +2050,7 @@ jobs:
         with:
           name: pushmpc-release
           path: '${{ runner.temp }}/release'
-          run-id: '${{ inputs.release_run || github.run_id }}'
+          run-id: '${{ needs.release-artifact.outputs.run }}'
           github-token: '${{ github.token }}'
       - name: Setup /S on a simulated RTX 4090 (NVIDIA's runtime package)
         timeout-minutes: 25
@@ -2104,10 +2120,10 @@ jobs:
         with: { name: win-vendor-swap-logs, path: "${{ runner.temp }}/*.txt\n${{ runner.temp }}/swap-logs" }
 
   # with the release build (dispatch) its native hook goes into the tarball: Arch's mpv then takes the hook route; a
-  # push run tests the VapourSynth route
+  # push run tests the VapourSynth route; a dispatch needs the resolved release (none: skipped, the run is red at the resolver)
   linux-setup:
-    needs: [pick, release]
-    if: always() && needs.pick.outputs.setup == 'true' && needs.release.result != 'cancelled'
+    needs: [pick, release-artifact]
+    if: ${{ !cancelled() && needs.pick.outputs.setup == 'true' && (github.event_name != 'workflow_dispatch' || needs.release-artifact.result == 'success') }}
     runs-on: ubuntu-24.04
     container: archlinux:latest
     timeout-minutes: 80   # ncnn from source on a cold machine
@@ -2116,20 +2132,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        if: github.event_name == 'workflow_dispatch'
-        continue-on-error: true
+        if: needs.release-artifact.outputs.run != ''
         with:
           name: pushmpc-kodi-Linux
           path: /tmp/kodi-art
-          run-id: '${{ inputs.release_run || github.run_id }}'
+          run-id: '${{ needs.release-artifact.outputs.run }}'
           github-token: '${{ github.token }}'
       - uses: actions/download-artifact@v4
-        if: github.event_name == 'workflow_dispatch'
-        continue-on-error: true
+        if: needs.release-artifact.outputs.run != ''
         with:
           name: mpvnative-hook-ubuntu-24.04
           path: /tmp/mpvnative-art
-          run-id: '${{ inputs.release_run || github.run_id }}'
+          run-id: '${{ needs.release-artifact.outputs.run }}'
           github-token: '${{ github.token }}'
       - uses: actions/cache@v4
         with: { path: /var/cache/pacman/pkg, key: arch-pkg-ux-v1 }
@@ -2245,8 +2259,8 @@ jobs:
 
   # ---------------------------------------------------------------------------------------------------- apps
   apps-linux:
-    needs: pick
-    if: needs.pick.outputs.apps-linux == 'true'
+    needs: [pick, release-artifact]
+    if: ${{ !cancelled() && needs.pick.outputs.apps-linux == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -2256,8 +2270,8 @@ jobs:
       - id: hook
         env:
           GH_TOKEN: ${{ github.token }}
-          GIVEN: ${{ inputs.hook_run || inputs.release_run }}
-        run: bash scripts/ci-find-artifact.sh mpvnative-hook-ubuntu-24.04 "$GIVEN" required
+          GIVEN: ${{ inputs.hook_run || needs.release-artifact.outputs.given }}
+        run: bash scripts/ci-find-artifact.sh mpvnative-hook-ubuntu-24.04 "$GIVEN"
       - uses: actions/download-artifact@v4
         with: { name: mpvnative-hook-ubuntu-24.04, path: '${{ runner.temp }}/h', run-id: '${{ steps.hook.outputs.run }}', github-token: '${{ github.token }}' }
       - name: The libavfilter builds carry the layout probe (the hook built below refuses builds without it)

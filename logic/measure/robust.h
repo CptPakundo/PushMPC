@@ -3,6 +3,7 @@
 // No policy numbers live here: the quantile level and any k are arguments supplied by the caller's policy input.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <vector>
 
@@ -20,6 +21,20 @@ inline double quantile(std::vector<double> v, double q) {
     return v[lo] + (h - double(lo)) * (v[hi] - v[lo]);
 }
 inline double median(const std::vector<double>& v) { return quantile(v, 0.5); }
+
+// A seed measurement (CPU and GPU calibration): one untimed warm-up, then per column the median of n timed samples.
+// sample(s) fills one sample's columns; false = the run failed (no seed). cold: the warm-up's columns (logged only).
+template <size_t M, class Sample> bool WarmMedian(int n, Sample&& sample, std::array<double, M>& out, std::array<double, M>* cold = nullptr) {
+    std::array<std::vector<double>, M> v;
+    for (int r = 0; r <= n; ++r) {
+        std::array<double, M> s{};
+        if (!sample(s)) return false;
+        if (r == 0 && cold) *cold = s;
+        if (r > 0) for (size_t i = 0; i < M; ++i) v[i].push_back(s[i]);
+    }
+    for (size_t i = 0; i < M; ++i) out[i] = median(v[i]);
+    return true;
+}
 
 // Median absolute deviation, scaled to the normal sigma (1.4826 = 1 / Phi^-1(3/4), a definition, not a tuning value).
 inline double mad(const std::vector<double>& v) {

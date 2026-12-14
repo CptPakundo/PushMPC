@@ -6,7 +6,7 @@
 //   nvl      pmvs::nvl::Decide (engines/nvidia-linux/nvl_auto.h), the Linux NVIDIA backend: GPU class x source
 //            fps x display Hz x source height x VRR x preset x HDR case, plus a settings sub-grid. The cost input is the
 //            card factor of the GPU row (CardFactor of its name), as the engine feeds it.
-//   portable pmvs::DecidePortableK (routes/vapoursynth/src/backend.h), the CPU / Vulkan engines' multiplier: source fps x display Hz
+//   portable pm::DecidePortable (logic/auto/portable_k.h), the CPU / Vulkan engines' multiplier: source fps x display Hz
 //            x source height x (motion ms, generated-frame ms) x VRR (1 on, 0 off, -1 unknown) x GPU engine, plus the
 //            fixed and off settings.
 //   pmml     pmml::choose() (pmml/src/autobench.cpp), the ML engines' pick from measured candidate costs: candidate set x cost
@@ -81,7 +81,7 @@ LOGIC_MODULE(portable) {
     struct Cost { const char* id; double me, gen; };
     const Cost kCosts[] = { { "c2+1", 2, 1 }, { "c6+3", 6, 3 }, { "c15+8", 15, 8 } };   // motion ms + ms per generated frame
     auto row = [&](int smoother, double fps, double hz, int h, const Cost& c, int vrr, bool gpu) {
-        const pmvs::PortableK r = pmvs::DecidePortableK(smoother, fps, hz, h, c.me, c.gen, gpu, -1, vrr);
+        const pm::PortablePlan r = pm::DecidePortable({ smoother, fps, hz, h, vrr, gpu, -1, false, c.me, c.gen });
         t += "s" + std::to_string(smoother) + "/" + Num(fps) + "/" + Num(hz) + "/" + std::to_string(h) + "/" + c.id + "/vrr" + std::to_string(vrr) +
              (gpu ? "/gpu," : "/cpu,") + std::to_string(r.k) + "\n";
     };
@@ -89,6 +89,12 @@ LOGIC_MODULE(portable) {
         row(0, fps, hz, h, c, vrr, gpu);
     for (int sm : { 1, 4, 20 }) for (double fps : { 23.976, 59.94 }) for (int gpu = 0; gpu < 2; ++gpu) row(sm, fps, 240, 2160, kCosts[2], -1, gpu);
     logic_test::Golden(lt_counts_, t, __FILE__, "portable_grid", "PM_PORTABLE_GRID_REF", __LINE__, 3);
+    // Enable = 0: the Off plan, and the display probe never runs (nothing runs while PushMPC is off); on, it runs once
+    struct Probe { int calls = 0; int operator()(int) { ++calls; return 1; } } off, on;
+    const pm::PortablePlan p = pm::DecidePortable(pm::PortableFactsFor(false, 0, 23.976, 240, 2160, 1, true, 0, 2, 1, off));
+    pm::PortableFactsFor(true, 0, 23.976, 240, 2160, 1, true, 0, 2, 1, on);
+    CHECK_EQ(off.calls, 0); CHECK_EQ(on.calls, 1); CHECK(p.mode == pm::PortablePlan::Off); CHECK_EQ(p.k, 1);
+    CHECK_EQ(p.costMs, 0.0); CHECK_EQ(p.budgetMs, 0.0); CHECK_EQ(p.why, std::string("PushMPC is off (Enable = 0)"));
 }
 
 LOGIC_MODULE(pmml) {

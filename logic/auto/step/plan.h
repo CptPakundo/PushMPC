@@ -35,14 +35,14 @@ inline constexpr double kLadderMultHoldClearMs = 2500.0;   // > two Auto ticks (
 // suppress = no latch and no "seen" until Auto has read ask 0 once (Active or not). (b): the clear clock runs only while Active (not
 // Active: frozen, nothing latches; clearNow and the ask-0 read still apply)
 struct LadderMultHold { int latched = 0, askSeen = 0; double lastAskMs = 0.0; bool suppress = false; };
-inline LadderMultHold LadderMultHoldTick(LadderMultHold h, int ask, bool pending, int runMult, double nowMs, bool clearNow = false, bool active = true)
+inline LadderMultHold LadderMultHoldTick(LadderMultHold h, WalkPolicy p, int ask, bool pending, int runMult, double nowMs, bool clearNow = false, bool active = true)
 {
     if (clearNow) { h = {}; h.suppress = true; }
     if (ask <= 0) h.suppress = false;
     if (!active) { if (h.askSeen > 0) h.lastAskMs = nowMs; return h; }
     if (h.suppress) return h;
     if (ask > 0) {
-        if (pending && ask > h.askSeen && runMult >= 2) h.latched = runMult;
+        if (pending && LadderDeeper(policy::OrderOf(p.v), ask, h.askSeen) && runMult >= 2) h.latched = runMult;   // S16: raised = deeper
         h.askSeen = ask;   // a give-up's lower code is seen (no re-latch); a later raise above it re-latches
         h.lastAskMs = nowMs;
     } else if (h.askSeen > 0 && nowMs - h.lastAskMs >= kLadderMultHoldClearMs) h = {};
@@ -56,6 +56,7 @@ inline int LadderMultHoldCap(int resolved, const LadderMultHold& h)
 // swap rungs (VSR level down, anime upscaler -> RTX VSR) run only behind an active live rung that has held >= 10 s, never during
 // a swap and never within 3 s of a retire (P450 guard b). msSinceRetire < 0 = no retire yet
 inline constexpr double kSwapBehindLiveMs = 10000.0, kSwapAfterRetireMs = 3000.0;
+// a15d: settle behind a live rung is a stepper mechanism (like the bridge); the order of record is the policy's down list
 inline bool SwapRungAllowed(bool liveRungOn, double msLiveRungOn, bool swapping, double msSinceRetire)
 {
     return liveRungOn && msLiveRungOn >= kSwapBehindLiveMs && !swapping && (msSinceRetire < 0 || msSinceRetire >= kSwapAfterRetireMs);
@@ -97,15 +98,16 @@ inline LiveAccum LiveRungAccum(LiveAccum a, bool liveOn, double dtMs, bool newGr
     else { a.offMs += dt; if (a.offMs >= kLiveGapResetMs) a.onMs = 0.0; }
     return a;
 }
-// P676 (B1): the FG ladder's next per-frame-cost step. base = Auto's plan this tick; trial(k) = Decide under Running.ladderUpCap k
-// with the multiplier capped at the running one. The smallest code in (taken, kLadderUpCapMax] whose plan keeps the multiplier,
-// the FG method and quality and costs strictly less; 0 = no cheaper graph at this multiplier (pinned values ignore the cap, so a
-// pinned upscaler gives the same plan -> 0)
-// P809: a pinned upscaler with Auto's deband on goes 0 -> 5 directly (codes 1-4 change nothing there); correct, no extra rule
-template <class Trial> inline int LadderUpCapNext(const Choice& base, int taken, Trial&& trial)
+// P676 (B1) / a15: the FG ladder's next per-frame-cost step = the policy's next down edge among its rungs (S10: from the data), from
+// the tiers the taken code holds; the walk keeps the half type (the running multiplier) and the other down types as facts. base = Auto's
+// plan this tick; trial(k) = Decide under Running.ladderUpCap k with the multiplier capped at the running one: an edge saves what
+// its code's plan saves when it keeps the multiplier, the FG method and quality (else nothing: passed through, P809 0 -> 5).
+// 0 = no cheaper graph at this multiplier (pinned values ignore the cap, so a pinned upscaler gives the same plan -> 0)
+// S15: the walk is the order's state table (../ladder.h): its next states down from the taken one, in order
+template <class Trial> inline int LadderCostNext(const LadderOrder& o, const Choice& base, int taken, Trial&& trial)
 {
-    if (base.multiplier < 2) return 0;
-    for (int k = std::max(0, taken) + 1; k <= kLadderUpCapMax; ++k) {
+    if (base.multiplier < 2 || !o.ok) return 0;
+    for (int k = LadderDown(o, taken); k > 0; k = LadderDown(o, k)) {
         const Choice t = trial(k);
         if (t.multiplier == base.multiplier && t.fgMethod == base.fgMethod && t.fgQuality == base.fgQuality && t.predictedMs < base.predictedMs - 1e-6) return k;
     }
@@ -132,7 +134,8 @@ struct PlanFacts {
     bool dropped, swapOpen, holdClear; int heldAsk;
     bool active; uint32_t fgRun; bool rung2Avail; const PushCoreSettings& applied;   // State's facts (types.h)
 };
-struct PlanIn { const Settings& s; const Source& src; const Display& d; const Costs& costs; const Gpu& g; };   // s.autoCap = the delivery cap
+struct PlanIn { const Settings& s; const Source& src; const Display& d; const Costs& costs; const Gpu& g;   // s.autoCap = the delivery cap
+                WalkPolicy walk; };   // S18 (DR-P1 P3): the handle the plan walks and the tick publishes with its code (no default: every caller names it)
 struct PlanOut {
     Choice choice; Settings asked; Running run;   // Decide's answer, the settings copy it saw (the hold in its cap), the Running it saw
     int runK = 0, costNext = 0;                   // the applied ask's graph k; the next cost code to publish (0 = none)
@@ -159,7 +162,7 @@ inline PlanOut PlanTick(PlanState& st, const PlanFacts& f, const PlanIn& in)
     // P707: the multiplier hold, latched at the ask; CAD-17: the running k = the applied ask's graph k. P713: Active gates the latch + clock
     o.runK = int(f.applied.multiplier);
     const int hw = st.hold.latched;
-    st.hold = LadderMultHoldTick(st.hold, f.costAsk, f.costPending, o.runK, TickMs(f.q, f.freq), f.holdClear, f.active);
+    st.hold = LadderMultHoldTick(st.hold, in.walk, f.costAsk, f.costPending, o.runK, TickMs(f.q, f.freq), f.holdClear, f.active);
     o.holdMoved = st.hold.latched != hw;
     // CAD-22: one trial with the delivery cap and the hold but no ladder cap: does the half's lift fit (a k above the cap on Auto's
     // measured costs). The trial's swap verdict (P640 4) is gone: since CAD-24 it could not move the cap while a graph plays (counted)
@@ -177,7 +180,7 @@ inline PlanOut PlanTick(PlanState& st, const PlanFacts& f, const PlanIn& in)
     // code while any swap is open or the latch's own rebuild is asked; CAD-16: graph k against the running k
     if (LadderCostStepOpen(f.active, o.runK, GraphMultOf(o.choice), st.latch, st.askQ != 0, f.swapOpen)) {
         Settings ts = in.s; ts.autoCap = o.runK;
-        o.costNext = LadderUpCapNext(o.choice, f.costAsk, [&](int k) { Running rt = o.run; rt.ladderUpCap = k; return Decide(ts, in.src, in.d, in.costs, in.g, rt); });
+        o.costNext = LadderCostNext(policy::OrderOf(in.walk.v), o.choice, f.costAsk, [&](int k) { Running rt = o.run; rt.ladderUpCap = k; return Decide(ts, in.src, in.d, in.costs, in.g, rt); });
     }
     return o;
 }

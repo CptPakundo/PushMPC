@@ -63,10 +63,12 @@ private:
 };
 
 // What is wrong with one frame's spans ("" = nothing): each lies inside the frame's time, and two on one queue follow each other
-// unless one is the other's parent in the table and holds it. Spans of different queues may overlap: that is the GPU at work twice.
+// unless one is the other's parent (or its parent's parent...) in the table and holds it. Spans of different queues may overlap: that is the GPU at work twice.
 inline const char* SpanFault(const PushCoreStageSpan* s, uint32_t n, int64_t submit, int64_t seen, double error100) {
     const auto inside = [](const PushCoreStageSpan& child, const PushCoreStageSpan& parent) {
-        return stagecost::kStages[child.stage].parent == int(parent.stage) && child.begin100ns >= parent.begin100ns && child.end100ns <= parent.end100ns;
+        int p = stagecost::kStages[child.stage].parent;
+        while (p >= 0 && p != int(parent.stage)) p = stagecost::kStages[p].parent;
+        return p >= 0 && child.begin100ns >= parent.begin100ns && child.end100ns <= parent.end100ns;
     };
     for (uint32_t i = 0; i < n; ++i) {
         if (s[i].stage >= uint32_t(stagecost::Count) || s[i].end100ns < s[i].begin100ns) return "no span";

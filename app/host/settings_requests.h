@@ -1,6 +1,6 @@
 // The settings requests of the bridge (bridge.h): read the page's rows, write one of them. Names, words, ranges and labels come from the
 // generated settings table (logic/settings/settings_table.h); the values go through the platform's existing store only:
-// Store = { Settings type; Load(); Update(fn) -> StoreSave; Follow(now, was) } (store_win.h). A write changes one member of what
+// Store = { Settings type; Load(); Update(fn) -> StoreSave; Follow(now, was); Gpu() -> AppGpu } (store_win.h). A write changes one member of what
 // is stored at that moment; a value the store does not give back as asked is undone by it and refused here.
 #pragma once
 #include <charconv>
@@ -10,6 +10,7 @@
 #include <type_traits>
 #include <vector>
 #include "../../logic/auto/anime_sr.h"   // the anime models: the one list, plain data
+#include "../../logic/auto/policy_set.h"   // S12: the Auto policies (the preset row's list)
 #include "../../logic/settings/stored.h"
 #include "../../platform/os/writer_lock.h"   // StoreSave
 #include "bridge.h"
@@ -44,19 +45,26 @@ inline std::optional<double> ValueOf(const Desc& d, const std::string& w)
     return v;
 }
 
-// the words a text row takes beside the table's own, from the list its users read: the stored id and the text to show
+// the words a text row takes beside the table's own, from the list its users read: the stored id and the text to show; *tip = the
+// list's one sentence the row's tooltip adds ("" = none; S22: the preset list's is the menu's own, policy_set.h MenuTip)
 struct Listed { std::string id, text; };
-inline std::vector<Listed> ListOf(const Desc& d)
+inline std::vector<Listed> ListOf(const Desc& d, std::string* tip = nullptr)
 {
     const auto ascii = [](std::wstring_view w) { std::string s; for (wchar_t c : w) s += char(c); return s; };
     std::vector<Listed> l;
     switch (d.list) {
     case settings::List::AnimeModel: for (int i = 0; i < kAnimeSrModels; ++i) l.push_back({ ascii(AnimeSrModel(i).id), ascii(AnimeSrModel(i).label) }); break;
+    case settings::List::Policy: {   // S12: the loaded Auto policy set's listed entries (policy_set.h); the app's own list and files are P6
+        const std::vector<policy::MenuItem> menu = policy::Menu(); if (tip) *tip = policy::MenuTip(menu);
+        for (const policy::MenuItem& m : menu) if (!wire::FindWord(d.words, d.nWords, std::string_view(m.e->id))) l.push_back({ m.e->id, m.label }); break; }
     case settings::List::HdrCurve:   // not on the page (its page column)
     case settings::List::None: break;
     }
     return l;
 }
+
+// the GPU the page's words may depend on: measured = the player's answer (ruling D12-1 (b)), else the adapter read's seed
+struct AppGpu { std::wstring name; uint32_t family = 0; bool measured = false; };
 
 template <class Store> Reply SettingsRead(const JValue&)
 {
@@ -65,16 +73,18 @@ template <class Store> Reply SettingsRead(const JValue&)
     for (int i = 0; i < settings::kCount; ++i) {
         const Desc& d = settings::kTable[i];
         if (!OnPage(d)) continue;
-        std::string words, texts;
+        std::string words, texts, tip = d.tip, more;
         for (int w = 0; w < d.nWords; ++w) if (!d.words[w].means) words += (words.empty() ? "" : ",") + Text(d.words[w].word);
-        for (const Listed& l : ListOf(d)) { words += "," + Text(l.id); texts += (texts.empty() ? "" : ",") + Text(l.id) + ":" + Text(l.text); }
+        for (const Listed& l : ListOf(d, &more)) { words += "," + Text(l.id); texts += (texts.empty() ? "" : ",") + Text(l.id) + ":" + Text(l.text); }
+        if (!more.empty()) tip += " " + more;
         settings::Visit(s, i, [&](auto& m) {
-            o += std::string(o.back() == '[' ? "" : ",") + "{\"key\":" + Text(d.key) + ",\"label\":" + Text(d.label) + ",\"tip\":" + Text(d.tip)
+            o += std::string(o.back() == '[' ? "" : ",") + "{\"key\":" + Text(d.key) + ",\"label\":" + Text(d.label) + ",\"tip\":" + Text(tip)
                + ",\"value\":" + Text(WordOf(d, m)) + ",\"default\":" + Text(d.def) + ",\"words\":[" + words + "]" + (texts.empty() ? "" : ",\"texts\":{" + texts + "}")
                + (d.ranged ? std::format(",\"range\":[{},{}]", d.lo, d.hi) : "") + "}";
         });
     }
-    return { o + "]}" };
+    const AppGpu g = Store::Gpu();
+    return { o + "],\"gpu\":{\"name\":" + Text(stored::Bytes(g.name)) + std::format(",\"family\":{},\"measured\":{}}}}}", g.family, g.measured) };
 }
 
 // the one write of a row (the page's, the calibration mode's): value = a word or number, as text -> {"key","value" as stored now,"changed"}
@@ -90,7 +100,7 @@ template <class Store> Reply WriteRow(int row, const std::string& value)
         const typename Store::Settings was = now;
         settings::Visit(now, row, [&](auto& m) {
             using M = std::remove_reference_t<decltype(m)>;
-            if constexpr (requires { m.empty(); }) { m.clear(); if (listed) m.assign(value.begin(), value.end()); }   // the table's words all mean "none"
+            if constexpr (requires { m.empty(); }) { m.clear(); stored::ReadValue(d, stored::Value{ stored::Wide(value) }, m, stored::kIni); }   // S12: the one text reader (a word = none or itself)
             else if constexpr (std::is_enum_v<M>) m = M(int(*v));
             else if constexpr (std::is_same_v<M, bool>) m = *v != 0;
             else m = M(*v);

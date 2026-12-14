@@ -7,14 +7,14 @@
 #include "pushmpc/dlssg_route.h"   // RTX 30: Transfusion or the port, per open, from the stored per-backend record
 #include "pushmpc/unlocks.h"   // T5b: off switches and self-test results of the vendor unlocks
 #include "engine/src/PushCoreAnimeSr.h"    // anime upscalers (srMethod PMML) through pmml in the RTX VSR slot
-#include "engine/src/PushCoreEabi.h"       // E-ABI: the extMask block -> engine values (eabi_settings.h, also checked in auto_test)
-#include "engine/src/PushCoreHdrOut.h"     // PASS-5: the curve record in force + the published output HDR info (one lock)
+#include "engine/src/playback_shape.h"   // the multiplier and the colour mode that play (E-ABI values, the output HDR info)
 #include "engine/src/StageCost.h"          // GPU ms per stage (PushCoreStats stage block, the "stage cost" log line)
 #include "logic/auto/motion.h"   // the motion-provider rule (Decide): which optical flow serves this graph
 #include "engine/src/graph_spans.h"   // when each stage of a source frame ran (PushCoreStats span block), and the timers
 #include <atomic>
 #include <cstdlib>
 #include <deque>
+#include <format>
 #include <map>
 #include <optional>
 #include <string>
@@ -57,6 +57,8 @@ struct RunningMethods {
     std::shared_ptr<pushmpc::AnimeSr> animeSr;
 #endif
     bool animeSrFailed = false;
+    bool srXessFailed = false;              // XeSS SR did not start in this instance: FSR from then on
+    bool xessSrOn = false;                  // XeSS SR runs in the graph built last
     uint32_t builtAnimeSr = ~0u;
     bool fgFellBack = false, cutGuardOn = false;
     uint64_t cutBase = 0;                    // cuts of graphs torn down (the guard's count restarts with each graph)
@@ -67,17 +69,6 @@ struct RunningMethods {
     std::string fgNote;
     uint32_t family = PUSHCORE_FAMILY_UNKNOWN;
     bool nvidiaFlow = false;   // nvidiaFlowFact(...).usable() for this adapter, set once at open: the motion rule's hardware fact
-};
-
-// the multiplier and the colour mode that play
-struct PlaybackShape {
-    uint32_t multiplier = 1;              // outputs per source frame (what the renderer paces by)
-    uint32_t graphMultiplier = 1;         // the graph's built multiplier (> multiplier only with held-frame re-timing)
-    uint32_t retimeK = 0;                 // buildFromPushMpc: multiplier when the graph is built larger for re-timing
-    pushmpc::eabi::Resolved eabi;         // buildFromPushMpc: the E-ABI values of this graph (mask 0 = none applied)
-    bool fg = false;
-    bool hdrIn = false, hdrOut = false;
-    pushmpc::hdrout::State hdrInfo;   // HDRC-2 curve record (Batch::curve stamps its k) + PASS-4 output HDR info: PushCoreHdrOut.h
 };
 
 // what was given to the graph and what it costs: admission decides from it
@@ -95,6 +86,7 @@ struct AdmissionState {
     std::map<uint64_t, int> decisionOf;     // graph source frame id -> 0 full, 1 reduced, 2 none, 3 reset seed, 4 cold (P71), 5 fast model (P477), 6 another k (CAD-4a)
     pushmpc::ColdGroups coldGroups;         // P71 (cold_groups.h): the groups right after a flush / reload / first frame
     uint64_t coldGroupsKept = 0;            // their timings kept out of the cost windows and the hosts' timings (per graph)
+    uint64_t guardSpansLogged = 0;          // A18-F3: the cut guard's span lines (the first frames of each graph)
     std::map<uint64_t, uint32_t> gapOf;     // graph source frame id -> source frames its pair spans (re-timed > 1)
     Clock::time_point lastAdmitLog{};
     struct AdmitContext { bool clock = false; int32_t level = 0; double queuedMs = 0; };
@@ -115,7 +107,7 @@ struct DeadlineClock {
     uint64_t lateDiagLines = 0, lateDiagGraphBase = 0, lateDiagSeen = 0; Clock::time_point lateDiagLast{};
     // P419 (log-only): per-phase times of one poll, one line when a poll took longer than 20 ms (+ its own timeout; at most 4/s);
     // TEST ONLY: PUSHMPC_TEST_STALL_LOG_MS lowers the threshold (0 = every poll, timeout not added)
-    double p419Compose = 0, p419Resolve = 0, p419Open = 0; Clock::time_point p419Last{};
+    Clock::time_point p419Last{};   // the pass's compose / resolve times: Outflow::passMs (stages/outflow.h)
     static constexpr double kP419LogGapMs = 250.0;
     static constexpr double kLateDiagDropMs = 4.0;
     // P361 (HeldFrames.h DeadlineLeadMs): the measured graph hand-off -> first generated output handed out, per batch, this
@@ -190,20 +182,6 @@ struct FrameInput {
     bool dvP5Logged = false;
 };
 
-// the finished batches and how they leave
-struct EgressState {
-    // ---- egress ----
-    uint32_t egressMode = PUSHCORE_EGRESS_DIRECT;
-    std::deque<Batch> batches;
-    static constexpr int kHandoutFull = 1;
-};
-
-// the frames the host holds
-struct LeaseState {
-    std::map<uint64_t, Lease> leases;
-    uint64_t nextLease = 1;
-};
-
 // counters, the stats block and the error text
 struct StreamCounters {
     uint64_t sequence = 0, submittedCount = 0;
@@ -231,6 +209,17 @@ struct CommunityState {
     // P633: DirectML VFG's self-test (unlock DmlVfg): 240 valid generated frames, the same crash guard
     CommunityTest dmlVfgTest{pmu::Unlock::DmlVfg};
     bool dmlVfgGraph = false;
+    // a valid generated frame counts toward each self-test whose graph runs; record(test, why) once a test reaches
+    // kPortSelfTestFrames (Outflow::pass): one loop over the {graph flag, test, what ran} table
+    template <class Record> void countGenerated(Record&& record) {
+        static constexpr struct { bool CommunityState::* graph; CommunityTest CommunityState::* test; const char* ran; } kCounted[] = {
+            {&CommunityState::helixFgGraph, &CommunityState::helixFgTest, "HelixSR frame generation ran"},
+            {&CommunityState::dmlVfgGraph, &CommunityState::dmlVfgTest, "DirectML VFG ran"},
+            {&CommunityState::portGraph, &CommunityState::portTest, "DLSS-G ran on the community port"}};
+        for (const auto& e : kCounted)
+            if (this->*e.graph && !(this->*e.test).recorded && ++(this->*e.test).count == kPortSelfTestFrames)
+                record(this->*e.test, std::format("{}: {} valid generated frames", e.ran, kPortSelfTestFrames));
+    }
 
     // RTX 30: which DLSS-G backend runs (pmu::ChooseDlssgRoute), its per-backend record (runs, fails, crashes, GPU ms per
     // generated frame at 4K), and the crash guard of the backend whose graph runs. One backend per process (gDlssgLatch).

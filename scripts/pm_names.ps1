@@ -80,6 +80,20 @@ $PmNames = [ordered]@{
     kProductName = 'PushMPC'
     kEnvPrefix = 'PUSHMPC_'
 }
+# the files PushMPC writes in its install root (names.json installRoot.files): Setup's uninstall removes exactly these
+$PmInstallFiles = @(
+    'state.json'
+    'state.json.new'
+    'pending.json'
+    'pending.json.new'
+    'pending.json.tmp'
+    'auto-plan.json'
+    'recheck-declined.txt'
+    'components-state.json'
+    'components-state.json.new'
+    'components-state.json.bak'
+    'components-state.lock'
+)
 $PmEnvNames = @(
     'PUSHMPC_AB_SWAP'
     'PUSHMPC_ANIME_SR_STREAM'

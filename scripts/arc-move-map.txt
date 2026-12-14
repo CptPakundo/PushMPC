@@ -78,6 +78,7 @@ literal schema/names.json { "dir": "routes/dshow", "ids": ["kRegRoot"] } => { "d
 literal schema/names.json { "dir": "routes", "ids": ["kSettingsKey"], "code": true } => { "dir": "routes/dshow/src", "ids": ["kSettingsKey"], "code": true }
 # a path relative to the generated file's folder (logic/settings) inside the generator, and a file-name prefix in the structure parts
 literal schema/gen.js "../../pushmpc/include/pushmpc/eabi_gates.h" => "../../engine/include/pushmpc/eabi_gates.h"
+literal schema/gen.js "../../pushmpc/include/pushmpc/pushcore_abi.h" => "../../engine/include/pushmpc/pushcore_abi.h"
 literal scripts/structure.json "pushmpc/include/pushmpc/pm_names" => "engine/include/pushmpc/pm_names"
 # a token behind a shell variable or mount: "root" = the repo root (definitions: ROOT/REPO/root = the checkout, docker -v "$PWD:/w",
 # workflow $PWD = the workspace), "dir" = the file's own folder (here/HERE=$(cd "$(dirname "$0")" && pwd))

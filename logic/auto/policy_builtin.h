@@ -5,11 +5,15 @@ namespace pm { namespace policy { namespace builtin {
 
 struct File { const char* id; const char* bytes; };   // id "types" = types.json; others = a built-in preset
 
+inline constexpr const char* kBinaryVersion = "1.0.0";   // this binary's version (routes/dshow/src/version.h): the files are read with it
+
 inline constexpr File kFiles[] = {
     {"types",
         "{\n"
         "  \"format\": 1,\n"
         "  \"minBinary\": \"1.0.0\",\n"
+        "  \"defaultPolicy\": \"visuals\",\n"
+        "  \"defaultMenuOrder\": 100,\n"
         "  \"types\": [\n"
         "    {\"id\": \"fg.on\", \"kind\": \"ordinal\", \"onScreen\": \"frameRate\", \"reach\": \"swap\", \"requires\": [], \"label\": \"Frame generation\", \"tip\": \"Generated frames between the video's own frames. Turning it off is the last step.\", \"impls\": [{\"provider\": \"push.fg\", \"levels\": [{\"id\": \"on\", \"native\": \"on\"}, {\"id\": \"off\", \"native\": \"off\"}]}]},\n"
         "    {\"id\": \"fg.multiplier\", \"kind\": \"ordinal\", \"onScreen\": \"frameRate\", \"reach\": \"live\", \"requires\": [\"fg.on\"], \"label\": \"Extra frames\", \"tip\": \"How many frames are generated per video frame. The levels depend on the screen's refresh rate.\", \"impls\": [{\"provider\": \"push.fg\", \"levels\": \"context\"}]},\n"
@@ -43,6 +47,7 @@ inline constexpr File kFiles[] = {
         "  \"basedOn\": \"auto-all\",\n"
         "  \"readOnly\": true,\n"
         "  \"avoidVisible\": true,\n"
+        "  \"listed\": false,\n"
         "  \"knownTypes\": [\"fg.on\", \"fg.multiplier\", \"fg.quality\", \"fg.method\", \"lineart.hold\", \"guard.flow\", \"upscale.method\", \"upscale.level\", \"upscale.anime\", \"nr.size\", \"deband\", \"motion.source\"],\n"
         "  \"start\": [\n"
         "    {\"auto\": [\"fg.on\", \"lineart.hold\", \"fg.quality\", \"upscale.anime\", \"nr.size\", \"upscale.level\", \"fg.multiplier\", \"deband\", \"guard.flow\"]}\n"
@@ -63,6 +68,7 @@ inline constexpr File kFiles[] = {
         "  \"basedOn\": \"smoothness\",\n"
         "  \"readOnly\": true,\n"
         "  \"avoidVisible\": true,\n"
+        "  \"menuOrder\": 20,\n"
         "  \"knownTypes\": [\"fg.on\", \"fg.multiplier\", \"fg.quality\", \"fg.method\", \"lineart.hold\", \"guard.flow\", \"upscale.method\", \"upscale.level\", \"upscale.anime\", \"nr.size\", \"deband\", \"motion.source\"],\n"
         "  \"start\": [\n"
         "    {\"block\": \"fg.on\"},\n"
@@ -96,6 +102,7 @@ inline constexpr File kFiles[] = {
         "  \"basedOn\": \"visuals\",\n"
         "  \"readOnly\": true,\n"
         "  \"avoidVisible\": true,\n"
+        "  \"menuOrder\": 10,\n"
         "  \"knownTypes\": [\"fg.on\", \"fg.multiplier\", \"fg.quality\", \"fg.method\", \"lineart.hold\", \"guard.flow\", \"upscale.method\", \"upscale.level\", \"upscale.anime\", \"nr.size\", \"deband\", \"motion.source\"],\n"
         "  \"start\": [\n"
         "    {\"block\": \"fg.on\"},\n"

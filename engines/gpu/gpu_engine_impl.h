@@ -85,6 +85,7 @@ struct Engine::Impl {
     const Buffer* extOut = nullptr;
     std::map<int, Buffer> imports; int nextImport = 1;
     Buffer rectBuf;   // ReadRect's host buffer (grown on demand)
+    VkImageUsageFlags planeUse = 0;   // the source slots' use (Configure): ReadRect copies out of a slot only with TRANSFER_SRC (Config::deviceReadback)
     std::vector<bool> outUsed;
     Buffer dedupStats; int nextDedup = 0;
     Buffer dummy;
@@ -235,7 +236,12 @@ struct Engine::Impl {
         if (!Bind(*this, j, PFb).Buf(kFbOwn, pr.fieldK).Buf(kFbOther, pr.fieldF).Buf(kFbStats, pr.stats, kStatsFbK, kStatsRecord).Buf(kFbCons, pr.consK).Run(&pb, gx, gy, err)) return false;
         return true;
     }
-    int FreeOut() const { for (size_t i = 0; i < outUsed.size(); ++i) if (!outUsed[i]) return int(i); return -1; }
+    // the stream's budget: slots, pairs and outs [0, n); the trial's reserve [n, size) (Engine::SetTrial). One picker for the three.
+    int nSlots = 0, nPairs = 0, nOuts = 0; bool trial = false;
+    template <class V, class U> int FreeIn(const V& v, int n, U used) const { for (int i = trial ? n : 0, e = trial ? int(v.size()) : n; i < e; ++i) if (!used(v[size_t(i)])) return i; return -1; }
+    int FreeSlot() const { return FreeIn(slots, nSlots, [](const Slot& s) { return s.used; }); }
+    int FreePair() const { return FreeIn(pairs, nPairs, [](const Pair& p) { return p.used; }); }
+    int FreeOut() const { return FreeIn(outUsed, nOuts, [](bool u) { return u; }); }
 };
 
 }  // namespace pmvs::gpu

@@ -96,12 +96,12 @@ inline RouteVerdicts RouteVerdictsOf(bool switched, bool grown, bool smootherAut
 { const bool grew = grown && smootherAuto && !forced && !inputs; return { switched, grew, grown && !grew && !inputs, gone && !inputs && !otherDue }; }
 // lifted from the tick: lateral = the P583 trade (same multiplier and method, both upscaled, FG quality and VSR level opposite ways);
 // up = an upgrade that is neither a growth step-down nor lateral
-struct PlanMove { bool lateral, up; };
+struct PlanMove { bool lateral, up, multiplier; };   // S6a: multiplier = the plan moves the FG multiplier (up or down) off the running graph's
 inline PlanMove PlanMoveOf(const PushCoreSettings& cur, const PushCoreSettings& next, bool growStep)
 {
     const bool lateral = !growStep && next.multiplier == cur.multiplier && next.fgBackend == cur.fgBackend && next.sr && cur.sr &&
                          LateralRank(cur) >= 0 && LateralTrade(LateralRank(cur), LateralRank(next), int(cur.srQuality), int(next.srQuality));
-    return { lateral, !growStep && !lateral && IsUpgrade(cur, next) };
+    return { lateral, !growStep && !lateral && IsUpgrade(cur, next), next.multiplier != cur.multiplier };
 }
 // lifted from the tick (values: kParams data): a graph whose upgrade did not hold is barred for a while (the route's and the cost path's
 // check); the measured-cost path waits on a young graph, after a recent cost change, and for an upgrade over the budget's share or barred
@@ -221,11 +221,20 @@ struct SwapRetry {
     // as its own input, once per failure (no measured-cost upgrade gate: that one is for new upgrades); None = no retry state.
     // CAD-14: the gate does not consume Due; Asked(k, true) does when the plan is handed over (Auto's apply), Asked(k, false)
     // re-arms it when the plan was dropped before it ran (P765 swap-start drop), so a later skip on the tick does not lose it
+    // S6a (user card 12-13 14:5x "Hold steady"): while the back-off runs with a try left, a plan that moves the FG multiplier (up or
+    // down) waits too, whatever its key; after the back-off or the last try Auto decides as before
     enum class Gate { None, Hold, Due };
-    Gate At(uint64_t k, double nowMs, bool inputChange)
+    // S6b: the wait's end (0 = no wait: no failure, or the last try spent); the host publishes it lock-free for the delivery thread
+    double WaitEndMs() const { return tries > 0 && tries < kTries ? nextMs : 0.0; }
+    double WaitStartMs() const { return WaitEndMs() > 0 ? nextMs - kBackoffMs * double(1 << (tries - 1)) : 0.0; }   // S6c: the failure that started it
+    bool Waits(double nowMs) const { return nowMs < WaitEndMs(); }
+    bool HoldsMove(bool multiplierMoves, double nowMs) const { return multiplierMoves && Waits(nowMs); }   // S6c: the one hold term (At, AutoGate's step back)
+    // S6c: the upgrade watch's clock (ms since the upgrade) without the part the wait held: a held step back is taken after the wait
+    double WatchMs(double upSinceMs, double nowMs) const { const double s = nowMs - upSinceMs > WaitStartMs() ? nowMs - upSinceMs : WaitStartMs(), e = nowMs < WaitEndMs() ? nowMs : WaitEndMs(); return e > s ? upSinceMs - (e - s) : upSinceMs; }
+    Gate At(uint64_t k, double nowMs, bool inputChange, bool multiplierMoves = false)
     {
         if (inputChange) *this = {};
-        if (Holds(k, nowMs)) return Gate::Hold;
+        if (Holds(k, nowMs) || HoldsMove(multiplierMoves, nowMs)) return Gate::Hold;
         return tries == 0 || k != key || asked ? Gate::None : Gate::Due;
     }
     void Asked(uint64_t k, bool on) { if (k == key) asked = on; }
@@ -239,10 +248,10 @@ struct SwapRetry {
 enum class AutoExit : uint8_t { Unset, Quick, NoDisplay, NotSteady, Dropped, Stale, UpgradeBack, RouteStays, SameLeave, Lateral, UpgradeHeld, RetryHold, RouteBarred, CostWaits, Apply };
 struct AutoFacts {
     bool quick = false, display = true; GraphFacts graph{ true, false, false, false }; bool legacy = false, health = false, dropped = false;
-    LadderWord tickWord{}, nowWord{}; bool upArmed = false; double upSinceMs = 0.0; LadderPos upPos{};   // the tick's word read, the stale gate's read; the upgrade watch
+    LadderWord tickWord{}, nowWord{}; bool upArmed = false; double upSinceMs = 0.0; LadderPos upPos{}; bool upBackMoves = false;   // the tick's word read, the stale gate's read; the upgrade watch; S6c: the step back's PlanMove.multiplier
     bool inputs = false, gone = false, routeDue = false, grown = false, smootherAuto = false, growStep = false, nrDue = false, same = false, heldEnd = false;
     bool lateral = false, contentChange = false, overNow = false, up = false, capOnlyInput = false, askLowered = false, inputsBase = false, partSame = true;
-    SwapRetry retry{}; uint64_t retryKey = 0; double retryNowMs = 0.0; bool displayMoved = false;   // S2e: the retry state as the tick read it (before its At)
+    SwapRetry retry{}; uint64_t retryKey = 0; double retryNowMs = 0.0; bool displayMoved = false, multiplierMoves = false;   // S2e: the retry state as the tick read it (before its At); S6a: PlanMove.multiplier
     bool swapOpen = false, preHoldSame = false; int64_t appliedEpoch = -1; int appliedAsk = 0;   // S3b: the ladder's cost-seen view (a swap open, the plan before the holds, the last apply's epoch and ask)
     bool rateSame = false; int latched = 0;   // S3c: the same-graph store's view (the playback rate as Auto last saw it, the hold's latch)
     int capRaw = 0, capResolved = 0; bool planUser = false, capAlone = false, holdsViaSwap = false;   // S3c: the apply's plan terms (the cap Decide got, the user's own change, the cap alone moved, the hold flags ride a swap)
@@ -286,7 +295,10 @@ inline AutoOut AutoGate(const AutoFacts& f)
     const LadderWord& t = f.tickWord; const LadderWord& n = f.nowWord;
     const auto plan = [&](AutoPlanSet s) { AutoPlan& p = o.plan; p.set = s; p.appliedEpoch = t.epoch; p.appliedAsk = t.costPending ? t.costAsk : 0; p.pendAsk = t.costAsk; p.pend = t.costPending; return &p; };
     if (LadderPlanStale(t.epoch, t.cap, t.costAsk, t.costPending, n.epoch, n.cap, n.costAsk, n.costPending)) return out(AutoExit::Stale);
-    if (UpgradeDidNotHold(f.upArmed, f.upSinceMs, f.upPos)) { plan(AutoPlanSet::Back)->noSwap = StepBackInPlace(f.upPos.level); return out(AutoExit::UpgradeBack, true); }   // P259: in place only with no generated frames left
+    // S6b/S6c: inside a failed swap's retry wait a step back that moves the multiplier waits (the tick goes on to the later gates) unless no
+    // generated frames are left; its watch's clock stops for the wait (the user's card: the level steady until the retry finishes, then decided)
+    const bool backWaits = f.upBackMoves && !StepBackInPlace(f.upPos.level);
+    if (UpgradeDidNotHold(f.upArmed, backWaits ? f.retry.WatchMs(f.upSinceMs, f.retryNowMs) : f.upSinceMs, f.upPos) && !f.retry.HoldsMove(backWaits, f.retryNowMs)) { plan(AutoPlanSet::Back)->noSwap = StepBackInPlace(f.upPos.level); return out(AutoExit::UpgradeBack, true); }   // P259: in place only with no generated frames left
     const RouteVerdicts rv = RouteVerdictsOf(f.routeDue, f.grown, f.smootherAuto, false, f.inputs, f.gone, f.nrDue); const bool route = f.routeDue || f.grown || f.gone;
     o.routeTake = rv.take || (rv.grew && !f.growStep);   // a growth nothing decides, or one Decide keeps: taken at once
     if (rv.stays) return out(AutoExit::RouteStays, true, true);
@@ -300,7 +312,7 @@ inline AutoOut AutoGate(const AutoFacts& f)
     o.ladSeen = LadderSeenAct::Unhold;   // P795: the plan differs: a held answer is taken back
     if (f.lateral && !LateralApplies(f.inputs || f.heldEnd, f.contentChange, f.overNow)) { o.plan.set = AutoPlanSet::Content; return out(AutoExit::Lateral, false, route); }
     if (AutoUpgradeHeldLadder(f.up, f.inputs || f.heldEnd, InputTermsOf(f).capOnly, t.pos)) return out(AutoExit::UpgradeHeld);
-    if (!f.displayMoved) o.retryGate = o.retry.At(f.retryKey, f.retryNowMs, InputTermsOf(f).fresh);
+    if (!f.displayMoved) o.retryGate = o.retry.At(f.retryKey, f.retryNowMs, InputTermsOf(f).fresh, f.multiplierMoves);
     if (o.retryGate == SwapRetry::Gate::Hold) return out(AutoExit::RetryHold);
     const ApplyPath path = ApplyPathOf(f.inputs, f.routeDue, f.growStep, f.nrDue, f.heldEnd);
     if (path == ApplyPath::Route && FailedUpgradeBarred(f.failed, f.sinceFailedMs)) return out(AutoExit::RouteBarred, false, true);

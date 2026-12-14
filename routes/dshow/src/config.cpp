@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include "engine/include/pushmpc/pm_root.h"
 #include "logic/settings/stored.h"   // the rows (keys) and Wide
+#include "routes/dshow/src/PushMpcSettings.h"   // LoadSettings: the one reader (binds the Auto policy set)
 
 // ------------------------------------------------------------------------------------------------ config
 // User settings: HKCU\Software\PushMPC (PushMpcSettings.h). Debug and test values: HKCU\Software\PushMPC\Filter

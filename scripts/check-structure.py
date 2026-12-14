@@ -9,6 +9,9 @@ the counts of today's exceptions in structure-baseline.json; every count only go
           changed against the base, is judged against the base tree's count under today's marker.
   copies  runs of "tokens" or more tokens that also stand in another file, counted in tokens per part. The total may only
           fall (code may move between parts); the lexer is check-numbers.py's.
+  watch   a folder list anywhere in .github (path filter, sparse checkout, hashFiles, a bare-word list of a script) that names
+          the folder of a part in "watch" whole also names every entry of each part that part may include (the allow closure),
+          so a change there starts the same runs and changes the same keys; a watched part on no list is refused too.
 Changing what the guards see (every key of ALONE) is a commit of its own: only the two data files change in it.
 A merge (in progress: HEAD and MERGE_HEAD; or --merge M, a merge commit: M^1 and M^2): a count above the baseline is allowed when it
 is no higher than the higher parent's count (both scanned with today's data) and every site of it stands, as the same file and line
@@ -23,7 +26,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location('check_numbers', HERE / 'check-numbers.py')
 numbers = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(numbers)
-ALONE = ('parts', 'allow', 'system', 'standard', 'outside', 'exclude', 'extensions', 'owners', 'owners_skip', 'copies')
+ALONE = ('parts', 'allow', 'system', 'standard', 'outside', 'exclude', 'extensions', 'owners', 'owners_skip', 'copies', 'watch')
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(["<])([^">\n]+)[">]', re.M)
 NEED = ('parts', 'allow', 'system', 'outside', 'owners', 'owners_skip', 'copies', 'exclude', 'extensions', 'exceptions')   # structure.json keys the check reads
 
@@ -67,14 +70,55 @@ def blank_includes(t):   # block comments out, so a commented-out include does n
 def line(t, m):
     return t.count('\n', 0, m.start()) + 1
 
+def exts(cfg, o=None):   # the source files' endings; a job's own "ext" (e.g. .ps1) adds files only its owners scan reads
+    return tuple(cfg['extensions']) + tuple(e for j in ([o] if o else cfg['owners'].values()) for e in j.get('ext', ()))
+
 def check_owners(cfg, src, text, hits):
     n = Counter()
     for job, o in cfg['owners'].items():
         mark, n[job] = re.compile(o['marker']), 0
         for f in src:
-            if f.startswith(tuple(o['owner'])) or re.search(cfg['owners_skip'], f): continue
+            if not f.endswith(exts(cfg, o)) or f.startswith(tuple(o['owner'])) or re.search(cfg['owners_skip'], f): continue
             for m in mark.finditer(blank(text[f])):
                 n[job] += 1; hits.append(f'{f}:{line(text[f], m)} : {job} ({m[0][:60]}) belongs in {o["owner"][0]}')
+    return n
+
+def closure(allow, p):   # the parts p may include, through every edge of the map
+    seen, todo = set(), list(allow.get(p, ()))
+    while todo:
+        q = todo.pop()
+        if q not in seen: seen.add(q); todo += allow.get(q, ())
+    return seen
+
+def check_watch(cfg, root, files, hits):   # every folder list in .github (filters, sparse checkouts, hashFiles, bare words)
+    n, parts, tok = Counter(), cfg['parts'], re.compile(r"[\w.*-][\w./*-]*")   # that names a watched part's folder whole
+    lists = []   # (file, line, the list's text): the line; one item (YAML "- x" or a bare word) with its neighbours of the same
+    for f in (f for f in files if f.startswith('.github/') and (root / f).is_file()):   # indent; an unquoted line with its
+        lines = (root / f).read_text('utf-8', 'replace').splitlines()                     # backslash continuations (one command)
+        ind, one = (lambda s: len(s) - len(s.lstrip())), (lambda s: re.fullmatch(r'\s*(- )?\S+', s))
+        cont = lambda s: s.rstrip().endswith('\\') and not re.search('["\']', s)
+        for i, l in enumerate(lines):
+            if not l.strip() or l.lstrip().startswith('#'): continue
+            j = k = i
+            if one(l):
+                while j > 0 and one(lines[j - 1]) and ind(lines[j - 1]) == ind(l): j -= 1
+                while k + 1 < len(lines) and one(lines[k + 1]) and ind(lines[k + 1]) == ind(l): k += 1
+            elif not re.search('["\']', l):
+                while j > 0 and cont(lines[j - 1]): j -= 1
+                while k + 1 < len(lines) and cont(lines[k]): k += 1
+            lists.append((f, i, l, '\n'.join(lines[j:k + 1])))
+    def covers(t, e):   # a token names a map entry: its folder holds it or a glob spans it (one file of a name prefix does not)
+        s = t.split('*', 1)[0]; d = s.rstrip('/')
+        return bool(d) and (e.rstrip('/') == d or e.startswith(d + '/') or '*' in t and e.startswith(s))
+    for p in (w.rstrip('/') for w in cfg.get('watch', ())):
+        whole, need, sites = {d.rstrip('/') for d in parts[p] if d.endswith('/')}, sorted(closure(cfg['allow'], p) & set(parts)), 0
+        for f, i, l, text in lists:
+            if not any(t.strip('/*') in whole for t in tok.findall(l)): continue
+            sites += 1; ts = tok.findall(text)
+            for q in need:
+                if not all(any(covers(t, e) for t in ts) for e in parts[q]):
+                    n[f'{p} without {q}'] += 1; hits.append(f'{f}:{i + 1} : {p} without {q}')
+        if not sites: n[f'{p} matches no site'] += 1; hits.append(f'.github : {p} matches no site (the rule checks nothing)')
     return n
 
 def check_copies(cfg, src, text, hits):
@@ -123,7 +167,7 @@ def explained(git, merge, key, now, text, hits):   # merge mode: every site of k
 def tree(git, ref, cfg):   # a commit's source files and their text, by the working tree's file rule
     ex = re.compile(cfg['exclude'])
     src = [f for f in sorted(git('ls-tree', '-r', '-z', '--name-only', ref).stdout.decode('utf-8').split('\0'))
-           if f.endswith(tuple(cfg['extensions'])) and not ex.search(f)]
+           if f.endswith(exts(cfg)) and not ex.search(f)]
     out, text, i = git('cat-file', '--batch', i=''.join(f'{ref}:{f}\n' for f in src).encode('utf-8')).stdout, {}, 0
     for f in src:
         head = out[i:out.index(b'\n', i)].split(); i = out.index(b'\n', i) + 1
@@ -132,7 +176,8 @@ def tree(git, ref, cfg):   # a commit's source files and their text, by the work
     return [f for f in src if f in text], text
 
 def scan(cfg, src, text, hm=None, ho=None):   # the map and owners counts of one tree
-    now = {f'map: {k}': v for k, v in check_map(cfg, src, text, [] if hm is None else hm).items()}
+    code = [f for f in src if f.endswith(tuple(cfg['extensions']))]   # the map reads includes: source files only
+    now = {f'map: {k}': v for k, v in check_map(cfg, code, text, [] if hm is None else hm).items()}
     return now | {f'owner: {k}': v for k, v in check_owners(cfg, src, text, [] if ho is None else ho).items()}
 
 def raised(git, ref, cfg, counts, fine=lambda k, v: False):   # the committed counts only go down: one line per count raised against ref
@@ -161,11 +206,12 @@ def main(a):
         print(f'check-structure: cannot read the data ({e})'); return 3
     files = git('ls-files', '-z', '--cached', '--others', '--exclude-standard').stdout.decode('utf-8').split('\0')
     ex = re.compile(cfg['exclude'])
-    src = [f for f in sorted(files) if f.endswith(tuple(cfg['extensions'])) and not ex.search(f) and (root / f).is_file()]
+    src = [f for f in sorted(files) if f.endswith(exts(cfg)) and not ex.search(f) and (root / f).is_file()]
     text = {f: (root / f).read_text('utf-8', 'replace').replace('\r\n', '\n') for f in src}
     hm, ho, hc = [], [], {}
     now = scan(cfg, src, text, hm, ho)
-    copies, pairs = check_copies(cfg, src, text, hc)
+    now.update({f'watch: {k}': v for k, v in check_watch(cfg, root, files, ho).items()})
+    copies, pairs = check_copies(cfg, [f for f in src if f.endswith(tuple(cfg['extensions']))], text, hc)
     now.update({f'copies: {k}': v for k, v in copies.items()})
     if '--report' in a:
         print('\n'.join(hm + ho))
@@ -188,7 +234,8 @@ def main(a):
         print(f'{k} : no line under exceptions in structure.json (the plan row that ends it)'); bad += 1
     if total(now) > total(old):
         print(f'copies : {total(now)} copied tokens, baseline {total(old)} (--report lists the pairs)'); bad += 1
-    for x in raised(git, ref, cfg, old, fine): print(x); bad += 1
+    new = {k: now[k] for k in sorted(now) if now[k]}   # what --update writes: it judges these, not a stale stored count (S22)
+    for x in raised(git, ref, cfg, new if '--update' in a else old, fine): print(x); bad += 1
     h = git('show', 'HEAD:scripts/structure.json')   # what the guards see changes alone
     if h.returncode == 0 and git('rev-parse', '-q', '--verify', 'MERGE_HEAD').returncode:
         was = json.loads(h.stdout.decode('utf-8'))
@@ -201,7 +248,7 @@ def main(a):
     if '--update' in a:
         for k in now:
             if now[k] > old.get(k, 0): print(f'{k} : entry {old.get(k, 0)} -> {now[k]}')   # copies moved between parts
-        bl['counts'] = {k: now[k] for k in sorted(now) if now[k]}
+        bl['counts'] = new
         bl_path.write_bytes((json.dumps(bl, indent=2) + '\n').encode('utf-8'))
         print(f'check-structure: baseline updated ({len(lower)} lowered)'); return 0
     print(f'check-structure: ok ({len(src)} files; edges outside the map {sum(v for k, v in now.items() if k.startswith("map: "))}, '

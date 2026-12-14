@@ -16,28 +16,28 @@
 namespace pm {
 
 // ------------------------------------------------------------------------------------------------ the upscalers
-// The upscalers in the settings page's order, ONE row each: the page's text, the short and the full name, the capability it needs, its DLL
+// The upscalers in the settings page's order, ONE row each (the page's word: the upscaler row's say, schema/settings.json): the short and the full name, the capability it needs, its DLL
 // (version line), and its cost: the ms for a 4K output, the learned ratio, and the flag that makes the ms this GPU's own. No ms: RTX VSR's
 // level tables (Auto too), the anime model's. lastResort: the cheapest one, which Auto takes over a better one only for frame
 // generation (GivesWay), and the sharpness Auto runs it at (NIS at 0: 0.09 dB closer to the master than a plain cubic resize and closer on 10 of 11 sources;
 // at the core's own 25: 0.51 dB further; 24 pictures, median of the sources); -1 = not a last resort.
-struct UpRow { Upscaler v; const wchar_t *text, *name, *full; uint32_t cap; const wchar_t* dll; double Costs::*ms = nullptr; double Costs::*scale = nullptr; bool Costs::*measured = nullptr; int lastResort = -1; };
+struct UpRow { Upscaler v; const wchar_t *name, *full; uint32_t cap; const wchar_t* dll; double Costs::*ms = nullptr; double Costs::*scale = nullptr; bool Costs::*measured = nullptr; int lastResort = -1; };
 inline constexpr UpRow kUpRows[] = {
-    { Upscaler::Auto, L"Auto", L"", L"upscaling", kCapCount, nullptr },
-    { Upscaler::Rtx, L"RTX VSR", L"RTX VSR", L"RTX Video Super Resolution", kCapRtxVsr, L"nvngx_vsr.dll" },
-    { Upscaler::Dlss, L"DLSS SR", L"DLSS SR", L"DLSS Super Resolution", kCapDlssSr, L"nvngx_dlss.dll", &Costs::dlssSr },
-    { Upscaler::Fsr, L"FSR", L"FSR", L"AMD FSR", kCapFsrSr, L"amd_fidelityfx_upscaler_dx12.dll", &Costs::fsrSr },
-    { Upscaler::Nis, L"NIS", L"NIS", L"NVIDIA Image Scaling", kCapNis, nullptr, &Costs::nisSr, nullptr, nullptr, 0 },
-    { Upscaler::Xess, L"XeSS SR (Intel)", L"XeSS SR", L"Intel XeSS Super Resolution", kCapXessSr, L"libxess.dll", &Costs::xessSr, &Costs::xessScale, &Costs::xessMeasured },
-    { Upscaler::IntelVsr, L"Intel VSR", L"Intel VSR", L"Intel Video Super Resolution", kCapIvsr, nullptr, &Costs::ivsrSr, &Costs::ivsrScale, &Costs::ivsrMeasured },
-    { Upscaler::Anime, L"Anime upscaler", L"anime upscaler", L"Anime upscaler", kCapAnimeSr, nullptr } };
+    { Upscaler::Auto, L"", L"upscaling", kCapCount, nullptr },
+    { Upscaler::Rtx, L"RTX VSR", L"RTX Video Super Resolution", kCapRtxVsr, L"nvngx_vsr.dll" },
+    { Upscaler::Dlss, L"DLSS SR", L"DLSS Super Resolution", kCapDlssSr, L"nvngx_dlss.dll", &Costs::dlssSr },
+    { Upscaler::Fsr, L"FSR", L"AMD FSR", kCapFsrSr, L"amd_fidelityfx_upscaler_dx12.dll", &Costs::fsrSr },
+    { Upscaler::Nis, L"NIS", L"NVIDIA Image Scaling", kCapNis, nullptr, &Costs::nisSr, nullptr, nullptr, 0 },
+    { Upscaler::Xess, L"XeSS SR", L"Intel XeSS Super Resolution", kCapXessSr, L"libxess.dll", &Costs::xessSr, &Costs::xessScale, &Costs::xessMeasured },
+    { Upscaler::IntelVsr, L"Intel VSR", L"Intel Video Super Resolution", kCapIvsr, nullptr, &Costs::ivsrSr, &Costs::ivsrScale, &Costs::ivsrMeasured },
+    { Upscaler::Anime, L"anime upscaler", L"Anime upscaler", kCapAnimeSr, nullptr } };
 inline constexpr const UpRow& UpRowOf(Upscaler u) { for (const UpRow& r : kUpRows) if (r.v == u) return r; return kUpRows[0]; }
 // what runs when `asked` is picked: itself where this GPU can, else (and for Auto) RTX VSR on NVIDIA RTX, else FSR, else NIS
 inline Upscaler UpscalerThatRuns(const Gpu& g, Upscaler asked) { return asked != Upscaler::Auto && g.has(UpRowOf(asked).cap) ? asked : g.has(kCapRtxVsr) ? Upscaler::Rtx : g.has(kCapFsrSr) ? Upscaler::Fsr : Upscaler::Nis; }
 // Auto's upscalers, the best picture first. visuals: the multiplier up to which Prefer visuals lets this one give way while its plan fits: 2 = only to have
 // frame generation at all, 0 = never (the user, 12-05: not even from none to 2x). levels: it gives way by its own levels inside its plan, so nothing is tried after it. only: just on the families with this flag
-struct UpRank { Upscaler v; int visuals = 2; bool levels = false; bool FamilyFacts::*only = nullptr; };
-inline constexpr UpRank kUpRanks[] = { { Upscaler::Anime, 0 }, { Upscaler::Rtx, 2, true }, { Upscaler::Xess, 2, false, &FamilyFacts::xess },
+struct UpRank { Upscaler v; int visuals = 2; bool levels = false; bool gpu::Family::*only = nullptr; };   // only: a flag of the family table (schema/gpu.json)
+inline constexpr UpRank kUpRanks[] = { { Upscaler::Anime, 0 }, { Upscaler::Rtx, 2, true }, { Upscaler::Xess, 2, false, &gpu::Family::xess },
                                        { Upscaler::IntelVsr }, { Upscaler::Fsr }, { Upscaler::Nis } };
 // the cut guard's hysteresis (P324): how far over the budget a running guard with optical flow may stay
 constexpr double kGuardFlowHoldMs = 1.0;
@@ -51,13 +51,13 @@ inline int Reach(const Running& run, const Choice& p)
     return p.rung2Carried || p.predictedMs <= p.budgetMs + hold ? p.multiplier : p.multiplier >= 2 ? 1 : 0;
 }
 // The ONE rule for upscaler against frame generation (the user, 12-02 and 12-05): does the better upscaler's plan give way to the next one's? Prefer
-// smoothness: for any multiplier more; Prefer visuals: only up to the better one's own limit above. A late plan gives way in both presets: to one that fits
+// smoothness: for any multiplier more; Prefer visuals (upscalerFirst: its start order takes the upscaler before the multiplier, a16): only up to the better one's own limit above. A late plan gives way in both presets: to one that fits
 // (the limit does not protect it), else to a cheaper one
-inline bool GivesWay(AutoPreset preset, const Running& run, const UpRank& u, const Choice& better, const Choice& next)
+inline bool GivesWay(bool upscalerFirst, const Running& run, const UpRank& u, const Choice& better, const Choice& next)
 {
     const int b = Reach(run, better), n = Reach(run, next); const bool late = b < better.multiplier, fits = n == next.multiplier;
     if (late && !fits && b == n) return next.multiplier >= better.multiplier && next.predictedMs < better.predictedMs;
-    const int most = preset != AutoPreset::Visuals || (late && fits) ? PUSHCORE_MAX_MULTIPLIER : u.visuals ? std::max(u.visuals, run.atLeast) : 0;
+    const int most = !upscalerFirst || (late && fits) ? PUSHCORE_MAX_MULTIPLIER : u.visuals ? std::max(u.visuals, run.atLeast) : 0;
     return std::min(n, most) > std::min(b, most);
 }
 // animeMs: the anime upscaler's cost a frame, absolute (PickAnimeSr; PlanState.animeSrMs)

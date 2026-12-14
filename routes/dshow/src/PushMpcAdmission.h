@@ -157,23 +157,24 @@ inline bool LadderTickTopReset(bool resetRaised, uint64_t seen, uint64_t now, ui
 // memory), pos + cap from the word just read, the cost signal from Auto's seen, the tick, the cap sweep, and the publish signal
 // (anything differs from the ctl or the word just read). The filter keeps the reads (word, marker, reset, source clear) in P659 order
 // P787: costSame = the tick's cost signal said same graph (with a landing in the tick: a lowering that had nothing dearer to build)
-struct LadderTickTopOut { LadderCtl was; LadderCtl nc; LadderCostMem mem; bool reset = false; bool publish = false; bool costSame = false; bool costHeld = false; };
-inline LadderTickTopOut LadderTickTop(LadderCtl ctl, const LadderCostMem& mem, bool resetRaised, uint64_t seen, uint64_t now, uint32_t epochOnlyTo,
-                                      bool srcChanged, const LadderCostSeen& costSeen, bool swapOpen, int appliedMult, double dtMs)
+// S16 (P2b): costEnd = the cost ask's end in this tick (LadderCostEnded under the walk's policy p: one policy read per tick)
+struct LadderTickTopOut { LadderCtl was; LadderCtl nc; LadderCostMem mem; bool reset = false; bool publish = false; bool costSame = false; bool costHeld = false; LadderCostEnd costEnd; };
+inline LadderTickTopOut LadderTickTop(LadderCtl ctl, WalkPolicy p, const LadderCostMem& mem, bool resetRaised, uint64_t seen, uint64_t now, uint32_t epochOnlyTo,
+                                      bool srcChanged, const LadderCostSeen& costSeen, bool swapOpen, int appliedMult, double dtMs, bool retryWait = false)
 {
     LadderTickTopOut o;
     o.reset = LadderTickTopReset(resetRaised, seen, now, epochOnlyTo);
     if (o.reset) ctl = LadderCtlNewGraph();
-    o.mem = LadderCostMemFor(mem, srcChanged);
+    o.mem = LadderCostMemWalk(LadderCostMemFor(mem, srcChanged), p);
     ctl = LadderCtlReseed(ctl, o.mem);
     const LadderWord w = LadderUnpack(now);
     ctl.pos = w.pos; ctl.cap = w.cap;
     o.was = ctl;
-    const LadderCostSig sig = LadderCostSigFrom(o.mem, w.epoch, costSeen, swapOpen);
+    LadderCostSig sig = LadderCostSigFrom(o.mem, w.epoch, costSeen, swapOpen); sig.retryWait = retryWait;   // S6b
     o.costSame = sig.sameGraph; o.costHeld = sig.held;
-    LadderCtl nc = LadderCtlTick(ctl, appliedMult, dtMs, sig);
+    LadderCtl nc = LadderCtlTick(ctl, p, appliedMult, dtMs, sig);
     if (LadderCapSweep(nc.pos, nc.pending, nc.cap)) nc.cap = 0;
-    o.nc = nc;
+    o.nc = nc; o.costEnd = LadderCostEnded(ctl, nc, p);
     o.publish = !(nc.pos == ctl.pos) || nc.cap != ctl.cap || nc.pending != ctl.pending || nc.costPending != w.costPending || nc.costAsk != w.costAsk;
     return o;
 }
@@ -217,7 +218,8 @@ struct AdmNewGraph { int level; int grace; int histN; int good; };
 inline AdmNewGraph AdmissionNewGraph(int /*levelOfTheOldGraph*/) { return { 0, 2, 0, 0 }; }
 
 
-// P282: swap admission TRACE (shadow only: nothing here changes a decision). While a seamless swap is open (and 2 s past
+// P282: the swap admission trace, a named diagnostic kept on purpose (S7b, a14s: the only instrument for a swap's admission;
+// trace only: nothing here changes a decision). While a seamless swap is open (and 2 s past
 // its end) AdmissionTick logs one "FG admission trace:" line per window with two counterfactuals of the normal rules
 // (two-window 25 %, four-window 12 % at full groups, grace windows, severe) WITHOUT the swap excuse: "as built" is fed
 // only the windows the real tick judged (a try-lock skip loses its window, as the build before P278 did); "as designed"
@@ -247,7 +249,7 @@ struct AdmShadow {
         return AdmCf::StepDown;
     }
 };
-// plain words for one counterfactual verdict (levelAfter: the shadow's level after the window)
+// plain words for one counterfactual verdict (levelAfter: the trace's level after the window)
 inline const char* AdmCfText(AdmCf c, int levelAfter)
 {
     switch (c) {
@@ -377,7 +379,7 @@ constexpr const char* kAdmCsvHeader =
 // S2a: the record tail (log-only, nothing in the product reads it), appended after scr_unknown: the inputs the 51 columns lack,
 // so a replay can feed the stepper every fact of both Auto loops (ev win = an admission window, plan = a 1 s Auto tick)
 enum AdmRecFlag : int { kRecAdmOn = 1, kRecReloading = 2, kRecActive = 4, kRecRunning = 8, kRecFlushed = 16, kRecRateChanged = 32,
-                        kRecLadReset = 64, kRecNewGraph = 128, kRecCtl = 256, kRecQuick = 512, kRecFactsMoved = 1024, kRecDraining = 2048, kRecCapture2 = 4096 };   // kRecCtl: the whole ctl, else from the word; kRecFactsMoved: the facts gate left it out; kRecDraining: a reload's drain in flight (R49)
+                        kRecLadReset = 64, kRecNewGraph = 128, kRecCtl = 256, kRecQuick = 512, kRecFactsMoved = 1024, kRecDraining = 2048, kRecCapture2 = 4096, kRecRetryWait = kRecCapture2 << 1 };   // kRecCtl: the whole ctl, else from the word; kRecFactsMoved: the facts gate left it out; kRecDraining: a reload's drain in flight (R49); S6c kRecRetryWait: the window inside a failed swap's retry wait (the tick's own read)
 // kRecCapture2 (S2d): this build's capture: the entry state taken after the tick top's Commits and a row for every Held window (S2b); a row without it is older
 struct AdmRec {
     const char* ev = "win"; int flags = 0; double swapAgeMs = -1; int lock = -1;   // swap age: the core's m_swapQpc clock; lock -1 not reached, 0 busy, 1 taken

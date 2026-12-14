@@ -20,8 +20,8 @@ inline constexpr unsigned kStage_core = 1u << 4;
 inline constexpr unsigned kHold_liteFg = 1u << 0;
 inline constexpr unsigned kHold_builtMult = 1u << 1;
 
-enum class List { None, HdrCurve, AnimeModel };   // where a text row's words come from, beside the table's own
-struct Word { const char* word; double v; const char* means; };   // means = the canonical word an alias stands for
+enum class List { None, HdrCurve, Policy, AnimeModel };   // where a text row's words come from, beside the table's own
+struct Word { const char* word; double v; const char* means; const char* say = nullptr; };   // means = the canonical word an alias stands for; say = what a person reads for a canonical word (the row's say; nullptr: the word)
 // a second value name older builds read and write (stored.h): writes = the old word per value, reads = the old words,
 // the last nAll - nReads of them only where the row itself has no value
 struct Mirror { const char* key; const Word* writes; int nWrites; const Word* reads; int nReads, nAll; };
@@ -52,36 +52,36 @@ inline constexpr Word kWords_sharper[] = { {"Auto", -1, nullptr}, {"Off", 0, nul
 inline constexpr Word kWords_cleanUp[] = { {"Off", 0, nullptr}, {"Custom", 1, nullptr}, {"Auto", 2, nullptr}, {"On", 1, "Custom"}, {"1", 1, "Custom"}, {"0", 0, "Off"}, {"yes", 1, "Custom"}, {"true", 1, "Custom"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
 inline constexpr Word kWrites_cleanUp[] = { {"Off", 0, nullptr}, {"On", 1, nullptr}, {"Auto", 2, nullptr} }, kReads_cleanUp[] = { {"Off", 0, nullptr}, {"0", 0, nullptr}, {"On", 1, nullptr}, {"1", 1, nullptr}, {"Auto", 0, nullptr}, {"Custom", 1, nullptr} };
 inline constexpr Mirror kMirror_cleanUp = { "CleanUp", kWrites_cleanUp, 3, kReads_cleanUp, 5, 6 };
-inline constexpr Word kWords_nrTone[] = { {"", -1, nullptr} };
-inline constexpr Word kWords_nrStructure[] = { {"", -1, nullptr} };
+inline constexpr Word kWords_nrTone[] = { {"", -1, nullptr, "Auto"} };
+inline constexpr Word kWords_nrStructure[] = { {"", -1, nullptr, "Auto"} };
 inline constexpr Word kWords_nrPreset[] = { {"Subtle", 0, nullptr}, {"Balanced", 1, nullptr}, {"Transformative", 2, nullptr}, {"Maximum", 3, nullptr} };
 inline constexpr Word kWords_nrPriority[] = { {"Visuals", 0, nullptr}, {"Performance", 1, nullptr}, {"PreferVisuals", 0, "Visuals"}, {"PreferPerformance", 1, "Performance"} };
-inline constexpr Word kWords_nrHdrProtect[] = { {"", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"Auto", -1, ""}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
+inline constexpr Word kWords_nrHdrProtect[] = { {"", -1, nullptr, "Auto (off)"}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"Auto", -1, ""}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
 inline constexpr Word kWords_hdrCurve[] = { {"", 0, nullptr}, {"Off", 0, ""}, {"no", 0, ""}, {"false", 0, ""} };
 inline constexpr Word kWords_sdrToHdr[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
 inline constexpr Word kWords_hdrBoost[] = { {"Auto", 0, nullptr}, {"Off", 1, nullptr}, {"Low", 2, nullptr}, {"Medium", 3, nullptr}, {"High", 4, nullptr}, {"no", 1, "Off"}, {"false", 1, "Off"} };
-inline constexpr Word kWords_hdrMethod[] = { {"Auto", 0, nullptr}, {"RTX", 1, nullptr}, {"RTX Video HDR", 1, "RTX"} };
+inline constexpr Word kWords_hdrMethod[] = { {"Auto", 0, nullptr, "Auto (PushMPC curve)"}, {"RTX", 1, nullptr, "RTX Video HDR"}, {"RTX Video HDR", 1, "RTX"} };
 inline constexpr Word kWords_sdrGamma24[] = { {"2.2", 0, nullptr}, {"2.4", 1, nullptr} };
 inline constexpr Word kWords_hdrToSdr[] = { {"Auto", 0, nullptr}, {"Player", 1, nullptr}, {"PushMPC", 2, nullptr}, {"Renderer", 1, "Player"} };
 inline constexpr Word kWords_hdrLimit[] = { {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
-inline constexpr Word kWords_osd[] = { {"Off", 0, nullptr}, {"Brief", 1, nullptr}, {"Always", 2, nullptr}, {"no", 0, "Off"}, {"false", 0, "Off"} };
-inline constexpr Word kWords_osdDetail[] = { {"Basic", 0, nullptr}, {"Detailed", 1, nullptr}, {"Stats", 2, nullptr} };
-inline constexpr Word kWords_osdCorner[] = { {"TopLeft", 0, nullptr}, {"TopRight", 1, nullptr} };
-inline constexpr Word kWords_onBattery[] = { {"Light", 0, nullptr}, {"Same", 1, nullptr} };
+inline constexpr Word kWords_osd[] = { {"Off", 0, nullptr}, {"Brief", 1, nullptr, "Brief at start"}, {"Always", 2, nullptr}, {"no", 0, "Off"}, {"false", 0, "Off"} };
+inline constexpr Word kWords_osdDetail[] = { {"Basic", 0, nullptr}, {"Detailed", 1, nullptr}, {"Stats", 2, nullptr, "Detailed + stats"} };
+inline constexpr Word kWords_osdCorner[] = { {"TopLeft", 0, nullptr, "Top left"}, {"TopRight", 1, nullptr, "Top right"} };
+inline constexpr Word kWords_onBattery[] = { {"Light", 0, nullptr}, {"Same", 1, nullptr, "Same as plugged in"} };
 inline constexpr Word kWords_hdrPin[] = { {"Off", 0, nullptr}, {"PushMPC", 1, nullptr}, {"Everywhere", 2, nullptr}, {"no", 0, "Off"}, {"false", 0, "Off"} };
 inline constexpr Word kWords_displayPeak[] = { {"Auto", 0, nullptr} };
 inline constexpr Word kWords_fgQuality[] = { {"Low", 0, nullptr}, {"Medium", 1, nullptr}, {"High", 2, nullptr}, {"Auto", 3, nullptr} };
 inline constexpr Before kBefore_fgQuality = { 2, 1, 3 };
-inline constexpr Word kWords_preset[] = { {"Visuals", 0, nullptr}, {"Smoothness", 1, nullptr}, {"PreferVisuals", 0, "Visuals"}, {"Balanced", 0, "Visuals"}, {"PreferSmoothness", 1, "Smoothness"}, {"Performance", 1, "Smoothness"}, {"PreferPerformance", 1, "Smoothness"} };
-inline constexpr Word kWords_fgMethod[] = { {"Auto", 0, nullptr}, {"VFG", 1, nullptr}, {"DLSSG", 2, nullptr}, {"PushFlow", 3, nullptr}, {"FSR", 4, nullptr}, {"AMDFRC", 5, nullptr}, {"NVOF", 6, nullptr}, {"XeFG", 7, nullptr}, {"VPL", 8, nullptr}, {"HELIXFG", 9, nullptr}, {"DLSS-G", 2, "DLSSG"}, {"FRC", 5, "AMDFRC"}, {"XeSSFG", 7, "XeFG"} };
+inline constexpr Word kWords_preset[] = { {"visuals", 1, nullptr}, {"smoothness", 1, nullptr}, {"PreferVisuals", 1, "visuals"}, {"Balanced", 1, "visuals"}, {"PreferSmoothness", 1, "smoothness"}, {"Performance", 1, "smoothness"}, {"PreferPerformance", 1, "smoothness"} };
+inline constexpr Word kWords_fgMethod[] = { {"Auto", 0, nullptr}, {"VFG", 1, nullptr, "NVIDIA Frame Generation (VFG)"}, {"DLSSG", 2, nullptr, "DLSS Frame Generation"}, {"PushFlow", 3, nullptr}, {"FSR", 4, nullptr, "AMD FSR Frame Generation"}, {"AMDFRC", 5, nullptr, "AMD Fluid Motion"}, {"NVOF", 6, nullptr, "NVIDIA Optical Flow FG"}, {"XeFG", 7, nullptr, "Intel XeSS Frame Generation"}, {"VPL", 8, nullptr, "Intel VPL Frame Interpolation"}, {"HELIXFG", 9, nullptr, "HelixSR Frame Generation"}, {"DLSS-G", 2, "DLSSG"}, {"FRC", 5, "AMDFRC"}, {"XeSSFG", 7, "XeFG"} };
 inline constexpr Word kTyped_fgMethod[] = { {"VFG-EMA", -1, nullptr}, {"DmlVfg", -1, nullptr}, {"VfgEma", -1, nullptr}, {"VfgPort", -1, nullptr} };
-inline constexpr Word kWords_vrr[] = { {"Auto", 0, nullptr}, {"On", 1, nullptr}, {"Off", 2, nullptr}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 2, "Off"}, {"false", 2, "Off"} };
-inline constexpr Word kWords_upscaler[] = { {"Auto", 0, nullptr}, {"RTX", 1, nullptr}, {"FSR", 2, nullptr}, {"NIS", 3, nullptr}, {"XeSS", 4, nullptr}, {"IntelVSR", 5, nullptr}, {"Anime", 7, nullptr}, {"DLSS", 9, nullptr}, {"IVSR", 5, "IntelVSR"} };
+inline constexpr Word kWords_vrr[] = { {"Auto", 0, nullptr}, {"On", 1, nullptr, "Assume VRR"}, {"Off", 2, nullptr, "Assume fixed"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 2, "Off"}, {"false", 2, "Off"} };
+inline constexpr Word kWords_upscaler[] = { {"Auto", 0, nullptr}, {"RTX", 1, nullptr, "RTX VSR"}, {"FSR", 2, nullptr}, {"NIS", 3, nullptr}, {"XeSS", 4, nullptr, "XeSS SR (Intel)"}, {"IntelVSR", 5, nullptr, "Intel VSR"}, {"Anime", 7, nullptr, "Anime upscaler"}, {"DLSS", 9, nullptr, "DLSS SR"}, {"IVSR", 5, "IntelVSR"} };
 inline constexpr Word kTyped_upscaler[] = { {"Off", -1, nullptr}, {"On", 0, nullptr}, {"1", 0, nullptr}, {"yes", 0, nullptr}, {"true", 0, nullptr}, {"no", -1, nullptr}, {"false", -1, nullptr} };
 inline constexpr Word kWords_animeModel[] = { {"Auto", 0, nullptr} };
 inline constexpr Word kWords_target[] = { {"Screen", 0, nullptr}, {"1440p", 1, nullptr}, {"4K", 2, nullptr}, {"5K", 3, nullptr} };
-inline constexpr Word kWords_strength[] = { {"Subtle", 0, nullptr}, {"Balanced", 1, nullptr}, {"Strong", 2, nullptr}, {"Light", 0, "Subtle"}, {"Medium", 1, "Balanced"} };
-inline constexpr Word kWords_vsrStyle[] = { {"Standard", 0, nullptr}, {"HighBitrate", 1, nullptr}, {"Streaming", 2, nullptr}, {"Auto", 3, nullptr}, {"High bitrate", 1, "HighBitrate"} };
+inline constexpr Word kWords_strength[] = { {"Subtle", 0, nullptr, "Light"}, {"Balanced", 1, nullptr, "Medium"}, {"Strong", 2, nullptr}, {"Light", 0, "Subtle"}, {"Medium", 1, "Balanced"} };
+inline constexpr Word kWords_vsrStyle[] = { {"Standard", 0, nullptr}, {"HighBitrate", 1, nullptr, "Keep detail"}, {"Streaming", 2, nullptr, "Clean hard"}, {"Auto", 3, nullptr}, {"High bitrate", 1, "HighBitrate"} };
 inline constexpr Before kBefore_vsrStyle = { 2, 0, 3 };
 inline constexpr Word kWords_deband[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
 inline constexpr Word kWords_debandStrength[] = { {"Low", 0, nullptr}, {"Medium", 1, nullptr}, {"High", 2, nullptr} };
@@ -89,7 +89,7 @@ inline constexpr Word kWords_grainRemoval[] = { {"Auto", -1, nullptr}, {"Off", 0
 inline constexpr Word kWords_subtitleHold[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
 inline constexpr Word kWords_hudLock[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
 inline constexpr Word kWords_animation[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
-inline constexpr Word kWords_animMode[] = { {"Auto", -1, nullptr}, {"Full", 0, nullptr}, {"CameraOnly", 1, nullptr}, {"Off", 2, nullptr}, {"Camera only", 1, "CameraOnly"}, {"no", 2, "Off"}, {"false", 2, "Off"} };
+inline constexpr Word kWords_animMode[] = { {"Auto", -1, nullptr}, {"Full", 0, nullptr}, {"CameraOnly", 1, nullptr, "Camera only"}, {"Off", 2, nullptr}, {"Camera only", 1, "CameraOnly"}, {"no", 2, "Off"}, {"false", 2, "Off"} };
 inline constexpr Word kWords_holdTransients[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
 inline constexpr Word kWords_holdUnexplained[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
 inline constexpr Word kWords_lineArt[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
@@ -101,18 +101,18 @@ inline constexpr Word kWords_upscalerSharpness[] = { {"Auto", -1, nullptr} };
 inline constexpr Word kWords_smartSr[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
 inline constexpr Word kWords_deblur[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"no", 0, "Off"}, {"false", 0, "Off"} };
 inline constexpr Word kWords_videoDenoise[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
-inline constexpr Word kWords_hudProtect[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"Center", 1, nullptr}, {"Regions", 2, nullptr}, {"no", 0, "Off"}, {"false", 0, "Off"} };
+inline constexpr Word kWords_hudProtect[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"Center", 1, nullptr, "Centre"}, {"Regions", 2, nullptr}, {"no", 0, "Off"}, {"false", 0, "Off"} };
 inline constexpr Word kWords_vfgFlowRes[] = { {"Auto", -1, nullptr}, {"540", 540, nullptr}, {"720", 720, nullptr}, {"864", 864, nullptr}, {"1080", 1080, nullptr} };
 inline constexpr Word kWords_vfgHighFlowRes[] = { {"Auto", -1, nullptr}, {"540", 540, nullptr}, {"480", 480, nullptr}, {"448", 448, nullptr}, {"416", 416, nullptr}, {"384", 384, nullptr} };
 inline constexpr Word kWords_vfgMixedTiers[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
 inline constexpr Word kWords_vfgFastFallback[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
 inline constexpr Word kWords_flowQuality[] = { {"Auto", -1, nullptr}, {"Performance", 0, nullptr}, {"Balanced", 1, nullptr}, {"Quality", 2, nullptr} };
-inline constexpr Word kWords_nvidiaFlowGrid[] = { {"Auto", -1, nullptr}, {"1", 1, nullptr}, {"2", 2, nullptr}, {"4", 4, nullptr} };
+inline constexpr Word kWords_nvidiaFlowGrid[] = { {"Auto", -1, nullptr}, {"1", 1, nullptr, "1 pixel"}, {"2", 2, nullptr, "2 pixels"}, {"4", 4, nullptr, "4 pixels"} };
 inline constexpr Word kWords_amdFlowHalfRes[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
-inline constexpr Word kWords_implHud[] = { {"Auto", -1, nullptr}, {"PushFps", 1, nullptr}, {"Veyra", 2, nullptr}, {"VeyraDynamic", 3, nullptr} };
-inline constexpr Word kWords_implSubtitle[] = { {"Auto", -1, nullptr}, {"PushFps", 1, nullptr}, {"Veyra", 2, nullptr} };
-inline constexpr Word kWords_implRife[] = { {"Auto", -1, nullptr}, {"PushFlow", 1, nullptr}, {"RifeDml", 2, nullptr} };
-inline constexpr Word kWords_implNis[] = { {"Auto", -1, nullptr}, {"Nis", 1, nullptr}, {"VeyraNis", 2, nullptr} };
+inline constexpr Word kWords_implHud[] = { {"Auto", -1, nullptr}, {"PushFps", 1, nullptr, "PushFPS"}, {"Veyra", 2, nullptr}, {"VeyraDynamic", 3, nullptr, "Veyra, dynamic"} };
+inline constexpr Word kWords_implSubtitle[] = { {"Auto", -1, nullptr}, {"PushFps", 1, nullptr, "PushFPS"}, {"Veyra", 2, nullptr} };
+inline constexpr Word kWords_implRife[] = { {"Auto", -1, nullptr}, {"PushFlow", 1, nullptr}, {"RifeDml", 2, nullptr, "RIFE (DirectML)"} };
+inline constexpr Word kWords_implNis[] = { {"Auto", -1, nullptr}, {"Nis", 1, nullptr, "PushFPS"}, {"VeyraNis", 2, nullptr, "Veyra"} };
 inline constexpr Word kWords_dedup[] = { {"Auto", -1, nullptr}, {"Off", 0, nullptr}, {"On", 1, nullptr}, {"0", 0, "Off"}, {"1", 1, "On"}, {"yes", 1, "On"}, {"true", 1, "On"}, {"no", 0, "Off"}, {"false", 0, "Off"} };
 inline constexpr Word kWords_portableQuality[] = { {"Auto", -1, nullptr}, {"Fast", 0, nullptr}, {"Balanced", 1, nullptr}, {"High", 2, nullptr}, {"0", 0, "Fast"}, {"1", 1, "Balanced"}, {"2", 2, "High"} };
 inline constexpr Word kWords_portableDevice[] = { {"", 0, nullptr}, {"Auto", 0, ""} };
@@ -149,25 +149,25 @@ inline constexpr Desc kTable[] = {
     {"hdrCurve", "HdrCurve", "string", "sz", "", kWords_hdrCurve, 4, false, 0, 0, nullptr, 0, false, 15, nullptr, nullptr, "", kHost_dshow, "", "", kEngine_pushcore, 0x1fu, List::HdrCurve, false},
     {"sdrToHdr", "SdrToHdr", "int", "sz", "sdr_to_hdr", kWords_sdrToHdr, 9, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "SDR to HDR", "Shows ordinary video in HDR on an HDR screen. Auto: on while Windows HDR is on.", kEngine_pushcore | kEngine_nvidia_vfx, 0x63u, List::None, true},
     {"hdrBoost", "HdrBoost", "enum", "sz", "", kWords_hdrBoost, 7, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "HDR boost", "SDR to HDR: how bright the highlights get. Off keeps ordinary brightness.", kEngine_pushcore, 0x3u, List::None, true},
-    {"hdrMethod", "HdrMethod", "enum", "sz", "", kWords_hdrMethod, 3, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "HDR method", "SDR to HDR: Auto uses our own curve on every card. RTX uses RTX Video HDR and needs an NVIDIA RTX card.", kEngine_pushcore, 0x3u, List::None, true},
+    {"hdrMethod", "HdrMethod", "enum", "sz", "", kWords_hdrMethod, 3, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "HDR method", "SDR to HDR: Auto (PushMPC curve) uses our own curve on every card. RTX Video HDR needs an NVIDIA RTX card.", kEngine_pushcore, 0x3u, List::None, true},
     {"sdrGamma24", "SdrGamma", "bool", "read", "", kWords_sdrGamma24, 2, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "2.2", kHost_dshow, "", "", kEngine_pushcore, 0x1u, List::None, false},
     {"hdrToSdr", "HdrToSdr", "enum", "read", "", kWords_hdrToSdr, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "", "", kEngine_pushcore, 0x1u, List::None, false},
     {"hdrLimit", "HdrLimit", "bool", "dword", "", kWords_hdrLimit, 8, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "On", kHost_dshow, "Limit bright scenes", "SDR to HDR: holds the brightness back in scenes that are bright all over.", kEngine_pushcore, 0x1u, List::None, true},
-    {"osd", "Osd", "enum", "sz", "", kWords_osd, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Brief", kHost_dshow, "On-screen status", "What runs right now, in the corner of the picture. Brief: a few seconds at the start and after a change.", kEngine_pushcore, 0x1u, List::None, true},
-    {"osdDetail", "OsdDetail", "enum", "sz", "", kWords_osdDetail, 3, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Basic", kHost_dshow, "Detail", "Basic: the main facts. Detailed: every step. Stats: figures as well.", kEngine_pushcore, 0x1u, List::None, true},
+    {"osd", "Osd", "enum", "sz", "", kWords_osd, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Brief", kHost_dshow, "On-screen status", "What runs right now, in the corner of the picture. Brief at start: a few seconds at the start and after a change.", kEngine_pushcore, 0x1u, List::None, true},
+    {"osdDetail", "OsdDetail", "enum", "sz", "", kWords_osdDetail, 3, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Basic", kHost_dshow, "Detail", "Basic: the main facts. Detailed: every step. Detailed + stats: figures as well.", kEngine_pushcore, 0x1u, List::None, true},
     {"osdCorner", "OsdCorner", "enum", "sz", "", kWords_osdCorner, 2, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "TopLeft", kHost_dshow, "Status corner", "Where the status sits.", kEngine_pushcore, 0x1u, List::None, true},
-    {"onBattery", "OnBattery", "enum", "sz", "", kWords_onBattery, 2, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Light", kHost_dshow, "On battery", "Light: at most 2x frames, lighter upscaling, no Neural Rendering or deband on battery. Same: as when plugged in.", kEngine_pushcore, 0x1fu, List::None, true},
+    {"onBattery", "OnBattery", "enum", "sz", "", kWords_onBattery, 2, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Light", kHost_dshow, "On battery", "Light: at most 2x frames, lighter upscaling, no Neural Rendering or deband on battery. Same as plugged in: nothing changes.", kEngine_pushcore, 0x1fu, List::None, true},
     {"hdrPin", "HdrPin", "int", "sz", "", kWords_hdrPin, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Everywhere", kHost_dshow, "", "", 0u, 0x0u, List::None, true},
     {"displayPeak", "DisplayPeak", "int", "sz", "hdr_peak", kWords_displayPeak, 1, true, 100, 10000, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Display peak", "The brightest your screen gets, in nits. Auto asks Windows. Set it by hand when the screen reports the wrong figure.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7fu, List::None, true},
     {"fgQuality", "FgQuality", "enum", "sz", "fg_quality", kWords_fgQuality, 4, false, 0, 0, nullptr, 0, false, 0, &kBefore_fgQuality, nullptr, "Auto", kHost_dshow, "FG quality", "How carefully the added frames are drawn; High costs the most. Auto picks what the card can keep up with.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7fu, List::None, true},
-    {"preset", "AutoPreset", "enum", "sz", "auto_preset", kWords_preset, 7, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Visuals", kHost_dshow, "Auto aims for", "What Auto spends the card on first. Visuals: picture quality, then more frames. Smoothness: more frames, then quality.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7fu, List::None, true},
+    {"preset", "AutoPreset", "string", "sz", "auto_preset", kWords_preset, 7, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "visuals", kHost_dshow, "Auto aims for", "What Auto spends the card on first. Prefer visuals: picture quality, then more frames. Prefer smoothness: more frames, then quality.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7fu, List::Policy, true},
     {"fgMethod", "FgMethod", "enum", "sz", "fg_method", kWords_fgMethod, 13, false, 0, 0, kTyped_fgMethod, 4, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "FG method", "The engine that draws the added frames. Auto picks by card. One your card cannot run is not used.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x327fu, List::None, true},
-    {"vrr", "Vrr", "enum", "sz", "", kWords_vrr, 7, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Refresh (VRR)", "G-SYNC, FreeSync or another variable refresh rate. Auto asks the screen; On and Off tell Auto what to assume.", kEngine_pushcore, 0x1fu, List::None, true},
+    {"vrr", "Vrr", "enum", "sz", "", kWords_vrr, 7, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Refresh (VRR)", "G-SYNC, FreeSync or another variable refresh rate. Auto asks the screen; Assume VRR and Assume fixed tell Auto what you have.", kEngine_pushcore, 0x1fu, List::None, true},
     {"upscaler", "Upscaler", "enum", "sz", "upscaler", kWords_upscaler, 9, false, 0, 0, kTyped_upscaler, 7, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Upscaler", "The engine that enlarges the picture. Auto picks by card and by content. One your card cannot run is not used.", kEngine_pushcore | kEngine_portable, 0x1049bu, List::None, true},
     {"animeModel", "AnimeModel", "string", "sz", "", kWords_animeModel, 1, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Anime model", "Which anime upscaler runs when the anime upscaler is in use. Auto: the best one that fits the video and the card.", kEngine_pushcore, 0x3u, List::AnimeModel, true},
     {"target", "UpscaleTarget", "enum", "sz", "target", kWords_target, 4, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Screen", kHost_dshow, "Upscale to", "The size the picture is enlarged to. Screen: the size your screen shows.", kEngine_pushcore | kEngine_nvidia_vfx | kEngine_portable, 0x4e3u, List::None, true},
     {"strength", "CleanUpStrength", "enum", "sz", "", kWords_strength, 5, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Strong", kHost_dshow, "Neural Rendering strength", "Neural Rendering on Custom: how strongly it works on the picture.", kEngine_pushcore, 0x3u, List::None, true},
-    {"vsrStyle", "VsrStyle", "enum", "sz", "vsr_style", kWords_vsrStyle, 5, false, 0, 0, nullptr, 0, false, 0, &kBefore_vsrStyle, nullptr, "Auto", kHost_dshow, "Upscale style", "RTX VSR only. High bitrate keeps clean detail, as on Blu-ray; Streaming cleans up web video the most. Auto goes by the bitrate.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7bu, List::None, true},
+    {"vsrStyle", "VsrStyle", "enum", "sz", "vsr_style", kWords_vsrStyle, 5, false, 0, 0, nullptr, 0, false, 0, &kBefore_vsrStyle, nullptr, "Auto", kHost_dshow, "Upscale style", "RTX VSR only. Keep detail keeps clean detail, as on Blu-ray; Clean hard cleans up web video the most. Auto goes by the bitrate.", kEngine_pushcore | kEngine_nvidia_vfx, 0x7bu, List::None, true},
     {"deband", "Deband", "int", "sz", "", kWords_deband, 9, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow, "Deband", "Smooths the visible steps in skies and dark gradients.", kEngine_pushcore, 0x1fu, List::None, true},
     {"debandStrength", "DebandStrength", "enum", "sz", "", kWords_debandStrength, 3, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Medium", kHost_dshow, "Deband strength", "How strongly Deband smooths.", kEngine_pushcore, 0x1fu, List::None, true},
     {"grainRemoval", "GrainRemoval", "int", "sz", "", kWords_grainRemoval, 9, false, 0, 0, nullptr, 0, false, 0, nullptr, nullptr, "Auto", kHost_dshow | kHost_mpv | kHost_vapoursynth | kHost_vlc | kHost_kodi, "Grain removal", "Takes film grain out. Auto leaves it off for now; choose On to use it.", kEngine_pushcore, 0x1fu, List::None, true},
@@ -290,7 +290,7 @@ template <class S> void ApplyDefaults(S& s)
     s.hdrPin = decltype(s.hdrPin)(2);
     s.displayPeak = decltype(s.displayPeak)(0);
     s.fgQuality = decltype(s.fgQuality)(3);
-    s.preset = decltype(s.preset)(0);
+    s.preset = Text<decltype(s.preset)>("visuals");
     s.fgMethod = decltype(s.fgMethod)(0);
     s.vrr = decltype(s.vrr)(0);
     s.upscaler = decltype(s.upscaler)(0);
@@ -373,7 +373,7 @@ template <class S> void Poison(S& s)
     s.hdrPin = decltype(s.hdrPin)(int(s.hdrPin) + kPoison);
     s.displayPeak = decltype(s.displayPeak)(int(s.displayPeak) + kPoison);
     s.fgQuality = decltype(s.fgQuality)(int(s.fgQuality) + kPoison);
-    s.preset = decltype(s.preset)(int(s.preset) + kPoison);
+    s.preset = Text<decltype(s.preset)>("\x01poison");
     s.fgMethod = decltype(s.fgMethod)(int(s.fgMethod) + kPoison);
     s.vrr = decltype(s.vrr)(int(s.vrr) + kPoison);
     s.upscaler = decltype(s.upscaler)(int(s.upscaler) + kPoison);

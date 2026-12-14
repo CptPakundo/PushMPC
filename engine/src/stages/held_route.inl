@@ -1,25 +1,5 @@
-// held_route.inl: the core's side of held-frame re-timing (its state: held_state.h): the disarmed route's test reads and the drain
-// (the queue and its pump: the unit held_pump.h; the reads themselves: held_reads.h; the route's gate feed and log lines: route_feed.h). Included INSIDE struct PushCore (moved verbatim from PushCoreGpu.cpp).
-    // The disarmed route's test results, in source order: a result is read once the GPU has it (no wait), or with a wait
-    // when it is half the detector's ring old (it would be overwritten), or every one once the route armed (the queue's
-    // own reads take over from the next frame on)
-    void detectorRead(uint64_t upTo = UINT64_MAX) {
-        while (!detPending.empty()) {
-            const DetPending d = detPending.front();
-            if (d.seq > upTo) break;   // P664g: the grain-merge hold's frame still waits; its result is read when it leaves
-            if (d.compared) {
-                pushmpc::held::DiffStats s;
-                const bool wait = routeArmed(routeReads()) || detPending.size() > pushmpc::HeldDetector::kResults / 2;
-                if (!testReads.read(*this, held, d.seq, d.test11, s, wait)) { if (!wait) break; s = {}; }
-                const bool isHeld = pushmpc::held::IsHeld(s, heldTolerant());
-                const bool repeat = repeatOf(s.valid, s);
-                heldRatio.Push(isHeld);
-                if (isHeld || repeat) ++st.heldFrames;
-                gateFeed.feed(RouteFeed::kSiteDirect, s.valid, pushmpc::held::IsHeld(s) || repeat, d.seq, d.pts);
-            } else { repeatCad.Reset(); gateFeed.feed(RouteFeed::kSiteDirect, false, false, d.seq, d.pts); }
-            detPending.pop_front();
-        }
-    }
+// held_route.inl: the core's side of held-frame re-timing (its state: held_state.h): the drain (the queue, its pump and the disarmed
+// route's test reads: the unit held_pump.h; the reads themselves: held_reads.h; the gate feed: route_feed.h). Included INSIDE struct PushCore.
     int drain(bool on) {
         using A = pushmpc::held::DrainGate::Answer;
         if (!graph) return fail("not open");

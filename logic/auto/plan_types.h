@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <string>
+#include <string_view>
 #include "../settings/settings.h"
 #include "cadence.h"   // the cadence rule and the budget constants
 #include "../../engine/include/pushmpc/content_detect.h"   // DrawnPolicy: what drawn / drawn CG get
@@ -83,7 +85,6 @@ struct Source {
     int nrCut = 0;            // W3c, Neural Rendering Auto (NrCutHold): 0 none, 1 NR held on until the next scene cut (the
                               // measured hand-drawn switch-off waits for it), 2 off since that cut (until an input change / new file)
 };
-inline constexpr int kLadderUpCapMax = 5;  // P676: the most per-frame-cost steps the ladder can ask (bounds the re-asks)
 // What runs now, for Decide's hysteresis and the FG ladder's word. The host fills it from the applied settings on every decision;
 // the defaults = nothing runs: Decide plans from scratch.
 struct Running {
@@ -101,6 +102,9 @@ struct Running {
     // NRS7: NR's work size (PushCoreSettings.nrSize, -1 = no NR running / unknown): NR priority Performance needs kNrSizeUpSpareMs
     // more to plan a size above it, with no FG tier hold and no margin waiver (so a raise does not bounce)
     int nrRunningSize = -1;
+    // ruling S8c-1: the FG ladder's half is on (its cap, no swap latch): the re-plan keeps the running non-multiplier tiers, so the
+    // half lands as the live multiplier change
+    bool halfHold = false;
     int atLeast = 2;   // Decide's own, no host sets it: the multiplier a method or upscaler must reach to be taken before a later one
 };
 
@@ -114,6 +118,7 @@ struct Choice {               // resolved values for pushcore and the filter
     int animeModel = -1;      // srMethod Anime: the model (anime_sr.h index = PUSHCORE_ANIME_SR_*)
     int animeSrSkipLearned = -1;   // P333b: the model Auto skips because of its learned value (AnimeSrSkippedByLearned), else -1
     std::wstring animeSrNote; // what Auto made of the anime upscalers
+    int animeGaveWayAt = 0;   // S24: the multiplier the anime upscaler would have run at, where it gave way to a higher one under the preset's order (PlanBest); 0 = it did not
     int multiplier = 1; bool nr = false; bool hdr = false; bool hdrItm = false; int built = 0;   // built: part B graph multiplier when > multiplier (cadence.h BuiltMult), else part A
     bool nrAuto = false;      // NR runs as one of its Auto presets: pushcore gets nrDials (PushMpcNrWire.h NrFillCore); Custom: false
     NrDials nrDials = NrPresetDials(NrPreset::Balanced);

@@ -4,7 +4,7 @@
 # (pushmpc-capture --no-present --dump), then the steps between frames. Frame generation must make the motion even:
 #   check_motion.py <with.y4m> [<without.y4m>] [--speed <px per second> --hz <display rate>]
 # with.y4m: frame generation on (Smoother Auto); without.y4m: --smoother off. Passes when, on the frames where the
-# square moves (wrap-arounds and the 2 steps either side of them left out), the step's spread with frame generation is below 0.75 px and below half the spread
+# square moves (the first 2 s, wrap-arounds and the 2 steps either side of them left out), the step's spread with frame generation is below 0.75 px and below half the spread
 # without it, the mean step is within 25 % of speed / hz, and no step goes backwards by more than 0.5 px.
 # Every result also prints what the steps are made of, for both dumps: stalls (a step under a quarter of the wanted
 # one), jumps (over one and a half source frames' worth: a frame the source skipped), backward steps, the extremes and
@@ -53,6 +53,11 @@ def centres(path):
 
 
 WRAP_GUARD = 2  # steps left out on each side of a wrap-around
+# the first 2 s of refreshes are left out of both dumps: start-up (the timeline settling, the engine's first pairs) is not the
+# motion under test. 17 cloud attempts (capture runs 47679761811-48968417376): every printed jump of either dump came before
+# 1.6 s (step 47 of 30 Hz); left in, they made the reference 0.80 or 1.05-1.10 px and the spread with frame generation 0.07 or 0.47.
+# The start-up row: a jump or backward step with frame generation from START_S (those 17 runs' last one) up to the cut fails.
+SETTLE_S, START_S = 2.0, 1.6
 
 
 def steps(c):
@@ -70,6 +75,10 @@ def steps(c):
             continue
         s.append((i, b - a))
     return s
+
+
+def settled(s, hz):
+    return [(i, d) for i, d in s if i >= SETTLE_S * hz]
 
 
 def show_outliers(name, c, s, want, src_step):
@@ -112,13 +121,11 @@ def main(argv):
     want = speed / hz
     src_step = speed / fps
     c_on = centres(args[0])
-    on_ix = steps(c_on)
+    on_ix = settled(steps(c_on), hz)
     on = [d for _, d in on_ix]
     if len(on) < 30:
         print(f"FAIL: only {len(on)} usable steps in {args[0]}")
         return 1
-    on_ix = on_ix[10:]  # the timeline settles first
-    on = on[10:]
     sd_on = statistics.pstdev(on)
     mean_on = statistics.mean(on)
     back = min(on)
@@ -135,9 +142,13 @@ def main(argv):
         failed.append(f"mean {mean_on:.3f} more than {tol * 100:.0f} % from {want:.3f}")
     if not back > -0.5:
         failed.append(f"a step goes back {back:.3f} px")
+    late = [i for i, d in steps(c_on) if START_S * hz <= i < SETTLE_S * hz and (d > 1.5 * max(want, src_step) or d < -0.5)]
+    print(f"start-up: {len(late)} jumps or backward steps from {START_S} s to the {SETTLE_S} s cut")
+    if late:
+        spread_rules.append(f"start-up: a jump at {late[-1] / hz:.2f} s, after the {START_S} s every measured start-up settled by")
     if len(args) > 1:
         c_off = centres(args[1])
-        off_ix = steps(c_off)[10:]
+        off_ix = settled(steps(c_off), hz)
         off = [d for _, d in off_ix]
         sd_off = statistics.pstdev(off) if off else 0
         print(f"without: {len(off)} steps, spread {sd_off:.3f} px")

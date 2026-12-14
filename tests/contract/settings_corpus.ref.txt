@@ -240,20 +240,20 @@ v- | LineArt=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload sam
 v- | AutoPreset=SZ:"Visuals" | load - | save - | reload same
 v- | AutoPreset=SZ:"PreferVisuals" | load - | save - | reload same
 v- | AutoPreset=SZ:"Balanced" | load - | save - | reload same
-v- | AutoPreset=SZ:"Smoothness" | load preset=Smoothness | save AutoPreset=SZ:"Smoothness" | reload same
-v- | AutoPreset=SZ:"PreferSmoothness" | load preset=Smoothness | save AutoPreset=SZ:"Smoothness" | reload same
-v- | AutoPreset=SZ:"Performance" | load preset=Smoothness | save AutoPreset=SZ:"Smoothness" | reload same
-v- | AutoPreset=SZ:"PreferPerformance" | load preset=Smoothness | save AutoPreset=SZ:"Smoothness" | reload same
+v- | AutoPreset=SZ:"Smoothness" | load preset="smoothness" | save AutoPreset=SZ:"smoothness" | reload same
+v- | AutoPreset=SZ:"PreferSmoothness" | load preset="smoothness" | save AutoPreset=SZ:"smoothness" | reload same
+v- | AutoPreset=SZ:"Performance" | load preset="smoothness" | save AutoPreset=SZ:"smoothness" | reload same
+v- | AutoPreset=SZ:"PreferPerformance" | load preset="smoothness" | save AutoPreset=SZ:"smoothness" | reload same
 v- | AutoPreset=SZ:"visuals" | load - | save - | reload same
-v- | AutoPreset=SZ:"SMOOTHNESS" | load preset=Smoothness | save AutoPreset=SZ:"Smoothness" | reload same
+v- | AutoPreset=SZ:"SMOOTHNESS" | load preset="smoothness" | save AutoPreset=SZ:"smoothness" | reload same
 v- | AutoPreset=SZ:"Prefer visuals" | load - | save - | reload same
 v- | AutoPreset=SZ:"" | load - | save - | reload same
-v- | AutoPreset=SZ:"junk" | load - | save - | reload same
-v- | AutoPreset=DWORD:0 | load - | save - | reload same
-v- | AutoPreset=DWORD:1 | load - | save - | reload same
-v- | AutoPreset=EXPAND:"On" | load - | save - | reload same
+v- | AutoPreset=SZ:"junk" | load preset="junk" | save AutoPreset=SZ:"junk" | reload same
+v- | AutoPreset=DWORD:0 | load preset="0" | save AutoPreset=SZ:"0" | reload same
+v- | AutoPreset=DWORD:1 | load preset="1" | save AutoPreset=SZ:"1" | reload same
+v- | AutoPreset=EXPAND:"On" | load preset="On" | save AutoPreset=SZ:"On" | reload same
 v- | AutoPreset=BINARY:"On" | load - | save - | reload same
-v- | AutoPreset=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
+v- | AutoPreset=SZ:"AAAA..."(1000 #d277314e33a5512d) | load preset="AAAA..."(1000 #d277314e33a5512d) | save AutoPreset=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
 v- | FgQuality=SZ:"Auto" | load - | save - | reload same
 v- | FgQuality=SZ:"High" | load fgQuality=High | save FgQuality=SZ:"High" | reload same
 v- | FgQuality=SZ:"Medium" | load - | save - | reload same
@@ -913,20 +913,20 @@ v=1 | SettingsVersion=SZ:"1" LineArt=SZ:"AAAA..."(1000 #d277314e33a5512d) | load
 v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"Visuals" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"PreferVisuals" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"Balanced" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"Smoothness" | load preset=Smoothness | save AutoPreset=SZ:"Smoothness" | reload same
-v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"PreferSmoothness" | load preset=Smoothness | save AutoPreset=SZ:"Smoothness" | reload same
-v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"Performance" | load preset=Smoothness | save AutoPreset=SZ:"Smoothness" | reload same
-v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"PreferPerformance" | load preset=Smoothness | save AutoPreset=SZ:"Smoothness" | reload same
+v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"Smoothness" | load preset="smoothness" | save AutoPreset=SZ:"smoothness" | reload same
+v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"PreferSmoothness" | load preset="smoothness" | save AutoPreset=SZ:"smoothness" | reload same
+v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"Performance" | load preset="smoothness" | save AutoPreset=SZ:"smoothness" | reload same
+v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"PreferPerformance" | load preset="smoothness" | save AutoPreset=SZ:"smoothness" | reload same
 v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"visuals" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"SMOOTHNESS" | load preset=Smoothness | save AutoPreset=SZ:"Smoothness" | reload same
+v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"SMOOTHNESS" | load preset="smoothness" | save AutoPreset=SZ:"smoothness" | reload same
 v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"Prefer visuals" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"junk" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" AutoPreset=DWORD:0 | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" AutoPreset=DWORD:1 | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" AutoPreset=EXPAND:"On" | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"junk" | load preset="junk" | save AutoPreset=SZ:"junk" | reload same
+v=1 | SettingsVersion=SZ:"1" AutoPreset=DWORD:0 | load preset="0" | save AutoPreset=SZ:"0" | reload same
+v=1 | SettingsVersion=SZ:"1" AutoPreset=DWORD:1 | load preset="1" | save AutoPreset=SZ:"1" | reload same
+v=1 | SettingsVersion=SZ:"1" AutoPreset=EXPAND:"On" | load preset="On" | save AutoPreset=SZ:"On" | reload same
 v=1 | SettingsVersion=SZ:"1" AutoPreset=BINARY:"On" | load - | save - | reload same
-v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
+v=1 | SettingsVersion=SZ:"1" AutoPreset=SZ:"AAAA..."(1000 #d277314e33a5512d) | load preset="AAAA..."(1000 #d277314e33a5512d) | save AutoPreset=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
 v=1 | SettingsVersion=SZ:"1" FgQuality=SZ:"Auto" | load - | save - | reload same
 v=1 | SettingsVersion=SZ:"1" FgQuality=SZ:"High" | load fgQuality=High | save FgQuality=SZ:"High" | reload same
 v=1 | SettingsVersion=SZ:"1" FgQuality=SZ:"Medium" | load - | save - | reload same
@@ -1586,20 +1586,20 @@ v=2 | SettingsVersion=SZ:"2" LineArt=SZ:"AAAA..."(1000 #d277314e33a5512d) | load
 v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"Visuals" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"PreferVisuals" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"Balanced" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"Smoothness" | load preset=Smoothness | save AutoPreset=SZ:"Smoothness" | reload same
-v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"PreferSmoothness" | load preset=Smoothness | save AutoPreset=SZ:"Smoothness" | reload same
-v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"Performance" | load preset=Smoothness | save AutoPreset=SZ:"Smoothness" | reload same
-v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"PreferPerformance" | load preset=Smoothness | save AutoPreset=SZ:"Smoothness" | reload same
+v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"Smoothness" | load preset="smoothness" | save AutoPreset=SZ:"smoothness" | reload same
+v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"PreferSmoothness" | load preset="smoothness" | save AutoPreset=SZ:"smoothness" | reload same
+v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"Performance" | load preset="smoothness" | save AutoPreset=SZ:"smoothness" | reload same
+v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"PreferPerformance" | load preset="smoothness" | save AutoPreset=SZ:"smoothness" | reload same
 v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"visuals" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"SMOOTHNESS" | load preset=Smoothness | save AutoPreset=SZ:"Smoothness" | reload same
+v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"SMOOTHNESS" | load preset="smoothness" | save AutoPreset=SZ:"smoothness" | reload same
 v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"Prefer visuals" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"junk" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" AutoPreset=DWORD:0 | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" AutoPreset=DWORD:1 | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" AutoPreset=EXPAND:"On" | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"junk" | load preset="junk" | save AutoPreset=SZ:"junk" | reload same
+v=2 | SettingsVersion=SZ:"2" AutoPreset=DWORD:0 | load preset="0" | save AutoPreset=SZ:"0" | reload same
+v=2 | SettingsVersion=SZ:"2" AutoPreset=DWORD:1 | load preset="1" | save AutoPreset=SZ:"1" | reload same
+v=2 | SettingsVersion=SZ:"2" AutoPreset=EXPAND:"On" | load preset="On" | save AutoPreset=SZ:"On" | reload same
 v=2 | SettingsVersion=SZ:"2" AutoPreset=BINARY:"On" | load - | save - | reload same
-v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"AAAA..."(1000 #d277314e33a5512d) | load - | save - | reload same
+v=2 | SettingsVersion=SZ:"2" AutoPreset=SZ:"AAAA..."(1000 #d277314e33a5512d) | load preset="AAAA..."(1000 #d277314e33a5512d) | save AutoPreset=SZ:"AAAA..."(1000 #d277314e33a5512d) | reload same
 v=2 | SettingsVersion=SZ:"2" FgQuality=SZ:"Auto" | load - | save - | reload same
 v=2 | SettingsVersion=SZ:"2" FgQuality=SZ:"High" | load fgQuality=High | save FgQuality=SZ:"High" | reload same
 v=2 | SettingsVersion=SZ:"2" FgQuality=SZ:"Medium" | load fgQuality=Medium | save FgQuality=SZ:"Medium" | reload same
@@ -2036,5 +2036,25 @@ v=junk | SettingsVersion=SZ:"junk" VsrStyle=SZ:"Standard" | load - | save - | re
 v=#2 | SettingsVersion=DWORD:2 | load - | save - | reload same
 v=#2 | SettingsVersion=DWORD:2 FgQuality=SZ:"Medium" | load fgQuality=Medium | save FgQuality=SZ:"Medium" | reload same
 v=#2 | SettingsVersion=DWORD:2 VsrStyle=SZ:"Standard" | load vsrStyle=Standard | save VsrStyle=SZ:"Standard" | reload same
+# page combo 1014: Off; Subtle; Balanced; Transformative; Maximum; Custom;
+# page combo 1016: Auto; Off; On;
+# page combo 1022: Auto; Low; Medium; High;
+# page combo 1024: Screen; 1440p; 4K; 5K;
+# page combo 1026: Light; Medium; Strong;
+# page combo 1032: Auto; Standard; Keep detail; Clean hard;
+# page combo 1034: Auto; Off; On;
+# page combo 1036: Low; Medium; High;
+# page combo 1041: Auto; Assume VRR; Assume fixed;
+# page combo 1043: Auto; RTX VSR; DLSS SR; FSR; NIS; XeSS SR (Intel); Intel VSR; Anime upscaler;
+# page combo 1045: Auto; Off; Low; Medium; High;
+# page combo 1047: Auto (PushMPC curve); RTX Video HDR;
+# page combo 1052: Off; Brief at start; Always;
+# page combo 1054: Light; Same as plugged in;
+# page combo 1061: Auto; Off; On;
+# page combo 1064: Auto; Full; Camera only; Off;
+# page combo 1117: Prefer visuals; Prefer smoothness;
+# page combo 1119: Auto; Off; On;
+# page combo 1121: Basic; Detailed; Detailed + stats;
+# page combo 1123: Top left; Top right;
 # rows per stored version: v-=674 v=#2=3 v=0=3 v=1=673 v=2=673 v=2x=3 v=3=3 v=junk=3
 # values per name (each stored version): Animation=17 AnimationMode=13 AnimeModel=12 AutoPreset=17 CleanUpStrength=11 Deband=17 DebandStrength=12 DisplayPeak=16 Enable=13 FgMethod=23 FgQuality=13 FrameLog=11 GrainRemoval=17 GrainStrength=18 HdrBoost=13 HdrCurve=11 HdrLimit=11 HdrMethod=11 HdrPin=10 HdrToSdr=12 HoldTransients=17 HoldUnexplained=17 HudLock=17 LineArt=17 MlModels=8 MlRuntime=8 NeuralRendering x CleanUp=64 NrAutoPreset=12 NrHdrProtect=10 NrPriority=12 NrStructure=14 NrTone=18 OnBattery=10 Osd=11 OsdCorner=10 OsdDetail=11 SdrGamma=11 SdrToHdr=17 Sharper=14 Smoother=22 SubtitleHold=17 UpscaleTarget=14 Upscaler=18 Vrr=12 VsrStyle=13
