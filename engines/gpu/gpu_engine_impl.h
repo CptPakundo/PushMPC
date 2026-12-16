@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The portable GPU engine's state (Engine::Impl) and the types it names, private to the engine's own files
+// (engines/gpu/gpu_engine.cpp, engines/gpu/gpu_hud.cpp).
+#pragma once
+#include "engines/gpu/gpu_engine.h"
+#include <map>
+#include <algorithm>
+#include "../../base/clock.h"   // the one monotonic clock
+#include <cmath>
+#include <cstring>
+#include <deque>
+#include <iterator>
+// HUD Lock: the rule (its constants, scales, the stillOf / edgeOf tables, the Auto gate), without contraction as
+// engines/portable/hud_planes.h includes it (clang and gcc with FMA would fuse a * b + c and change the tables)
+#if defined(__clang__)
+#pragma float_control(push)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__) && (defined(__aarch64__) || defined(__FMA__) || defined(__powerpc__))
+#pragma GCC push_options
+#pragma GCC optimize("fp-contract=off")
+#define PMVS_GPU_HUD_GCC 1
+#endif
+#include "../../engine/include/pushmpc/hud_lock.h"
+#if defined(__clang__)
+#pragma float_control(pop)
+#elif defined(PMVS_GPU_HUD_GCC)
+#pragma GCC pop_options
+#undef PMVS_GPU_HUD_GCC
+#endif
+
+namespace pmvs::gpu {
+
+inline VkDeviceSize Align(VkDeviceSize v, VkDeviceSize a) { return (v + a - 1) / a * a; }
+
+enum P { PPyr0, PPyrDown, PDedup, PMe, PMeFinal, PMad, PFb, PInterp, PNis, PEasu, PRcas, PPack, POfConv, PBlur, PTap, PHudUpdate, PHudWeight, PHudCompose, PCount };
+// Binding slots as the shaders declare them (hudupdate.comp, hudweight.comp, hudcompose.comp, fbcheck.comp).
+enum HudUpdateSlot : uint32_t { kUpBY, kUpBU, kUpBV, kUpAY, kUpAU, kUpAV, kUpState };
+enum HudWeightSlot : uint32_t { kWtState, kWtWeight, kWtLut, kWtCount };
+enum HudComposeSlot : uint32_t { kCoWeight, kCoAY, kCoAU, kCoAV, kCoOut, kCoMY, kCoMU, kCoMV };
+enum FbSlot : uint32_t { kFbOwn, kFbOther, kFbStats, kFbCons };
+// Pair::stats: 256-byte records; the MAD pass writes record 2, the forward and backward consistency checks 3 and 4.
+constexpr VkDeviceSize kStatsRecord = 256, kStatsMad = 2 * kStatsRecord, kStatsFbF = 3 * kStatsRecord, kStatsFbK = 4 * kStatsRecord;
+// Workgroups that cover n items with groups of `size` (the shader's local_size).
+inline uint32_t Groups(int n, int size) { return uint32_t((n + size - 1) / size); }
+constexpr VkDescriptorType CIS = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, SI = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SB = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                           SBD = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, UB = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, SMP = VK_DESCRIPTOR_TYPE_SAMPLER,
+                           SIM = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+struct GlobalMotion { float a[6] = {}; bool valid = false; };
+
+struct Engine::Impl {
+    std::shared_ptr<Context> ctx;
+    Config cfg;
+    int outW = 0, outH = 0, cw = 0, ch = 0, ocw = 0, och = 0, bps = 1;
+    float kRaw = 255.f, maxV = 255.f;
+    int levels = 4, finest = 1;
+    std::vector<int> lw, lh;        // pyramid level sizes
+    int fbx = 0, fby = 0, fbs = 16; // the finest grid (the field)
+    bool useOf = false;
+    Timing times;
+    std::shared_ptr<Synthesizer> synth;
+
+    struct Pipe { VkDescriptorSetLayout dsl = VK_NULL_HANDLE; VkPipelineLayout pl = VK_NULL_HANDLE; VkPipeline p = VK_NULL_HANDLE; std::vector<VkDescriptorType> types; uint32_t push = 0; };
+    Pipe pipes[PCount];
+    VkSampler nearest = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
+    VkSemaphore timeline = VK_NULL_HANDLE;
+    uint64_t value = 0;
+    VkCommandPool pool = VK_NULL_HANDLE;
+    struct Job { VkCommandBuffer cb = VK_NULL_HANDLE; VkDescriptorPool dp = VK_NULL_HANDLE; uint64_t value = 0; };
+    std::vector<Job> jobs;
+    size_t nextJob = 0;
+
+    // serial: which upload the slot holds (HUD Lock tells frames apart by it, not by the reused slot index)
+    struct Slot { Image y, u, v; std::vector<Image> pyr; Image pyrF, ofLuma; bool used = false; uint64_t lastUse = 0, serial = 0; };
+    uint64_t nextSerial = 0;
+    std::vector<Slot> slots;
+    struct Pair { bool used = false; int a = -1, b = -1; Buffer fieldF, fieldK, costF, costK, consF, consK, stats, hold, hostF, hostK; bool holdOn = false; int zx = 0, zy = 0, zw = 0, zh = 0; uint64_t lastUse = 0, meTicket = 0; double t0 = 0; uint64_t hudB = 0; };
+    std::vector<Pair> pairs;
+    std::vector<Buffer> sweep1, sweep2;   // per level
+    Buffer staging[2]; uint64_t stagingUse[2] = { 0, 0 }; int nextStaging = 0;
+    Buffer gpuPlanar; uint64_t gpuPlanarUse = 0;   // UploadWith's device-memory staging (made on first use)
+    VkDeviceSize stOffU = 0, stOffV = 0;
+    Buffer readback; VkDeviceSize outStride = 0, offU = 0, offV = 0; int pitchY = 0, pitchC = 0;
+    // an imported output (a player's dma-buf frame buffer) replacing the readback slot for one Generate / Real
+    const Buffer* extOut = nullptr;
+    std::map<int, Buffer> imports; int nextImport = 1;
+    Buffer rectBuf;   // ReadRect's host buffer (grown on demand)
+    VkImageUsageFlags planeUse = 0;   // the source slots' use (Configure): ReadRect copies out of a slot only with TRANSFER_SRC (Config::deviceReadback)
+    std::vector<bool> outUsed;
+    Buffer dedupStats; int nextDedup = 0;
+    Buffer dummy;
+    Image midY, midU, midV, upTmp, upY, coefScale, coefUsm;
+    Buffer nisUbo;
+    Buffer tapBuf;   // Tap's words (made on first use)
+    // ---- HUD Lock (Config::hudLock; engine/include/pushmpc/hud_lock.h) ----
+    // state: x, y, z (0), w as half bits; weight: the compose weight of the frames up to the next real frame; lut: stillOf
+    // and edgeOf by half bits (hud_lock.h's own functions); counts: two 256-byte samples (locked, moving), used in turn.
+    // The host side keeps what hud::Lock / PushHudLock keep: the update count, the pending sample (one sample late,
+    // never waited for), the proof mode, and the Auto gate.
+    struct Hud {
+        int mode = pushmpc::hud::kOff;
+        bool on = false;                    // asked for and this build has the shaders
+        Image state, weight;
+        Buffer lut, counts;
+        pushmpc::hud::AutoGate gate{ pushmpc::hud::kOff };
+        float lumaOffset = 0, lumaScale = 0, chromaScale = 0;
+        uint64_t updates = 0, samples = 0, countTicket = 0, composed = 0, stale = 0;
+        bool countPending = false, movesKnown = false;
+        int ring = 0, pendingRing = 0;
+        unsigned locked = 0, moving = 0, maxLocked = 0;
+        // the pairs estimated and not learned yet, in order; serials of the frames learned last
+        struct Entry { uint64_t a = 0, b = 0; int slotA = -1, slotB = -1; };
+        std::deque<Entry> queue;
+        uint64_t lastA = 0, lastB = 0;
+        // what hud::AutoGate::Poll reads
+        int w = 0, h = 0;
+        int width() const { return w; }
+        int height() const { return h; }
+        bool Counting() const { return true; }
+        unsigned LockedPixels() const { return locked; }
+        unsigned MovingPixels() const { return moving; }
+        unsigned ProofMode() const { return movesKnown && uint64_t(moving) * 4u >= uint64_t(w) * uint64_t(h) ? 1u : 0u; }
+    } hud, streamHud;   // streamHud: the stream's while a trial runs (SetTrial; the trial learns into a state of its own)
+    void HudFree();
+    bool HudSetup(std::string& err);
+    void HudHarvest();
+    bool HudStep(const Hud::Entry& e, std::string& err);
+    bool HudDrainTo(uint64_t b, std::string& err);   // learns every queued pair up to the one whose B is b
+    bool HudCompose(Job& j, const Pair& pr, int mode, int target, int out, std::string& err);
+    // optical flow
+    struct OfSet {
+        VkOpticalFlowSessionNV session = VK_NULL_HANDLE;
+        Image a, b, flowF, flowB, costF, costB;
+        Buffer bufF, bufB, cbufF, cbufB;
+        VkCommandBuffer cb = VK_NULL_HANDLE;
+        bool cost = false;
+        uint64_t last = 0;
+    };
+    std::vector<OfSet> ofSets;
+    size_t ofNext = 0;
+    int ofLevel = 0, ofGw = 0, ofGh = 0;   // the flow's input level (0 full size, 1 half) and its 4x4 grid
+    VkCommandPool ofPool = VK_NULL_HANDLE;
+    Buffer hintF, hintK, hintCost, hintStats;   // the hybrid mode's flow fields (block-matcher candidates)
+    void FreeOf()
+    {
+        const VkDevice d = ctx->Dev();
+        for (auto& s : ofSets) {
+            for (Image* i : { &s.a, &s.b, &s.flowF, &s.flowB, &s.costF, &s.costB }) ctx->Destroy(*i);
+            for (Buffer* b : { &s.bufF, &s.bufB, &s.cbufF, &s.cbufB }) ctx->Destroy(*b);
+            if (s.session) vkDestroyOpticalFlowSessionNV(d, s.session, nullptr);
+        }
+        ofSets.clear();
+        for (Buffer* b : { &hintF, &hintK, &hintCost, &hintStats }) ctx->Destroy(*b);
+        if (ofPool) vkDestroyCommandPool(d, ofPool, nullptr);
+        ofPool = VK_NULL_HANDLE;
+    }
+
+    ~Impl() { Free(); }
+    void Free();
+    bool MakePipes(std::string& err);
+    Job& Begin(std::string& err, bool& ok);
+    uint64_t Submit(Job& j, std::string& err, uint64_t waitValue = 0);
+    uint64_t SubmitEx(Job& j, const ExternalSync& s, std::string& err);   // also waits for / signals the owner's semaphores
+    bool WaitValue(uint64_t v, std::string& err) const;
+    void Barrier(VkCommandBuffer cb) const;
+    void ToGeneral(VkCommandBuffer cb, VkImage img) const;
+    // descriptor writing + dispatch for one pipeline
+    struct Bind {
+        Impl& m; Job& j; P p;
+        std::vector<VkWriteDescriptorSet> w;
+        std::deque<VkDescriptorImageInfo> ii;
+        std::deque<VkDescriptorBufferInfo> bi;
+        std::vector<uint32_t> dyn;
+        Bind(Impl& mm, Job& jj, P pp) : m(mm), j(jj), p(pp) {}
+        Bind& Img(uint32_t b, VkImageView v, VkSampler s = VK_NULL_HANDLE)
+        {
+            const VkDescriptorType t = m.pipes[p].types[b];
+            ii.push_back({ t == CIS || t == SMP ? (s ? s : m.nearest) : VK_NULL_HANDLE, v, VK_IMAGE_LAYOUT_GENERAL });
+            VkWriteDescriptorSet x{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+            x.dstBinding = b; x.descriptorCount = 1; x.descriptorType = t; x.pImageInfo = &ii.back();
+            w.push_back(x);
+            return *this;
+        }
+        Bind& Buf(uint32_t b, const Buffer& buf, VkDeviceSize off = 0, VkDeviceSize range = VK_WHOLE_SIZE)
+        {
+            const VkDescriptorType t = m.pipes[p].types[b];
+            if (t == SBD) { dyn.push_back(uint32_t(off)); bi.push_back({ buf.buf, 0, range }); }
+            else bi.push_back({ buf.buf, off, range });
+            VkWriteDescriptorSet x{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+            x.dstBinding = b; x.descriptorCount = 1; x.descriptorType = t; x.pBufferInfo = &bi.back();
+            w.push_back(x);
+            return *this;
+        }
+        bool Run(const void* push, uint32_t gx, uint32_t gy, std::string& err)
+        {
+            VkDescriptorSetAllocateInfo ai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+            ai.descriptorPool = j.dp; ai.descriptorSetCount = 1; ai.pSetLayouts = &m.pipes[p].dsl;
+            VkDescriptorSet set = VK_NULL_HANDLE;
+            if (vkAllocateDescriptorSets(m.ctx->Dev(), &ai, &set) != VK_SUCCESS) { err = "vkAllocateDescriptorSets failed"; return false; }
+            for (auto& x : w) x.dstSet = set;
+            vkUpdateDescriptorSets(m.ctx->Dev(), uint32_t(w.size()), w.data(), 0, nullptr);
+            vkCmdBindPipeline(j.cb, VK_PIPELINE_BIND_POINT_COMPUTE, m.pipes[p].p);
+            vkCmdBindDescriptorSets(j.cb, VK_PIPELINE_BIND_POINT_COMPUTE, m.pipes[p].pl, 0, 1, &set, uint32_t(dyn.size()), dyn.data());
+            if (m.pipes[p].push && push) vkCmdPushConstants(j.cb, m.pipes[p].pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, m.pipes[p].push, push);
+            vkCmdDispatch(j.cb, std::max(1u, gx), std::max(1u, gy), 1);
+            return true;
+        }
+    };
+    bool Interp(Job& j, int sa, int sb, const Pair* pr, float t, int mode, int target, int out, std::string& err);
+    bool UpscaleAndPack(Job& j, int out, std::string& err);
+    int OutFlags() const { return (cfg.semiPlanarOut ? 1 : 0) | ((cfg.msbOut && bps == 2 ? 16 - cfg.bits : 0) << 8); }
+    bool MotionDir(Job& j, int sa, int sb, const Pair* prev, bool forward, Pair& pr, std::string& err);
+    bool MotionOf(int sa, int sb, Pair& pr, bool fresh, bool hint, std::string& err);
+    bool hintNow = false;   // the hybrid mode: MotionDir adds the hint fields as candidates
+    // both fields' per-block consistency (fbcheck.comp twice) and the agreement counts
+    GlobalMotion globalF, globalK;   // fitted to the last pair's fields (FitAffine): the next pair's global candidate
+    // the fields into host memory (the global-motion fit reads them after the wait)
+    void Mirror(Job& j, Pair& pr)
+    {
+        Barrier(j.cb);
+        VkBufferCopy c{ 0, 0, VkDeviceSize(fbx) * VkDeviceSize(fby) * 8 };
+        vkCmdCopyBuffer(j.cb, pr.fieldF.buf, pr.hostF.buf, 1, &c);
+        vkCmdCopyBuffer(j.cb, pr.fieldK.buf, pr.hostK.buf, 1, &c);
+    }
+    bool Consist(Job& j, Pair& pr, std::string& err)
+    {
+        struct { int bx, by, bs; } pb{ fbx, fby, fbs };
+        const uint32_t gx = uint32_t((fbx + 7) / 8), gy = uint32_t((fby + 7) / 8);
+        if (!Bind(*this, j, PFb).Buf(kFbOwn, pr.fieldF).Buf(kFbOther, pr.fieldK).Buf(kFbStats, pr.stats, kStatsFbF, kStatsRecord).Buf(kFbCons, pr.consF).Run(&pb, gx, gy, err)) return false;
+        if (!Bind(*this, j, PFb).Buf(kFbOwn, pr.fieldK).Buf(kFbOther, pr.fieldF).Buf(kFbStats, pr.stats, kStatsFbK, kStatsRecord).Buf(kFbCons, pr.consK).Run(&pb, gx, gy, err)) return false;
+        return true;
+    }
+    // the stream's budget: slots, pairs and outs [0, n); the trial's reserve [n, size) (Engine::SetTrial). One picker for the three.
+    int nSlots = 0, nPairs = 0, nOuts = 0; bool trial = false;
+    template <class V, class U> int FreeIn(const V& v, int n, U used) const { for (int i = trial ? n : 0, e = trial ? int(v.size()) : n; i < e; ++i) if (!used(v[size_t(i)])) return i; return -1; }
+    int FreeSlot() const { return FreeIn(slots, nSlots, [](const Slot& s) { return s.used; }); }
+    int FreePair() const { return FreeIn(pairs, nPairs, [](const Pair& p) { return p.used; }); }
+    int FreeOut() const { return FreeIn(outUsed, nOuts, [](bool u) { return u; }); }
+};
+
+}  // namespace pmvs::gpu

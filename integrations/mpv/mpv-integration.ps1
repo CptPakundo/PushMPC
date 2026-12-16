@@ -59,6 +59,10 @@ param(
 )
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
+# the names table (schema/gen.js): beside this script in every package, else the repo's scripts folder (in-place runs)
+$NamesFile = @("$PSScriptRoot\pm_names.ps1", "$PSScriptRoot\..\..\scripts\pm_names.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $NamesFile) { throw "pm_names.ps1 is missing next to ${PSCommandPath} (and no repo scripts folder): run the Setup again" }
+. $NamesFile
 
 $script:PmRoot = ''
 $script:PmBegin = '# >>> PushMPC managed: do not edit between these lines (PushMPC uninstall removes them)'
@@ -67,12 +71,16 @@ $script:PmEnd = '# <<< PushMPC managed'
 function Get-PmEnv([string]$Root) {
     if ($Root) {
         $r = $Root.TrimEnd('\')
-        return [pscustomobject]@{ Fake = $true; AppData = "$r\AppData\Roaming"; LocalAppData = "$r\AppData\Local"; ProgramFiles = "$r\Program Files"
+        $e = [pscustomobject]@{ Fake = $true; AppData = "$r\AppData\Roaming"; LocalAppData = "$r\AppData\Local"; ProgramFiles = "$r\Program Files"
             ProgramFilesX86 = "$r\Program Files (x86)"; UserProfile = "$r\User"; UserPathFile = "$r\user-path.txt" }
+    } else {
+        $pf86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+        $e = [pscustomobject]@{ Fake = $false; AppData = $env:APPDATA; LocalAppData = $env:LOCALAPPDATA; ProgramFiles = $env:ProgramFiles
+            ProgramFilesX86 = $(if ($pf86) { $pf86 } else { $env:ProgramFiles }); UserProfile = $env:USERPROFILE; UserPathFile = '' }
     }
-    $pf86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
-    return [pscustomobject]@{ Fake = $false; AppData = $env:APPDATA; LocalAppData = $env:LOCALAPPDATA; ProgramFiles = $env:ProgramFiles
-        ProgramFilesX86 = $(if ($pf86) { $pf86 } else { $env:ProgramFiles }); UserProfile = $env:USERPROFILE; UserPathFile = '' }
+    # PushMPC's own folders from the names table, expanded against these roots (fake or real), not the process environment
+    $e | Add-Member DataRoot $PmNames.kDataRootWin.Replace('%LOCALAPPDATA%', $e.LocalAppData) -PassThru |
+        Add-Member MarkerRoot $PmNames.kMarkerRootWin.Replace('%APPDATA%', $e.AppData) -PassThru
 }
 
 # ------------------------------------------------------------------------------------------------ text with exact bytes
@@ -101,7 +109,7 @@ function Get-PmQuoted([string]$v) {
     return '%' + [Text.Encoding]::UTF8.GetByteCount($v) + '%' + $v
 }
 # pushmpc.lua sits next to pushmpc.vpy (the vsplugin component installs both)
-function Get-PmLuaPath([string]$ScriptPath) { (Join-Path (Split-Path -Parent $ScriptPath) 'pushmpc.lua').Replace('\', '/') }
+function Get-PmLuaPath([string]$ScriptPath) { (Join-Path (Split-Path -Parent $ScriptPath) $PmNames.kMpvScript).Replace('\', '/') }
 # The block names pushmpc.lua, which adds the filter with "vf append" once video runs: a filter that cannot start then
 # only logs a warning, where a vf= line would stop all playback (for every player that reads this mpv.conf, legacy
 # Emby Theater included), and hosts that reset vf (Stremio) get it back. -Direct: the vf line itself, for hosts that
@@ -117,9 +125,9 @@ function Get-PmShaderLines($E, [string]$ScriptPath) {
     $file = Join-Path (Split-Path -Parent $ScriptPath) ("shaders\ArtCNN_{0}_fragment.glsl" -f $(if ($big) { 'C4F32' } else { 'C4F16' }))
     if (-not (Test-Path -LiteralPath $file)) { return @() }
     $lines = @("script-opts-append=pushmpc-shaders=$(Get-PmQuoted $file.Replace('\', '/'))", "script-opts-append=pushmpc-shaders-when=$when")
-    # the anime upscaling shaders (ArtCNN, CuNNy as their authors publish them; Setup's anime-models-fetch.ps1 puts them in
+    # the anime upscaling shaders (ArtCNN, CuNNy as their authors publish them; Setup's component rows artcnn and cunny put them in
     # <InstallDir>\pmml\graphs\anime-sr): best first, each lighter than the one before; pushmpc.lua uses them for animation
-    $anime = @((Join-Path (Split-Path -Parent $ScriptPath) '..\pmml\graphs\anime-sr'), (Join-Path (Split-Path -Parent (Split-Path -Parent $ScriptPath)) 'pmml\graphs\anime-sr')) + @(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'PushMPC\pmml\graphs\anime-sr' }) |
+    $anime = @((Join-Path (Split-Path -Parent $ScriptPath) '..\pmml\graphs\anime-sr'), (Join-Path (Split-Path -Parent (Split-Path -Parent $ScriptPath)) 'pmml\graphs\anime-sr')) + @(if ($E.LocalAppData) { Join-Path $E.DataRoot 'pmml\graphs\anime-sr' }) |
         Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'ArtCNN_C4F16.glsl')) } | Select-Object -First 1
     if ($anime) {
         $set = foreach ($e in @(@('artcnn-c4f32', 'ArtCNN_C4F32.glsl'), @('artcnn-c4f32-ds', 'ArtCNN_C4F32_DS.glsl'), @('artcnn-c4f16', 'ArtCNN_C4F16.glsl'),
@@ -239,8 +247,8 @@ function Find-PmPlayers($E, [string[]]$MpvExe) {
     $kodiUser = @()
     foreach ($d in $kodiDirs) { if (Test-Path -LiteralPath "$d\portable_data" -PathType Container) { $kodiUser += "$d\portable_data\userdata" } }
     if ((Test-Path -LiteralPath "$($E.AppData)\Kodi" -PathType Container) -or $kodiDirs) { $kodiUser += "$($E.AppData)\Kodi\userdata" }
-    # the PushMPC Kodi add-on (kodiaddon/install/install.ps1) lists each Kodi it is in: that Kodi keeps its own player
-    $kodiMarker = "$($E.AppData)\PushMPC\kodi-addon.installed"
+    # the PushMPC Kodi add-on (routes/kodi/install/install.ps1) lists each Kodi it is in: that Kodi keeps its own player
+    $kodiMarker = "$($E.MarkerRoot)\kodi-addon.installed"
     $kodiAddon = @(if (Test-Path -LiteralPath $kodiMarker) { Get-Content -LiteralPath $kodiMarker | ForEach-Object { ($_ -split "`t")[0].TrimEnd('\') } })
     foreach ($u in ($kodiUser | Select-Object -Unique)) {
         if ($kodiAddon -contains (Split-Path -Parent $u).TrimEnd('\')) {
@@ -280,7 +288,7 @@ function Find-PmPlayers($E, [string[]]$MpvExe) {
         }
         $g = Test-PmPlexLibmpv $dll
         $vendor = if ($g.Vsr) { Get-PmGpuScaling $E } else { '' }
-        $sh = @(Get-PmShaderLines $E "$($E.LocalAppData)\PushMPC\vsplugin\pushmpc.vpy")
+        $sh = @(Get-PmShaderLines $E "$($E.DataRoot)\vsplugin\pushmpc.vpy")
         $ok = $g.Ok -and ($vendor -or $sh.Count)
         $found += [pscustomobject]@{ Player = $pl.Name; Exe = $dll; Kind = $(if ($ok) { 'plex' } else { 'none' }); Config = $(if ($ok) { $pl.Conf } else { '' }); Managed = [bool]$ok
             Scaling = $vendor
@@ -398,7 +406,7 @@ function Install-PmSmplayer {
     $k = Find-PmIniKey $lines 'advanced' 'mplayer_additional_options'
     $cur = if ($k.Value -ne $null) { $k.Value } else { '' }
     if (Test-Path -LiteralPath $side) {
-        $s = Get-Content -LiteralPath $side -Raw | ConvertFrom-Json
+        $s = (Read-PmText $side).Text | ConvertFrom-Json
         $orig = [string]$s.value; $hadKey = [bool]$s.hadKey
     } else { $orig = $cur; $hadKey = $k.Line -ge 0 }
     $value = ($orig.Trim() + ' ' + $Flags).Trim()
@@ -415,7 +423,7 @@ function Uninstall-PmSmplayer {
     [CmdletBinding(SupportsShouldProcess = $true)] param([string]$Ini)
     $side = "$Ini.pushmpc-backup.json"
     if (-not (Test-Path -LiteralPath $side)) { return 'not installed' }
-    $s = Get-Content -LiteralPath $side -Raw | ConvertFrom-Json
+    $s = (Read-PmText $side).Text | ConvertFrom-Json
     if (-not (Test-Path -LiteralPath $Ini)) { if ($PSCmdlet.ShouldProcess($side, 'remove')) { Remove-Item -LiteralPath $side }; return 'smplayer.ini is gone' }
     $t = Read-PmText $Ini
     $nl = Get-PmNewline $t.Text
@@ -465,7 +473,7 @@ function Set-PmJsonValues {
     if ($PSCmdlet.ShouldProcess($Path, "set $(@($Values.Keys) -join ', ')")) {
         $bom = $exists -and (Read-PmText $Path).Bom
         Write-PmText $Path (([pscustomobject]$cur | ConvertTo-Json -Depth 20) + "`n") $bom
-        $s = Get-Content -LiteralPath $side -Raw | ConvertFrom-Json
+        $s = (Read-PmText $side).Text | ConvertFrom-Json
         $s.written = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
         [IO.File]::WriteAllText($side, ($s | ConvertTo-Json -Depth 8))
     }
@@ -474,7 +482,7 @@ function Restore-PmJsonValues {
     [CmdletBinding(SupportsShouldProcess = $true)] param([string]$Path)
     $side = "$Path.pushmpc-backup.json"; $backup = "$Path.pushmpc-backup"; $absent = "$Path.pushmpc-absent"
     if (-not (Test-Path -LiteralPath $side)) { return 'not installed' }
-    $s = Get-Content -LiteralPath $side -Raw | ConvertFrom-Json
+    $s = (Read-PmText $side).Text | ConvertFrom-Json
     $note = ''; $rmDir = ''
     if (-not (Test-Path -LiteralPath $Path)) { $note = 'the file is gone' }
     elseif ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq $s.written) {
@@ -508,14 +516,14 @@ function Restore-PmJsonValues {
 }
 
 # ------------------------------------------------------------------------------------------------ MPC-QT
-function Get-PmMpcQtOwnFile($E) { "$($E.LocalAppData)\PushMPC\mpc-qt-mpv.conf" }
+function Get-PmMpcQtOwnFile($E) { "$($E.DataRoot)\mpc-qt-mpv.conf" }
 function Install-PmMpcQt {
     [CmdletBinding(SupportsShouldProcess = $true)] param($E, [string]$Settings, [string]$Block)
     $cur = Get-PmJson $Settings
     $side = "$Settings.pushmpc-backup.json"
     $useOwn = $true
     if (Test-Path -LiteralPath $side) {
-        $s = Get-Content -LiteralPath $side -Raw | ConvertFrom-Json
+        $s = (Read-PmText $side).Text | ConvertFrom-Json
         $useOwn = -not ($s.old.tweaksMpvOptionsFileChkBox.had -and $s.old.tweaksMpvOptionsFileChkBox.value -eq $true)
     } elseif ($cur.Contains('tweaksMpvOptionsFileChkBox') -and $cur['tweaksMpvOptionsFileChkBox'] -eq $true) { $useOwn = $false }
     $w = @()
@@ -542,7 +550,7 @@ function Uninstall-PmMpcQt {
     [CmdletBinding(SupportsShouldProcess = $true)] param($E, [string]$Settings)
     $side = "$Settings.pushmpc-backup.json"
     if (-not (Test-Path -LiteralPath $side)) { return 'not installed' }
-    $s = Get-Content -LiteralPath $side -Raw | ConvertFrom-Json
+    $s = (Read-PmText $side).Text | ConvertFrom-Json
     if ($s.PSObject.Properties['userFile'] -and $s.userFile) {
         $r = Uninstall-PmMpvConf $s.userFile
         if ($PSCmdlet.ShouldProcess($side, 'remove')) { Remove-Item -LiteralPath $side }
@@ -581,7 +589,7 @@ function Get-PmPlexBlock([string]$ScriptPath, [string]$Scaling, [string]$Nl) {
 }
 
 # ------------------------------------------------------------------------------------------------ Stremio 5.0.28+
-function Get-PmStremioOwnFile($E) { "$($E.LocalAppData)\PushMPC\stremio\mpv.conf" }
+function Get-PmStremioOwnFile($E) { "$($E.DataRoot)\stremio\mpv.conf" }
 function Install-PmStremio {
     [CmdletBinding(SupportsShouldProcess = $true)] param($E, [string]$Txt, [string]$Block)
     $side = "$Txt.pushmpc-backup.json"; $backup = "$Txt.pushmpc-backup"; $absent = "$Txt.pushmpc-absent"
@@ -611,7 +619,7 @@ function Uninstall-PmStremio {
     [CmdletBinding(SupportsShouldProcess = $true)] param($E, [string]$Txt)
     $side = "$Txt.pushmpc-backup.json"; $backup = "$Txt.pushmpc-backup"; $absent = "$Txt.pushmpc-absent"
     if (-not (Test-Path -LiteralPath $side)) { $r = Uninstall-PmMpvConf (Get-PmStremioOwnFile $E); return "own config file: $r" }
-    $s = Get-Content -LiteralPath $side -Raw | ConvertFrom-Json
+    $s = (Read-PmText $side).Text | ConvertFrom-Json
     if ($s.PSObject.Properties['userFile'] -and $s.userFile) {
         $r = Uninstall-PmMpvConf $s.userFile
         if ($PSCmdlet.ShouldProcess($side, 'remove')) { Remove-Item -LiteralPath $side }
@@ -762,7 +770,7 @@ function Get-PmUserPath($E) {
 function Set-PmUserPath($E, [string]$Value) {
     if ($E.Fake) { [IO.File]::WriteAllText($E.UserPathFile, $Value) } else { [Environment]::SetEnvironmentVariable('Path', $Value, 'User') }
 }
-function Get-PmStateFile($E) { "$($E.LocalAppData)\PushMPC\mpv-integration.json" }
+function Get-PmStateFile($E) { "$($E.DataRoot)\mpv-integration.json" }
 
 # ------------------------------------------------------------------------------------------------ VapourSynth self-test
 # A vf=vapoursynth that cannot start (no VSScript.dll found, a broken Python) makes mpv refuse to play every file
@@ -812,10 +820,10 @@ function Invoke-PmMpvIntegration {
     param([string]$Action, [string]$Root, [string]$ScriptPath, [string[]]$MpvExe, [int]$BufferedFrames = 8, [int]$ConcurrentFrames = 2, [switch]$NoSmplayer, [switch]$RuntimeOnPath)
     $E = Get-PmEnv $Root
     $script:PmRoot = $Root
-    if (-not $ScriptPath) { $ScriptPath = "$($E.LocalAppData)\PushMPC\vsplugin\pushmpc.vpy" }
+    if (-not $ScriptPath) { $ScriptPath = "$($E.DataRoot)\vsplugin\pushmpc.vpy" }
     $players = Find-PmPlayers $E $MpvExe
     $state = Get-PmStateFile $E
-    $runtime = "$($E.LocalAppData)\PushMPC\vapoursynth"
+    $runtime = "$($E.DataRoot)\vapoursynth"
     # VapourSynth R7x+ portable keeps VSScript.dll in its wheel's package folder (lib\site-packages\vapoursynth)
     if (Test-Path -LiteralPath "$runtime\lib\site-packages\vapoursynth\VSScript.dll") { $runtime = "$runtime\lib\site-packages\vapoursynth" }
     $rows = @()
@@ -863,7 +871,7 @@ function Invoke-PmMpvIntegration {
                         $w = Install-PmMpvConf $p.Config $pb
                     }
                 }
-                $done += [pscustomobject]@{ Kind = $p.Kind; Config = $p.Config }
+                $done += [pscustomobject]@{ Kind = $p.Kind; Config = $p.Config; Player = $p.Player }
                 $rows += [pscustomobject]@{ Player = $p.Player; Config = $p.Config; Result = 'installed'; Note = (@($p.Note) + @($w)) -join '; ' }
             }
             $addedPath = $false; $pathBefore = $null; $pathWritten = $null
@@ -877,7 +885,7 @@ function Invoke-PmMpvIntegration {
             }
             if ($PSCmdlet.ShouldProcess($state, 'record the installed targets')) {
                 New-Item -ItemType Directory -Path (Split-Path -Parent $state) -Force | Out-Null
-                $old = if (Test-Path -LiteralPath $state) { Get-Content -LiteralPath $state -Raw | ConvertFrom-Json } else { $null }
+                $old = if (Test-Path -LiteralPath $state) { (Read-PmText $state).Text | ConvertFrom-Json } else { $null }
                 $keepPath = $addedPath -or ($old -and $old.addedPath)
                 # the user PATH as it was, and as written: an untouched PATH goes back exactly (separators included)
                 if (-not $addedPath -and $old -and $old.PSObject.Properties['pathBefore']) { $pathBefore = $old.pathBefore; $pathWritten = $old.pathWritten }
@@ -887,7 +895,7 @@ function Invoke-PmMpvIntegration {
         }
         'Uninstall' {
             $targets = @()
-            if (Test-Path -LiteralPath $state) { $s = Get-Content -LiteralPath $state -Raw | ConvertFrom-Json; $targets = @($s.targets) } else { $s = $null }
+            if (Test-Path -LiteralPath $state) { $s = (Read-PmText $state).Text | ConvertFrom-Json; $targets = @($s.targets) } else { $s = $null }
             foreach ($p in $players) { if ($p.Managed -and -not ($targets | Where-Object { $_.Config -ieq $p.Config })) { $targets += [pscustomobject]@{ Kind = $p.Kind; Config = $p.Config } } }
             foreach ($t in $targets) {
                 $r = switch ($t.Kind) {

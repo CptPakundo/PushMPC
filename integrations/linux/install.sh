@@ -6,6 +6,7 @@
 #   ./install.sh [install]   [--flatpak ask|yes|no] [--nvidia-vfx ask|yes|no] [--yes] [--dry-run]
 #   ./install.sh uninstall   [--keep-flatpak-mpv]
 #   ./install.sh status
+#   ./install.sh part install|uninstall flatpak-mpv|mpv-players|nvvfx   one part's work, called by the component engine (parts.sh)
 #
 # Files: the plugin and pushmpc.vpy in ${XDG_DATA_HOME:-~/.local/share}/pushmpc/vsplugin; this script and
 # mpv-integration.sh are copied to ${XDG_DATA_HOME:-~/.local/share}/pushmpc so "uninstall" works without the download.
@@ -29,6 +30,8 @@
 #                     ~/.local/share/pushmpc/nvidia-vfx; uninstall removes it. pushmpc-nvvfx-selftest sits next to the plugin.
 #   Kodi (native)     ~/.kodi/userdata/playercorefactory.xml: mpv (or the Flathub mpv) as the external player
 #                     for every video, in marked parts
+#   KDE (Wayland)     a window rule per player found (~/.config/kwinrulesrc) that lets it use variable refresh in a window,
+#                     asked once (--kde-vrr yes|no answers ahead)
 # Environment for tests: HOME, XDG_*; PUSHMPC_SRC (folder with vsplugin/ and mpv-integration.sh; default: next to
 # this script); PUSHMPC_NO_PATH=1 ignores players on PATH. Exit code 0 = done (players that could not be set up are
 # reported, not errors).
@@ -39,22 +42,25 @@ XML_BEGIN='<!-- >>> PushMPC managed: PushMPC uninstall removes this -->'
 XML_END='<!-- <<< PushMPC managed -->'
 FLATPAK_MPV=io.mpv.Mpv
 
-action=install
-case ${1:-} in install|uninstall|status) action=$1; shift ;; esac
-flatpak_answer=ask; nvvfx_answer=ask; yes=0; dry=0; keep_fp=0
+action=install; id=''
+case ${1:-} in install|uninstall|status) action=$1; shift ;; part) action=part; verb=${2:-}; id=${3:-}; set -- ${PUSHMPC_PART_OPTS:-} ${4:+"$4"} ;; esac   # part <verb> <id> [--yes]: the engine's call
+opts=$*; choices=''
+flatpak_answer=ask; nvvfx_answer=ask; kwin_answer=ask; yes=0; dry=0; keep_fp=0
 while [ $# -gt 0 ]; do
     case $1 in
-        --flatpak) flatpak_answer=$2; shift 2 ;;
-        --nvidia-vfx) nvvfx_answer=$2; shift 2 ;;
+        --flatpak) flatpak_answer=$2; case $2 in no) choices="$choices,flatpak-mpv=removed" ;; yes) choices="$choices,flatpak-mpv=wanted" ;; esac; shift 2 ;;
+        --nvidia-vfx) nvvfx_answer=$2; case $2 in no) choices="$choices,nvvfx=removed" ;; yes) choices="$choices,nvvfx=wanted" ;; esac; shift 2 ;;
+        --kde-vrr) kwin_answer=$2; shift 2 ;;
         --yes|-y) yes=1; shift ;;
         --dry-run) dry=1; shift ;;
         --keep-flatpak-mpv) keep_fp=1; shift ;;
-        -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
         *) echo "install.sh: unknown option $1" >&2; exit 2 ;;
     esac
 done
 
 here=$(cd "$(dirname "$0")" && pwd)
+os=Linux
 src=${PUSHMPC_SRC:-$here}
 cfg=${XDG_CONFIG_HOME:-}; case $cfg in /*) ;; *) cfg=$HOME/.config ;; esac
 data=${XDG_DATA_HOME:-}; case $data in /*) ;; *) data=$HOME/.local/share ;; esac
@@ -152,6 +158,10 @@ vs_config() {
     return 0
 }
 vsconfig_revert() { return 0; }
+# the native mpv can run PushMPC's script (VapourSynth is there and its Python starts); sets st (vs_selftest)
+native_mpv_ok() { native_mpv_vs || return 1; vs_config; vs_selftest; st=$?; [ "$st" != 1 ]; }
+# PushMPC's native hook (setup.sh's part native) is in this mpv's mpv.conf: the VapourSynth block is then not added (never both)
+hooked() { [ -f "$pm/mpvnative-installer/pushmpc-native.sh" ]; }
 # mpv's VapourSynth filter on a generated picture: 0 = it runs, 1 = it cannot start (VSScript / Python), 2 = unknown
 vs_selftest() {
     d=$(mktemp -d 2>/dev/null || echo "${TMPDIR:-/tmp}/pushmpc-vstest.$$"); mkdir -p "$d"
@@ -330,9 +340,8 @@ kodi_revert() { kodi_strip "$1" > "$1.pushmpc-tmp" && mv "$1.pushmpc-tmp" "$1"; 
 # Only with NVIDIA's own driver (/proc/driver/nvidia exists; nouveau has none) and when this build carries the fetcher.
 nvproc=${PUSHMPC_NVIDIA_PROC:-/proc/driver/nvidia/version}
 ask_nvvfx() {
-    case $nvvfx_answer in yes) return 0 ;; no) return 1 ;; esac
-    [ "$yes" = 1 ] && return 0
-    [ -t 0 ] || { say "  (not asked: no terminal; run again with --nvidia-vfx yes to accept NVIDIA's licence and download it)"; return 1; }
+    [ "$nvvfx_answer" = yes ] || [ "$yes" = 1 ] || [ -d "$pm/nvidia-vfx" ] && return 0
+    [ -t 0 ] || { say "  (not asked: no terminal; run again with --nvidia-vfx yes to accept NVIDIA's licence and download it)"; return 3; }
     say ''
     say "Your NVIDIA graphics card can use NVIDIA's own video enhancement: RTX Video Super Resolution, RTX Video HDR"
     say "and frame generation. PushMPC may not ship NVIDIA's files, so they are downloaded from NVIDIA's package index"
@@ -341,26 +350,97 @@ ask_nvvfx() {
     say "AI Products). Without them PushMPC still works with its own frame generation."
     printf "Accept NVIDIA's licence and download NVIDIA's video effects now? [y/N] "
     read -r a || a=n
-    case $a in y|Y|yes|Yes) return 0 ;; *) return 1 ;; esac
+    case $a in y|Y|yes|Yes) return 0 ;; *) return 4 ;; esac
 }
-nvidia_step() {
-    [ -f "$pm/nvidia-vfx-fetch.sh" ] || return 0
-    [ -e "$nvproc" ] || return 0
+# asked before the part is taken out to be set up anew: what it needs is agreed to and here
+nvvfx_ask() { nvvfx_agreed && sh "$f" --download --accept-nvidia-license; }
+nvvfx_agreed() {
+    f=$src/nvidia-vfx-fetch.sh; [ -f "$f" ] || f=$src/scripts/nvidia-vfx-fetch.sh
+    [ -f "$f" ] && [ -e "$nvproc" ] || return 3
     say "NVIDIA driver found:"
-    if ! ask_nvvfx; then say "  NVIDIA's video effects not downloaded (PushMPC's own frame generation is used)"; return 0; fi
+    ask_nvvfx; rc=$?
+    [ "$rc" = 0 ] || say "  NVIDIA's video effects not downloaded (PushMPC's own frame generation is used)"
+    return $rc
+}
+nvvfx_install() {
+    nvvfx_agreed || return $?
     [ "$dry" = 1 ] && { say "would: sh $pm/nvidia-vfx-fetch.sh --accept-nvidia-license"; return 0; }
+    mkdir -p "$pm"; [ "$f" = "$pm/nvidia-vfx-fetch.sh" ] || cp "$f" "${f%-fetch.sh}-pin.json" "$pm/"
     sh "$pm/nvidia-vfx-fetch.sh" --accept-nvidia-license; rc=$?
     case $rc in
-        0) record "nvvfx"; say "  NVIDIA's video effects installed ($pm/nvidia-vfx)" ;;
+        0) say "  NVIDIA's video effects installed ($pm/nvidia-vfx)" ;;
         3) say "  NVIDIA publishes no video effects runtime for this processor type: PushMPC's own frame generation is used" ;;
         *) say "  NVIDIA's video effects could not be installed (exit $rc): PushMPC's own frame generation is used; run this again later" ;;
     esac
+    return $rc
+}
+nvvfx_uninstall() {
+    say "NVIDIA's video effects:"
+    [ ! -f "$pm/nvidia-vfx-fetch.sh" ] || sh "$pm/nvidia-vfx-fetch.sh" --uninstall || return 1
+    rm -f "$pm/nvidia-vfx-fetch.sh" "$pm/nvidia-vfx-pin.json"
+}
+
+# ------------------------------------------------------------------------------------------------ KDE: variable refresh in a window
+# KWin (Plasma 6.1 and newer) varies the refresh rate for full-screen windows, and for a window when a window rule says so.
+# kwinrulesrc holds one group per rule (keys and values: KWin's rulesettings.kcfg and rules.h). Up to Plasma 6.6 [General] lists the
+# groups (count, rules); newer KWins take every group ("Order" sorts them) and delete each group a "rules" list does not name.
+# So a list is only extended, or made where there is no rule yet.
+kwin_text() {   # <file> [<window class>...]: the file with PushMPC's own rules out, then one per class in
+    kf=$1; shift; [ -f "$kf" ] || kf=/dev/null
+    awk -v ours="$*" '
+        function users(s,   i, n, p, out) { n = split(s, p, ","); for (i = 1; i <= n; i++) if (p[i] !~ /^PushMPC-/) out = out (out == "" ? "" : ",") p[i]; return out }
+        /^\[/ { group = $0; mine = group ~ /^\[PushMPC-/; if (!mine && group != "[General]" && group !~ /^\[\$/) other = 1 }
+        mine { next }
+        group == "[General]" && /^count=/ { count = substr($0, 7) + 0; countat = m + 1 }
+        group == "[General]" && /^rules=/ { list = substr($0, 7); listat = m + 1 }
+        group == "[General]" && /^Order=/ { other = 1; $0 = "Order=" users(substr($0, 7)) }
+        { text[++m] = $0; if ($0 == "[General]") general = m }
+        END {
+            while (m && text[m] == "") m--
+            if (!listat) for (i = 1; i <= count; i++) list = list (i > 1 ? "," : "") i
+            list = users(list); n = split(ours, class, " ")
+            if (listat || countat || !other) for (i = 1; i <= n; i++) list = list (list == "" ? "" : ",") "PushMPC-" class[i]
+            lists = list == "" ? "" : "count=" split(list, p, ",") "\nrules=" list
+            if (lists != "" && !general) print "[General]\n" lists (m ? "\n" : "")
+            for (i = 1; i <= m; i++) {
+                if (i == listat) { if (lists != "") print lists } else if (i != countat) print text[i]
+                if (i == general && !listat && lists != "") print lists
+            }
+            for (i = 1; i <= n; i++) print "\n[PushMPC-" class[i] "]\nDescription=PushMPC: variable refresh in a window\nadaptivesync=true\nadaptivesyncrule=2\nwmclass=" class[i] "\nwmclassmatch=1"
+        }' "$kf"
+}
+kwin_write() {   # [<window class>...]; a file left without any rule goes
+    run mkdir -p "$cfg"; [ "$dry" = 1 ] && { say "would: window rules in $cfg/kwinrulesrc for: $*"; return 0; }
+    new=$(kwin_text "$cfg/kwinrulesrc" "$@") || return 1
+    if printf '%s\n' "$new" | grep -q -v -E '^(\[General\])?$'; then printf '%s\n' "$new" > "$cfg/kwinrulesrc"; else rm -f "$cfg/kwinrulesrc"; fi
+    ! have dbus-send stub || dbus-send --session --type=method_call --dest=org.kde.KWin /KWin org.kde.KWin.reconfigure >/dev/null 2>&1
     return 0
+}
+ask_kwin() {
+    [ "$kwin_answer" = yes ] && return 0
+    [ -t 0 ] || { say "  (not asked: no terminal; run again with --kde-vrr yes to add it)"; return 3; }
+    say "KDE varies your display's refresh rate (VRR) for full-screen players only. PushMPC can add a KDE window rule for"
+    say "each player it found, so that it also works in a window. The rules are removed again with PushMPC."
+    printf 'Add the window rules? [y/N] '
+    read -r a || a=n
+    case $a in y|Y|yes|Yes) return 0 ;; *) return 4 ;; esac
+}
+kwin_rules() {
+    case ":${XDG_CURRENT_DESKTOP:-}:${XDG_SESSION_TYPE:-}:" in *:KDE:*wayland:) ;; *) return 0 ;; esac
+    classes=''
+    for p in mpv=mpv vlc=vlc kodi=kodi celluloid=io.github.celluloid_player.Celluloid haruna=org.kde.haruna smplayer=smplayer mpc-qt=mpc-qt; do
+        if have "${p%%=*}" || { [ "$p" = mpv=mpv ] && flatpak_mpv; }; then classes="$classes ${p#*=}"; fi
+    done
+    [ "$kwin_answer" != no ] || { undo '^kwin-(rules|no)$'; record kwin-no; }
+    [ -n "$classes" ] && { [ "$kwin_answer" = yes ] || ! recorded kwin-no; } || return 0
+    say "KDE, variable refresh in a window:"
+    if ! recorded kwin-rules; then ask_kwin; rc=$?; [ $rc != 4 ] || record kwin-no; [ $rc = 0 ] || return 0; fi
+    kwin_write $classes && { record kwin-rules; say "  a window rule for:$classes"; }
 }
 
 # ------------------------------------------------------------------------------------------------ install
+check_package() { for f in pushmpc_vs.so pushmpc.vpy; do [ -f "$src/vsplugin/$f" ] || { echo "install.sh: $src/vsplugin/$f is missing (run install.sh from the unpacked PushMPC folder)" >&2; exit 1; }; done; }
 copy_files() {
-    for f in pushmpc_vs.so pushmpc.vpy; do [ -f "$src/vsplugin/$f" ] || { echo "install.sh: $src/vsplugin/$f is missing (run install.sh from the unpacked PushMPC folder)" >&2; exit 1; }; done
     run mkdir -p "$plugdir"
     run cp "$src/vsplugin/pushmpc_vs.so" "$src/vsplugin/pushmpc.vpy" "$plugdir/"
     # pushmpc.lua adds the filter at run time (mpv.conf names it): next to pushmpc.vpy
@@ -370,30 +450,34 @@ copy_files() {
     # the image model's helper pushmpc.lua starts when no PushMPC engine runs (next to pushmpc.lua)
     [ -f "$src/vsplugin/pushmpc-content" ] && { run cp "$src/vsplugin/pushmpc-content" "$plugdir/"; run chmod 755 "$plugdir/pushmpc-content"; }
     [ -f "$src/LICENSE" ] && run cp "$src/LICENSE" "$pm/"
-    # the Linux NVIDIA backend (when this build has it): its self-test next to the plugin, its runtime fetcher in $pm
+    # the Linux NVIDIA backend (when this build has it): its self-test next to the plugin
     [ -f "$src/vsplugin/pushmpc-nvvfx-selftest" ] && { run cp "$src/vsplugin/pushmpc-nvvfx-selftest" "$plugdir/"; run chmod 755 "$plugdir/pushmpc-nvvfx-selftest"; }
-    for f in nvidia-vfx-fetch.sh nvidia-vfx-pin.json; do
-        if [ -f "$src/$f" ]; then run cp "$src/$f" "$pm/$f"; elif [ -f "$src/scripts/$f" ]; then run cp "$src/scripts/$f" "$pm/$f"; fi
-    done
-    [ "$here/install.sh" = "$pm/install.sh" ] || run cp "$here/install.sh" "$pm/install.sh"
     if [ -f "$src/mpv-integration.sh" ]; then run cp "$src/mpv-integration.sh" "$mi"; elif [ -f "$src/integrations/mpv/mpv-integration.sh" ]; then run cp "$src/integrations/mpv/mpv-integration.sh" "$mi"; fi
     [ "$dry" = 1 ] && mi=$src/mpv-integration.sh && [ -f "$mi" ] || true
     say "PushMPC plugin: $plugdir"
 }
 
 ask_flatpak() {
-    case $flatpak_answer in yes) return 0 ;; no) return 1 ;; esac
-    [ "$yes" = 1 ] && return 0
-    [ -t 0 ] || { say "  (not asked: no terminal; run again with --flatpak yes to install it)"; return 1; }
+    [ "$flatpak_answer" = yes ] || [ "$yes" = 1 ] && return 0
+    [ -t 0 ] || { say "  (not asked: no terminal; run again with --flatpak yes to install it)"; return 3; }
     say ''
     say "Your mpv cannot run VapourSynth filters (Ubuntu, Debian and their derivatives build it without them),"
     say "so PushMPC cannot plug into it. PushMPC can install mpv from Flathub for your user only: no administrator"
     say "password, about 400 MB the first time, removed again when you uninstall PushMPC."
     printf 'Install the Flathub mpv now? [Y/n] '
     read -r a || a=n
-    case $a in ''|y|Y|yes|Yes) return 0 ;; *) return 1 ;; esac
+    case $a in ''|y|Y|yes|Yes) return 0 ;; *) return 4 ;; esac
 }
-install_flatpak_mpv() {
+# the Flathub mpv, only where no other mpv can take PushMPC; one the user installed is theirs: no record, so never removed here
+flatpak_mpv_ask() { flatpak_mpv_agreed && { ! flatpak_mpv || flatpak remote-info --user flathub "$FLATPAK_MPV" >/dev/null 2>&1; }; }   # before it is taken out to be set up anew: Flathub can be reached and has it
+flatpak_mpv_agreed() {
+    flatpak_mpv && { recorded flatpak-mpv-installed || return 3; }
+    hooked || native_mpv_ok && return 3
+    flatpak_mpv || ask_flatpak   # what is there was agreed to
+}
+flatpak_mpv_install() {
+    flatpak_mpv && recorded flatpak-mpv-installed && return 0
+    flatpak_mpv_agreed || return $?
     have flatpak || { say "  Flatpak is not installed. Install it first (Ubuntu/Debian: sudo apt install flatpak), then run this again."; return 1; }
     if ! flatpak remotes --user 2>/dev/null | grep -q '^flathub'; then
         run flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || return 1
@@ -403,37 +487,24 @@ install_flatpak_mpv() {
     run flatpak install --user -y --noninteractive flathub "$FLATPAK_MPV" || return 1
     record "flatpak-mpv-installed"
 }
+flatpak_mpv_uninstall() { undo '^(flatpak-mpv-installed|flathub-remote-added)$'; }
 
-do_install() {
-    copy_files
-    nvidia_step
-    targets=0
-    nat=0; native_mpv_vs && nat=1
+mpv_players_install() {
+    check_package; copy_files
+    targets=0; nat=0; hook=0
     conf=$cfg/mpv/mpv.conf
-    # PUSHMPC_NATIVE_HOOK=1 (setup.sh): PushMPC's native hook (mpvnative/install/pushmpc-native.sh) is active in this mpv's
-    # mpv.conf; the VapourSynth block is then not added (never both routes in one mpv)
-    hook=${PUSHMPC_NATIVE_HOOK:-0}
-    if [ "$hook" = 1 ]; then
-        say "mpv ($(command -v mpv)): PushMPC's native hook is in its mpv.conf (no VapourSynth needed)"; targets=$((targets + 1))
-    elif [ "$nat" = 1 ]; then
+    if hooked; then
+        hook=1; say "mpv ($(command -v mpv)): PushMPC's native hook is in its mpv.conf (no VapourSynth needed)"; targets=$((targets + 1))
+    elif native_mpv_vs; then
         say "mpv ($(command -v mpv)) has VapourSynth:"
-        vs_config
-        vs_selftest; st=$?
-        if [ "$st" = 1 ]; then
-            # mpv would refuse to play anything with a filter that cannot start: its mpv.conf is left alone
-            vs_hint; nat=0; nat_broken=1
-        else
-            [ "$st" = 2 ] && say "  (mpv's VapourSynth self-test could not run here; set up anyway)"
+        if native_mpv_ok; then
+            nat=1; [ "$st" = 2 ] && say "  (mpv's VapourSynth self-test could not run here; set up anyway)"
             mpvconf install "$conf" "$script"; record "mpvconf|$conf"; targets=$((targets + 1))
-        fi
+        else vs_hint; fi   # mpv would refuse to play anything with a filter that cannot start: its mpv.conf is left alone
     elif have mpv; then say "mpv ($(command -v mpv)) has no VapourSynth: its mpv.conf is not changed"
     fi
-    nat_broken=${nat_broken:-0}
     fp=0; flatpak_mpv && fp=1
-    if [ "$fp" = 0 ] && [ "$nat" = 0 ] && [ "$hook" = 0 ]; then
-        say "No mpv with VapourSynth found."
-        if ask_flatpak && install_flatpak_mpv; then fp=1; fi
-    fi
+    [ "$fp$nat$hook" = 000 ] && say "No mpv with VapourSynth found."
     fpconf=$fpdata/$FLATPAK_MPV/config/mpv/mpv.conf
     if [ "$fp" = 1 ]; then
         say "Flathub mpv ($FLATPAK_MPV):"
@@ -463,7 +534,7 @@ do_install() {
     for a in io.github.celluloid_player.Celluloid org.kde.haruna io.github.mpc_qt.mpc-qt com.github.iwalton3.jellyfin-mpv-shim org.jellyfin.JellyfinDesktop; do
         [ -d "$fpdata/$a" ] && say "Flatpak $a: its own mpv build, not changed (no VapourSynth plugin slot)"
     done
-    # the PushMPC Kodi add-on (kodiaddon/install/install.sh) plays inside Kodi itself: its marker lists each Kodi it is in,
+    # the PushMPC Kodi add-on (routes/kodi/install/install.sh) plays inside Kodi itself: its marker lists each Kodi it is in,
     # and that Kodi then keeps its own player (no mpv external-player rule)
     kmark=$cfg/pushmpc/kodi-addon.installed
     if { [ -d "$HOME/.kodi" ] || have kodi; } && [ -f "$kmark" ] && cut -f1 "$kmark" | grep -q -x -F "$HOME/.kodi"; then
@@ -475,6 +546,7 @@ do_install() {
         else say "  no mpv with VapourSynth: not changed"; fi
     fi
     [ -d "$fpdata/tv.kodi.Kodi" ] && say "Flatpak Kodi: its sandbox cannot start mpv: not changed"
+    kwin_rules
     say ''
     if [ "$targets" = 0 ]; then say "PushMPC is installed, but no player can use it yet (see above)."
     else say "PushMPC is installed. Play a video in mpv: it starts by itself. Settings: $cfg/pushmpc/settings.ini (Smoother=Auto by default)."; fi
@@ -482,33 +554,31 @@ do_install() {
 }
 
 # ------------------------------------------------------------------------------------------------ uninstall
-do_uninstall() {
-    [ -f "$state" ] || { say "PushMPC: nothing recorded in $state"; }
+# undo REGEX [-v]: what the undo list's lines of these kinds (-v: of all others) recorded is put back, newest first; the lines go
+undo() {
+    [ -f "$state" ] || return 0
+    cut -d'|' -f1 "$state" | grep -n -E ${2:-} "$1" | cut -d: -f1 | sort -rn | while read -r n; do
+        sed -n "${n}p" "$state" | { IFS='|' read -r kind a b
+        case $kind in
+            mpvconf) say "mpv.conf $a:"; sh "$mi" uninstall --conf "$a" | sed 's/^/  /'
+                     [ "$a" = "$qt_own" ] && rmdir "$(dirname "$a")" 2>/dev/null ;;
+            celluloid-userfile|mpcqt-userfile) say "$a:"; sh "$mi" uninstall --conf "$a" | sed 's/^/  /' ;;
+            celluloid) celluloid_uninstall "$a" "$b" ;;
+            file) say "$a:"; restore_file "$b" "${a}_revert" ;;
+            kwin-rules) say "KDE window rules: PushMPC's removed"; kwin_write ;;
+            flatpak-override) restore_file "$(fp_overrides)" fp_revert ;;
+            flatpak-mpv-installed) say "Removing the Flathub mpv PushMPC installed"; flatpak uninstall --user -y --noninteractive "$FLATPAK_MPV" ;;
+            flathub-remote-added) flatpak list --user 2>/dev/null | grep -q . || flatpak remote-delete --user flathub ;;
+        esac; }
+    done
+    awk -F'|' -v k="$1" -v inv="${2:-}" '(($1 ~ k) ? 1 : 0) == (inv == "" ? 0 : 1)' "$state" > "$state.new" && mv "$state.new" "$state"
+    [ -s "$state" ] || rm -f "$state"
+}
+mpv_players_uninstall() {
     [ -f "$mi" ] || mi=$src/mpv-integration.sh
-    if [ -f "$state" ]; then
-        # newest first
-        awk '{ a[NR] = $0 } END { for (i = NR; i > 0; i--) print a[i] }' "$state" | while IFS='|' read -r kind a b; do
-            case $kind in
-                mpvconf) say "mpv.conf $a:"; sh "$mi" uninstall --conf "$a" | sed 's/^/  /'
-                         [ "$a" = "$qt_own" ] && [ "$dry" = 0 ] && rmdir "$(dirname "$a")" 2>/dev/null ;;
-                celluloid-userfile|mpcqt-userfile) say "$a:"; sh "$mi" uninstall --conf "$a" | sed 's/^/  /' ;;
-                celluloid) celluloid_uninstall "$a" "$b" ;;
-                file) say "$a:"; restore_file "$b" "${a}_revert" ;;
-                flatpak-override) restore_file "$(fp_overrides)" fp_revert ;;
-                flatpak-mpv-installed)
-                    if [ "$keep_fp" = 1 ]; then say "Flathub mpv kept (--keep-flatpak-mpv)"
-                    else say "Removing the Flathub mpv PushMPC installed"; run flatpak uninstall --user -y --noninteractive "$FLATPAK_MPV"; fi ;;
-                nvvfx) say "NVIDIA's video effects:"; [ -f "$pm/nvidia-vfx-fetch.sh" ] && run sh "$pm/nvidia-vfx-fetch.sh" --uninstall ;;
-                flathub-remote-added) [ "$keep_fp" = 1 ] || { flatpak list --user 2>/dev/null | grep -q . || run flatpak remote-delete --user flathub; } ;;
-            esac
-        done
-    fi
-    run rm -rf "$plugdir"
-    run rm -f "$state" "$pm/LICENSE" "$pm/mpv-integration.sh" "$pm/nvidia-vfx-fetch.sh" "$pm/nvidia-vfx-pin.json"
-    [ "$here" = "$pm" ] || run rm -f "$pm/install.sh"
-    say "PushMPC removed."
-    [ "$dry" = 1 ] || { rm -f "$pm/install.sh" 2>/dev/null; rmdir "$pm" 2>/dev/null; }
-    return 0
+    undo '^(flatpak-mpv-installed|flathub-remote-added)$' -v
+    rm -rf "$plugdir"; rm -f "$pm/LICENSE" "$pm/mpv-integration.sh"
+    say "PushMPC plugin removed."
 }
 
 do_status() {
@@ -519,8 +589,22 @@ do_status() {
     return 0
 }
 
+if [ "$action" = part ]; then
+    case $verb:$id in
+        ask:mpv-players) exit 0 ;;
+        ask:flatpak-mpv|ask:nvvfx|install:flatpak-mpv|uninstall:flatpak-mpv|install:mpv-players|uninstall:mpv-players|install:nvvfx|uninstall:nvvfx) "$(printf '%s' "$id" | tr - _)_$verb"; exit $? ;;
+    esac
+    echo "install.sh: no part '$id' or no verb '$verb'" >&2; exit 64
+fi
+. "$here/parts.sh"
+mine=flatpak-mpv,mpv-players,nvvfx
 case $action in
-    install) do_install ;;
-    uninstall) do_uninstall ;;
-    status) do_status ;;
+    install)
+        [ "$here" = "$pm" ] || check_package   # an installed copy fetches its download (the engine)
+        case $choices in *nvvfx=removed*) say "NVIDIA's video effects not downloaded, and not asked about again (--nvidia-vfx yes adds them)" ;; esac
+        parts_install "${choices#,}" "$mine" ;;
+    uninstall)
+        keep=''; [ "$keep_fp" = 1 ] && { keep=flatpak-mpv; say "Flathub mpv kept (--keep-flatpak-mpv)"; }
+        parts_remove "$keep" "$mine" && say "PushMPC removed." ;;
+    status) do_status; engine list ;;
 esac

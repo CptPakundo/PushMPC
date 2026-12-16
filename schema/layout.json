@@ -1,0 +1,53 @@
+{
+  "about": "The companion app's tabs: tab > cards > rows, in the order shown. A row = a setting by its stored name (schema/settings.json), or a named block of the page (app/ui/app.js) with the settings it holds. fold = the card starts closed. schema/gen.js fails unless every setting the app can offer stands here exactly once (a row the store only reads, or one with noRow, stands nowhere). top = the blocks above the tabs. page = the DirectShow property page, top to bottom (schema/gen.js writes its dialog, routes/dshow/src/page_dialog.rc, and its row table, page_table.h): groups of cols 1 or 2 columns, each entry a row [stored name, control, and line when its words need a whole line: field to the right edge; tests/contract settings_corpus fails a word its field cuts] (IDC_PM_<control>, its caption IDC_PM_<control>_LBL, a Now line IDC_PM_<control>_NOW in a one-column group when resource.h has it; a row of kind dwordbool is a check box, its own caption) or a block of pageBlocks (the page's other controls: [kind, text, control, x, y, width (0: to the right edge), height, style], in dialog units from the block's corner; h = its height); a fold group sits in a box behind the page's Advanced button. Rows fill the columns in order; a block starts a new line. Each row's caption and tooltip are its settings.json label and tip; schema/gen.js fails a control resource.h lacks, a caption with no control id, and a page dialog written into PushMpcFilter.rc.",
+  "page": [
+    { "cols": 2, "rows": [["Enable", "ENABLE"], ["AutoPreset", "PRESET"]] },
+    { "rows": [["Smoother", "SMOOTH"], ["Sharper", "SHARP"], ["NeuralRendering", "CLEAN"], ["SdrToHdr", "HDR"], ["HdrBoost", "HDRBOOST"], { "block": "status" }, { "block": "advanced" }] },
+    { "label": "Advanced", "fold": true, "cols": 2, "rows": [["FgQuality", "FGQ"], ["VsrStyle", "STYLE"], ["UpscaleTarget", "TARGET"], ["Deband", "DEBAND"], ["CleanUpStrength", "STRENGTH"], ["DebandStrength", "DBSTR"], ["NrHdrProtect", "NRHDR"], ["GrainRemoval", "GRAIN"],
+      ["FgMethod", "FGMETHOD", "line"], ["Upscaler", "UPSCALER", "line"], ["HdrMethod", "HDRMETHOD", "line"], ["Vrr", "VRR"], ["DisplayPeak", "DISPPEAK"], ["HdrLimit", "HDRLIMIT"], ["HdrCurve", "HDRCURVE"], ["Hdr10PlusGaming", "HDRGAMING"], { "block": "caps" }, ["FrameLog", "FRAMELOG"], { "block": "import" },
+      ["Osd", "OSD"], ["OsdDetail", "OSDDETAIL"], ["OsdCorner", "OSDCORNER"], ["OnBattery", "BATTERY", "line"], { "block": "gsync" }, ["SubtitleHold", "SUBHOLD"], ["HudLock", "HUDLOCK"], ["Animation", "ANIM"], ["AnimationMode", "ANIMMODE"], ["HoldTransients", "FLASH"], ["HoldUnexplained", "POPIN"]] }
+  ],
+  "pageBlocks": {
+    "status": { "h": 80, "pieces": [["LTEXT", "Status", "STATUS_LBL", 0, 2, 100, 8, ""], ["EDITTEXT", "", "STATUS", 0, 12, 0, 64, "ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL"]] },
+    "advanced": { "h": 18, "pieces": [["PUSHBUTTON", "Show advanced settings", "ADVANCED", 0, 0, 110, 14, ""]] },
+    "caps": { "h": 37, "pieces": [["LTEXT", "", "CAPS_NOTE", 0, 0, 0, 24, ""], ["LTEXT", "", "DEBAND_NOW", 0, 26, 0, 8, "SS_ENDELLIPSIS"]] },
+    "import": { "h": 15, "pieces": [["PUSHBUTTON", "Import my PushFPS settings", "IMPORT", 0, 0, 120, 13, ""], ["LTEXT", "", "IMPORT_NOTE", 125, 2, 0, 8, "SS_ENDELLIPSIS"]] },
+    "gsync": { "h": 36, "pieces": [["PUSHBUTTON", "Turn on G-SYNC for MPC-HC", "GSYNC", 0, 0, 150, 13, ""], ["PUSHBUTTON", "Allow", "GSYNC_ALLOW", 155, 0, 50, 13, "NOT WS_VISIBLE"], ["PUSHBUTTON", "Not now", "GSYNC_NOTNOW", 209, 0, 50, 13, "NOT WS_VISIBLE"], ["LTEXT", "", "GSYNC_NOTE", 0, 15, 0, 17, ""]] }
+  },
+  "top": ["live"],
+  "tabs": [
+    { "id": "picture", "label": "Picture", "cards": [
+      { "rows": ["Enable", "NeuralRendering"] },
+      { "label": "Motion", "rows": ["Smoother", "FgQuality", "FgMethod"] },
+      { "label": "Upscaling", "rows": ["Upscaler", "Sharper", "UpscaleTarget", "VsrStyle", "AnimeModel"] },
+      { "label": "Clean-up", "rows": ["Deband", "DebandStrength", "GrainRemoval", "GrainStrength"] },
+      { "label": "Anime and overlays", "fold": true, "rows": ["Animation", "AnimationMode", "LineArt", "HoldUnexplained", "HoldTransients", "SubtitleHold", "HudLock"] },
+      { "label": "Neural Rendering details", "fold": true, "rows": ["CleanUpStrength", "NrTone", "NrStructure", "NrAutoPreset", "NrPriority", "NrHdrProtect"] }
+    ] },
+    { "id": "hdr", "label": "HDR", "cards": [
+      { "label": "SDR video", "rows": ["SdrToHdr", "HdrBoost", "HdrMethod", "HdrLimit"] },
+      { "label": "Screens", "rows": ["DisplayPeak", "Hdr10PlusGaming", { "block": "hdrpin", "holds": ["HdrPin"] }] }
+    ] },
+    { "id": "onscreen", "label": "On-screen", "cards": [
+      { "rows": ["Osd", "OsdDetail", "OsdCorner"] }
+    ] },
+    { "id": "players", "label": "Players", "cards": [
+      { "rows": [{ "block": "players", "holds": [] }] }
+    ] },
+    { "id": "components", "label": "Components", "cards": [
+      { "rows": [{ "block": "components", "holds": [] }] }
+    ] },
+    { "id": "updates", "label": "Updates", "cards": [
+      { "rows": [{ "block": "updates", "holds": [] }] }
+    ] },
+    { "id": "advanced", "label": "Advanced", "cards": [
+      { "label": "How Auto adjusts", "rows": [{ "block": "page", "holds": ["AutoPreset"] }] },
+      { "rows": ["Vrr", "OnBattery", "FrameLog"] },
+      { "label": "Upscaling details", "fold": true, "rows": ["VsrStrength", "SmartSr", "Deblur", "UpscalerSharpness", "VideoDenoise", "ImplNis"] },
+      { "label": "Motion details", "fold": true, "rows": ["FlowQuality", "VfgFlowRes", "VfgHighFlowRes", "VfgMixedTiers", "VfgFastFallback", "NvidiaFlowGrid", "AmdFlowHalfRes", "FgBorderGuard", "FgAntiFlicker", "HudProtect", "ImplHud", "ImplSubtitle", "ImplRife"] }
+    ] },
+    { "id": "help", "label": "Help", "cards": [
+      { "rows": [{ "block": "help", "holds": [] }] }
+    ] }
+  ]
+}

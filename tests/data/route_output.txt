@@ -1,0 +1,98 @@
+# The routes' output table (plan row c07b), read through tests/row_table.h by each route's own test program, which runs the
+# rows of its route (the id's first part). A row: <route>/<family>/<name> <rule> <input> = <expected>. A name in the expected
+# text stands for a constant of the code (the program puts its value in), so that row follows the constant. An input
+# column or a cell part that is not there reads as the row's result "missing column" (not of its type: "bad cell"), never 0.
+#
+# kodi: the add-on's decisions (routes/kodi/src/engine/win_anime_route.h), run by tests/e2e/kodi_route_test.cpp
+# vsr <screen width> <picture width>...: KodiVsrSuitable per picture (1: Kodi's Video Super Resolution suits it)
+# plan <source WxH> <screen WxH> <aspect: 0 the source's, or a:b> <Auto's anime model|-> <p pushcore, s its upscaler, u the
+#   user's Upscaling setting, - none>: PlanWindowsAnime -> <route kodi|pushcore> <output WxH> <vsr 0/1> <armed model|->
+# sr <sr on 0/1> <method>...: PushcoreSrDriverVsr per pushcore SR method (0 RTX VSR, 1 FSR, 2 NIS, 3 XeSS, 4 Intel VSR, 5 ZLUDA VSR)
+# allowed <sr on 0/1> <method> <source lines>...: PushcoreAnimeAllowed per height (before_vsr: kAnimeSrBeforeDriverVsr)
+# stepdown <model> <source WxH> <output WxH> <fps> <on-time ms>...: AnimeSrStepDown per measured speed (-1 nothing cheaper; < 0 ms: unknown)
+# transfer <proxy|planes> <transfer>...: AutoAnimeSrTakesTransfer per transfer characteristic (16 PQ, 18 HLG, 1 SDR)
+# override <PUSHMPC_KODI_DRAWN text, null unset, empty>...: KodiDrawnOverride
+# gate <armed model|-> <upscales 0/1> <drawn at the open 0/1> <override -1/0/1> <op>...: one PushcoreContentGate beside one
+#   AnimeAutoSwitch. Op <class U/D/L/G><time s>[c CG][! refused]: Update, then Done when it asks for an update (the running model
+#   follows an accepted one); shows - (nothing) or u + s switched, c CG, d drawn changed, D drawn, :<model|->; then /<Drawn()>.
+#   Op ?<class>[c]: WantDrawn 0/1. Op a: the switch armed 0/1.
+# keepup <op>...: one AnimeKeepUp (logic/auto/anime_keepup.h) at 24 fps, source time running on. Quantities carry
+#   their unit (rows::Quantity): win (the pictures a verdict covers), f (a frame's ms), s, pic, grace (pictures), rearm, real, decay (the back-offs); no
+#   bare numbers. Op new; feed:<pictures>:<ms|none>:<clock> -> the first trip N/T/R; pic:<pictures>:<on|late>:<clock>[:<s apart>] the same for
+#   pushcore's pictures (FeedPicture, no time known: VLC, Kodi's pushcore); due:<clock> RetryDue 0/1; defer:<clock>;
+#   trips; waiting 0/1; wait LastWaitS; median LastMedianMs; ontime OnTimeMs (unknown); gaveup 0/1; changed ModelChanged; was 0/1.
+# switch <armed model> <op>...: one AnimeAutoSwitch. Op <class U/D/L/G><time s>[c CG]: Update -> 1:<Next|-> or 0; commit:<s>;
+#   pause; resume; stop; step:<s>:<model> StepDown; armed 0/1; paused 0/1; running <model|->.
+#
+# kodi-cadence: the add-on's picture schedule (routes/kodi/src/cadence.h), run by tests/e2e/kodi_cadence_test.cpp
+# held <k> <op>...: one HeldCadence at k pictures a frame, 25 fps (40000 us a frame). Op <pts>[r repeat][g not contiguous][x the
+#   engine has no pair]: Next, shows - (nothing) or its pictures <pts>:<t>[r real][n the engine's newest], comma-separated;
+#   _<op> calls without showing; D Drain; c R<repeats>S<stills>; h Have 0/1
+#
+# kodi-pushcore: the add-on's pushcore route on WARP, stub core (tests/e2e/kodi_pushcore_route_test.cpp). A luma: a picture's
+#   mean read back (8-bit scale) to the nearest 5, - none. blend <bits> <semi|planar> <k> -> the real frames, each generated;
+#   sr <bits> <layout> -> <output WxH> <anime model> 3 pictures, the stand-in, the model after the update to anime, and back;
+#   drawn -> the generated picture, <of 40 measured> <a class 0/1>; late -> real, generated before held frames on, then after
+#
+# vlc: the VLC module (routes/vlc/src), run by tests/e2e/vlc_engine_test.cpp
+# hudlock <word, empty>...: pm_hud_lock_word -> off / on / auto, +named when its note names the word (+note: another note)
+# comb <8-bit|10-bit-lsb|p010> <woven|whole>: the interlace meter through the module's wrapper (pm_comb.h) on tests/comb_synth.h
+#   scenes -> its verdict, moving (moving frames measured), and for woven fields combed (combed frames counted)
+kodi-cadence/held/twos held 2 0gx 40000r 80000 120000r 160000 c = - - 0:0r,20000:0.25,40000:0.5,60000:0.75 - 80000:0r,100000:0.25,120000:0.5,140000:0.75 R2S0
+kodi-cadence/held/threes held 2 _0gx 40000r 80000r 120000 = - - 0:0r,20000:0.166667,40000:0.333333,60000:0.5,80000:0.666667,100000:0.833333
+kodi-cadence/held/still held 2 _0gx 40000r 80000r 120000r 160000r 200000r 240000 c 280000r 9000000g 9040000r D h = - - - 0:0rn,40000:0rn,80000:0rn,120000:0rn 160000:0rn 200000:0r,220000:0.5 R5S1 - 240000:0r,280000:0r - 9000000:0rn,9040000:0rn 0
+kodi-cadence/held/no-engine-pair held 2 _0gx _40000rx 80000x = 0:0r,40000:0r
+kodi-pushcore/blend/8-semi-x2 blend 8 semi 2 = 60 180 120
+kodi-pushcore/blend/8-planar-x4 blend 8 planar 4 = 60 180 90 120 150
+kodi-pushcore/blend/10-semi-x2 blend 10 semi 2 = 60 180 120
+kodi-pushcore/blend/10-planar-x4 blend 10 planar 4 = 60 180 90 120 150
+kodi-pushcore/sr/8-semi sr 8 semi = 2560x1440 -1 60 120 180 180 0 -1
+kodi-pushcore/sr/10-planar sr 10 planar = 2560x1440 -1 60 120 180 180 0 -1
+kodi-pushcore/drawn/open drawn = 120 40 1
+kodi-pushcore/drawn/late late = 180 120 120 180
+vlc/hudlock/words hudlock OFF 1 yes TRUE no False bogus empty = off on on on off off auto+named auto
+vlc/comb/8-bit-woven comb 8-bit woven = interlaced moving combed
+vlc/comb/8-bit-whole comb 8-bit whole = progressive moving
+vlc/comb/10-bit-lsb-woven comb 10-bit-lsb woven = interlaced moving combed
+vlc/comb/10-bit-lsb-whole comb 10-bit-lsb whole = progressive moving
+vlc/comb/p010-woven comb p010 woven = interlaced moving combed
+vlc/comb/p010-whole comb p010 whole = progressive moving
+kodi/vsr/4k-screen vsr 3840 3840 1920 2560 = 0 1 1
+kodi/plan/pushcore-sr plan 1920x1080 3840x2160 0 artcnn-c4f16-ds ps = pushcore 3840x2160 1 artcnn-c4f16
+kodi/plan/anamorphic plan 1920x1080 3840x2160 4:3 artcnn-c4f16-ds ps = pushcore 2880x2160 1 artcnn-c4f16
+kodi/plan/bridge-keeps-size plan 1920x1080 3840x2160 0 artcnn-c4f16-ds p = kodi 0x0 1 -
+kodi/plan/no-pushcore plan 1920x1080 3840x2160 0 artcnn-c4f16-ds - = kodi 0x0 1 -
+kodi/plan/no-model plan 1920x1080 3840x2160 0 - ps = kodi 0x0 1 -
+kodi/plan/user-setting plan 1920x1080 3840x2160 0 artcnn-c4f16-ds psu = kodi 0x0 1 -
+kodi/plan/screen-not-larger plan 1920x1080 1920x1080 0 artcnn-c4f16-ds ps = kodi 0x0 1 -
+kodi/plan/screen-not-known plan 1920x1080 0x2160 0 artcnn-c4f16-ds ps = kodi 0x0 1 -
+kodi/sr/driver-vsr sr 1 0 4 5 1 2 3 = 1 1 1 0 0 0
+kodi/sr/off sr 0 0 = 0
+kodi/allowed/rtx-vsr allowed 1 0 576 480 720 1080 = before_vsr before_vsr 1 1
+kodi/allowed/intel-vsr allowed 1 4 576 480 720 1080 = before_vsr before_vsr 1 1
+kodi/allowed/zluda-vsr allowed 1 5 576 480 720 1080 = before_vsr before_vsr 1 1
+kodi/allowed/fsr allowed 1 1 480 1080 = 1 1
+kodi/allowed/nis allowed 1 2 480 1080 = 1 1
+kodi/allowed/xess allowed 1 3 480 1080 = 1 1
+kodi/stepdown/c4f32-1080p-to-4k stepdown 3 1920x1080 3840x2160 24 6 30 45 60 -1 = 0 0 7 -1 0
+kodi/stepdown/cheapest stepdown 7 1920x1080 3840x2160 24 10 = -1
+kodi/stepdown/animesr-x4 stepdown 10 720x480 2880x1920 24 40 = -1
+kodi/transfer/proxy transfer proxy 16 18 = 1 1
+kodi/transfer/planes transfer planes 16 18 1 = 0 0 1
+kodi/override/env override null empty 0 1 = -1 -1 0 1
+kodi/gate/updates gate artcnn-c4f16 1 0 -1 U0.5 D2 D3 D5c D12.5c L20 L32.6 = -/0 usdD:artcnn-c4f16/1 -/1 -/1 ucD:artcnn-c4f16/1 -/1 usd:-/0
+kodi/gate/refused-model gate cunny-fast 1 0 -1 D1! a L20 = usdD:cunny-fast/0 0 u:-/0
+kodi/gate/no-upscaler gate artcnn-c4f16 0 0 -1 D1 = udD:-/1
+kodi/gate/drawn gate - 0 0 -1 U0.5 L1 D12 D25c L36 L42.5 D50 D73 ?L ?G ?Dc = -/0 u:-/0 udD:-/1 ucD:-/1 uD:-/1 ud:-/0 -/0 udD:-/1 0 0 1
+kodi/gate/refused-drawn gate - 0 0 -1 D1! D15 D31.5 = udD:-/0 -/0 udD:-/1
+kodi/gate/override-off gate - 0 0 0 D1 ?D = u:-/0 0
+kodi/gate/override-on gate - 0 1 1 L1 ?L = uD:-/1 1
+kodi/keepup/slow keepup new feed:6win:5f:0s waiting wait median ontime new feed:6win:1.5f:0s new feed:6win:none:0s = R 1 1real 5f unknown T N
+kodi/keepup/decay keepup new feed:3win:0.3f:0s feed:4win:5f:10s trips due:10s+1rearm feed:3win:0.3f:100s trips feed:3win:0.3f:10s+1decay trips feed:4win:5f:2000s trips wait = N T 1 1 N 1 N 0 T 1 1rearm
+kodi/keepup/refused keepup new feed:3win:0.3f:0s feed:4win:5f:0s trips waiting defer:0s trips waiting wait feed:6win:5f:1rearm-1s feed:6win:5f:1rearm trips defer:100s defer:1000s gaveup feed:6win:5f:1e6s = N T 1 1 0 0 1rearm N T 1 1 N
+kodi/keepup/changed keepup new feed:3win:0.3f:0s ontime changed ontime was = N 0.3f unknown 0
+kodi/keepup/pictures-grace keepup new pic:1grace+66pic:late:0s pic:1win:late:0s wait was = N T 1rearm 0
+kodi/keepup/pictures-waits keepup new pic:3win:on:0s was pic:4win:late:0s wait due:1rearm pic:4win:late:100s wait due:100s+2rearm pic:4win:late:400s wait due:400s+1real-1s due:400s+1real = N 1 T 1rearm 1 T 2rearm 1 R 1real 0 1
+kodi/keepup/pictures-too-few keepup new pic:1grace:on:0s pic:10pic:late:0s:0.375s trips = N N 0
+kodi/switch/back-off switch artcnn-c4f32 D1 commit:1 pause armed running paused D2 resume armed paused D3 commit:3 step:4:artcnn-c4f16 paused running D5 L40 commit:40 D80 commit:80 resume paused D81 commit:81 step:90:artcnn-c4f16 commit:90 resume L91 stop armed running paused D100 resume armed = 1:artcnn-c4f32 0 - 1 0 1 0 1:artcnn-c4f32 1 artcnn-c4f16 0 1:- 1:artcnn-c4f16 0 1:artcnn-c4f32 1:- 0 - 0 0 0
+kodi/switch/plan switch artcnn-c4f16 D2 commit:2 running L40 commit:40 running D80c commit:80 running L120 commit:120 running = 1:artcnn-c4f16 artcnn-c4f16 1:- - 1:artcnn-c4f16 artcnn-c4f16 1:- -

@@ -1,0 +1,20 @@
+{
+  "note": "The community DLSS-G port sdli1995/dlssg_for_sm86 (MIT; its Turing kernels come from Coldwood1026/dlssg_for_sm75) for RTX 20, GTX 16 and RTX 30. The one source of its pins: scripts/pushmpc-install.ps1 (Add-DlssgPort: Setup fetches the release and checks the kept files) and pushcore (engine/CMakeLists.txt generates the constants engine/src/PushCoreDlssgPort.h verifies before loading). The port runs on NVIDIA's DLSS-G runtime that the runtime package already carries in runtime/experimental/dlssg-lite (the same file the release zip holds), so Setup keeps only the port's own files; the runtime's SHA-256 and size are its NVIDIA row runtime/experimental/<runtime.path> in scripts/runtime-pins.json (its one home). runtime.path and folder are relative to <root>/runtime/experimental. zip: the release (url, pin '<SHA-256> <size>'); files: <path under folder> = [<zip entry>, '<SHA-256> <size>'] (the port's own files, all kept); roles: which file the core loads as backend and as kernels. SHA-256 in upper-case hex.",
+  "version": "0.4.3-bugfix2",
+  "repo": "sdli1995/dlssg_for_sm86",
+  "commit": "cb1d61005d26d69d525da5f8d639ec9157a28d5c",
+  "zip": { "url": "https://github.com/sdli1995/dlssg_for_sm86/releases/download/0.4.3-bugfix2/dlssg-release-0.4.3-bugfix2-x64.zip", "pin": "032735C063D372D52961CA4583D449FA2F800BE74D5D6373DA3EE9B574BC0860 145644848",
+    "files": {
+      "dlssg_sm86/backend/sm86_backend.dll": ["dlssg_sm86/backend/sm86_backend.dll", "2E73FF16DB16CF75BD9AECFDBE918520C112DB4595572602BAB0BE311E472FDB 2794784"],
+      "dlssg_sm86/kernels/fg_kernels.dll": ["dlssg_sm86/kernels/fg_kernels.dll", "1B98A185873EDEFBFAC0FBC2874B1DA85289B84C963D340F87C7CC5E7EAFF7B3 19995936"],
+      "LICENSE.md": ["LICENSE.md", "7537220F50C6430D953EDA8BFF01F0817014E604CB3607F3B62C786D070D8570 1065"],
+      "THIRD_PARTY_NOTICES.txt": ["THIRD_PARTY_NOTICES.txt", "4963071AAD4988B4B2323A35EB36AE0FBB23FABA3D50BE03CF0D85313F5206B9 11299"] },
+    "roles": { "backend": "dlssg_sm86/backend/sm86_backend.dll", "kernels": "dlssg_sm86/kernels/fg_kernels.dll" } },
+  "folder": "community/dlssg-sm75",
+  "runtime": { "path": "dlssg-lite/nvngx_dlssg.dll", "version": "310.9.16.0" },
+  "upstream": [
+    {"name": "DLSS-G port (RTX 20/30, GTX 16)", "pinned": "/version", "git": "https://github.com/sdli1995/dlssg_for_sm86", "pattern": "v?(?P<v>\\d+(?:\\.\\d+)+(?:-[\\w.]+)?)", "repoId": 1360432710, "trust": "community", "rows": ["dlssg-port"], "tag": "{v}", "templates": {
+      "/zip/url": "https://github.com/sdli1995/dlssg_for_sm86/releases/download/{tag}/dlssg-release-{v}-x64.zip"}},
+    {"name": "DLSS-G port runtime", "pinned": "/runtime/version", "none": "comes inside the Veyra NVIDIA runtime package (follows it)"}
+  ]
+}

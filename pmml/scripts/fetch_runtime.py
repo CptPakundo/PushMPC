@@ -103,14 +103,21 @@ class Archive:
         self.handle.close()
 
 
-def extract(archive: Path, patterns: list[str], dest: Path, flatten: bool = True, strip: str | None = None) -> list[str]:
+def extract(archive: Path, patterns: list[str], dest: Path, flatten: bool = True, strip: str | None = None,
+            keep_dirs: list[str] | None = None) -> list[str]:
+    """keep_dirs (the pin's keepDirs): a flattened member whose folder is named there keeps that one folder
+    (onnxruntime-ep-webgpu 0.6.0: onnxruntime_ep_webgpu/D3D12/*.dll -> D3D12/, the layout its PyPI description documents)."""
     dest.mkdir(parents=True, exist_ok=True)
     got = []
     a = Archive(archive)
     for name, member, _ in a.members:
         if not any(fnmatch.fnmatch(name, pat) or fnmatch.fnmatch(name, pat.replace("**/", "")) for pat in patterns):
             continue
-        rel = PurePosixPath(name).name if flatten else (name[len(strip):] if strip and name.startswith(strip) else name)
+        p = PurePosixPath(name)
+        if flatten and keep_dirs and len(p.parts) >= 2 and p.parts[-2] in keep_dirs:
+            rel = f"{p.parts[-2]}/{p.name}"
+        else:
+            rel = p.name if flatten else (name[len(strip):] if strip and name.startswith(strip) else name)
         out = dest / rel
         out.parent.mkdir(parents=True, exist_ok=True)
         with a.open(member) as src, out.open("wb") as dst:
@@ -235,7 +242,7 @@ def main() -> int:
         if a.list:
             list_archive(arc)
         dest = out / "eps" / ep
-        files = extract(arc, spec.get("extract", entry["extract"]), dest)
+        files = extract(arc, spec.get("extract", entry["extract"]), dest, keep_dirs=spec.get("keepDirs"))
         files += soname_links(dest, files)
         # the pin's patterns in priority order (pattern first, then file): in file order a dependency fitting a later
         # pattern wins (onnxruntime-qnn 2.8.0: QnnHtpPrepare.dll fitted *qnn*ep*, CI run 45940733396)

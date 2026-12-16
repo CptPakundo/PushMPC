@@ -9,12 +9,14 @@
 
     pushmpc-plex.ps1 status                  Plex installs, their versions, tested or not, swapped or not
     pushmpc-plex.ps1 apply   [-Yes]          swap where the Plex version is tested (asks for administrator permission:
-                                             Plex lives in Program Files); registers the logon check
-    pushmpc-plex.ps1 check                   at logon (scheduled task): after a Plex update, swap again when the new version
-                                             is tested, else leave Plex's own (capture mode covers it)
-    pushmpc-plex.ps1 restore                 put Plex's own library back everywhere, remove the logon check
+                                             Plex lives in Program Files)
+    pushmpc-plex.ps1 check                   when a PushMPC player starts (pushmpc-install.ps1 recheck): after a Plex
+                                             update, swap again when the new version is tested (one UAC prompt, only
+                                             then), else leave Plex's own (capture mode covers it)
+    pushmpc-plex.ps1 restore                 put Plex's own library back everywhere
   -InstallDir: PushMPC's folder. -PlexRoot: a folder that holds "Plex\Plex HTPC" and "Plex\Plex" (tests; default
-  %ProgramFiles%). -Archive: the pinned mpv build archive already on disk. -NoTask: no logon task (tests).
+  %ProgramFiles%). -Archive: the pinned mpv build archive already on disk. -NoTask: leave the old logon task of earlier
+  builds alone (tests).
   -DryRun, -Machine as in pushmpc-install.ps1. Exit 0 = done (a Plex that is not swapped is reported, not an error).
   Works with Windows PowerShell 5.1 and PowerShell 7.
 #>
@@ -36,14 +38,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# shinchiro/mpv-winbuild-cmake: libmpv (mpv-dev, x86-64 baseline) with VapourSynth and Lua
-$Libmpv = @{
-    Version = '20261111-git-bcde6b93cc'
-    Asset   = 'mpv-dev-x86_64-20261111-git-bcde6b93cc.7z'
-    Url     = 'https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-x86_64-20261111-git-bcde6b93cc.7z'
-    Sha256  = '273C079B11EA5575822F972756F4C9A71149A5C10130353ABEB8586738938452'
-    Size    = 31776374
-}
 # Plex versions this swap was tested with (CI: the libmpv loads and plays through PushMPC's block); other versions keep
 # Plex's own library and get capture mode
 $Tested = @{ 'Plex HTPC' = @('1.71.*'); 'Plex for Windows' = @('1.115.*') }
@@ -51,9 +45,7 @@ $TaskPath = '\PushMPC\'; $TaskName = 'Plex libmpv check'
 $PlexDir = Join-Path $InstallDir 'plex'
 $StateFile = Join-Path $PlexDir 'plex.json'
 
-function M([string]$t) { [Console]::Out.WriteLine("@@$t"); [Console]::Out.Flush() }
-function Info([string]$t) { if ($Machine) { M "info|$t" } else { Write-Host "    $t" }; if ($ResultFile) { Add-Content -LiteralPath $ResultFile -Value "info|$t" } }
-function Warn([string]$t) { if ($Machine) { M "warn|$t" } else { Write-Host "    $t" -ForegroundColor Yellow }; if ($ResultFile) { Add-Content -LiteralPath $ResultFile -Value "warn|$t" } }
+. (Join-Path $PSScriptRoot 'pm_child.ps1')   # M, Info, Warn, Test-Admin, Unregister-Check, Test-RecentDecline
 function Get-Sha256([string]$p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToUpperInvariant() }
 
 # Plex's version: its Apps entry (DisplayVersion, the version Plex shows), else the program's file version
@@ -87,41 +79,29 @@ function Get-Plex {
 # (Windows PowerShell 5.1's ConvertFrom-Json returns a JSON array as one object: unrolled here)
 function Read-State { if (Test-Path -LiteralPath $StateFile) { try { $j = Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json; return @($j | ForEach-Object { $_ } | Where-Object { $_ -and $_.Dll }) } catch { } }; return @() }
 function Write-State($rows) { if ($DryRun) { return }; New-Item -ItemType Directory -Force $PlexDir | Out-Null; ConvertTo-Json @($rows) -Depth 4 | Set-Content -LiteralPath $StateFile -Encoding UTF8 }
-function Test-Admin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
 
-# our libmpv-2.dll from the pinned archive (7z: Windows' tar reads it; 7-Zip when present)
+# our libmpv-2.dll from the pinned archive: shinchiro's libmpv (mpv-dev, x86-64 baseline, VapourSynth + Lua), from the one
+# shinchiro pin (vapoursynth-pin.json shinchiroMpv.libmpv), fetched, checked and unpacked by pm_fetch.ps1; both files are next to
+# this script in the repository and in the installed filter folder (status and restore need neither)
 function Get-OurLibmpv {
+    $pf = Join-Path $PSScriptRoot 'vapoursynth-pin.json'; if (-not (Test-Path -LiteralPath $pf)) { Warn "$pf not found: no libmpv"; return '' }
+    $Pin = (Get-Content -LiteralPath $pf -Raw | ConvertFrom-Json).shinchiroMpv
+    function Step([string]$t) { Info $t }
+    . (Join-Path $PSScriptRoot 'pm_fetch.ps1')
+    $sha = "$($Pin.libmpv.sha256)".ToUpperInvariant(); $apin = "$sha $($Pin.libmpv.size)"
     $dir = Join-Path $PlexDir 'libmpv'
     $dll = Join-Path $dir 'libmpv-2.dll'
     $stamp = Join-Path $dir 'archive-sha256.txt'
-    if ((Test-Path -LiteralPath $dll) -and (Test-Path -LiteralPath $stamp) -and (Get-Content -LiteralPath $stamp -Raw).Trim() -eq $Libmpv.Sha256) { return $dll }
+    if ((Test-Path -LiteralPath $dll) -and (Test-Path -LiteralPath $stamp) -and (Get-Content -LiteralPath $stamp -Raw).Trim() -eq $sha) { return $dll }
     $arc = $Archive
     if (-not $arc) {
-        $arc = Join-Path $PlexDir "download\$($Libmpv.Asset)"
-        New-Item -ItemType Directory -Force (Split-Path $arc) | Out-Null
-        if (-not ((Test-Path -LiteralPath $arc) -and (Get-Sha256 $arc) -eq $Libmpv.Sha256)) {
-            Info "Downloading the VapourSynth-enabled libmpv ($([math]::Round($Libmpv.Size / 1MB)) MB, shinchiro's mpv build $($Libmpv.Version))"
-            & (Join-Path $env:SystemRoot 'System32\curl.exe') -L --fail --retry 3 -C - -s -S -o $arc $Libmpv.Url
-            if ($LASTEXITCODE -ne 0) { Warn "download failed (curl exit $LASTEXITCODE): $($Libmpv.Url)"; return '' }
-        }
-    }
-    if ((Get-Sha256 $arc) -ne $Libmpv.Sha256) { Warn "$arc does not match its pinned SHA-256: not used"; return '' }
-    $x = Join-Path $PlexDir 'extract'
-    if (Test-Path -LiteralPath $x) { Remove-Item -LiteralPath $x -Recurse -Force }
-    New-Item -ItemType Directory -Force $x | Out-Null
-    $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 turns a native tool's stderr into a terminating error
-    try { & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $arc -C $x 2>&1 | Out-Null } catch { }
-    $ErrorActionPreference = 'Stop'
-    $found = Get-ChildItem -LiteralPath $x -Recurse -Filter 'libmpv-2.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $found) {
-        $sz = @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe") | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-        if ($sz) { & $sz x -y "-o$x" $arc | Out-Null; $found = Get-ChildItem -LiteralPath $x -Recurse -Filter 'libmpv-2.dll' -ErrorAction SilentlyContinue | Select-Object -First 1 }
-    }
-    if (-not $found) { Warn 'the mpv build archive could not be unpacked (no libmpv-2.dll): Plex is not changed'; return '' }
-    New-Item -ItemType Directory -Force $dir | Out-Null
-    Copy-Item -LiteralPath $found.FullName $dll -Force
-    Set-Content -LiteralPath $stamp -Value $Libmpv.Sha256
-    Remove-Item -LiteralPath $x -Recurse -Force -ErrorAction SilentlyContinue
+        $arc = Join-Path $PlexDir "download\$(Split-Path $Pin.libmpv.url -Leaf)"
+        Step "Downloading the VapourSynth-enabled libmpv ($([math]::Round($Pin.libmpv.size / 1MB)) MB, shinchiro's mpv build $($Pin.tag))"
+        $err = Save-PinnedUrl $Pin.libmpv.url $apin $arc; if ($err) { Warn $err; return '' }
+    } elseif (-not (Test-PinnedFile $arc $apin)) { Warn "$arc does not match its pinned SHA-256: not used"; return '' }
+    $ok = Expand-7zMember $arc 'libmpv-2.dll' $dll '' $env:PUSHMPC_PLEX_UNPACK; Remove-SevenZr
+    if (-not $ok) { Warn 'the mpv build archive could not be unpacked (no libmpv-2.dll): Plex is not changed'; return '' }
+    Set-Content -LiteralPath $stamp -Value $sha
     return $dll
 }
 # the self-test, in a process of its own: the library loads, mpv_create / mpv_initialize work, and it has VapourSynth
@@ -165,18 +145,8 @@ public static class PmMpv {
     if ("$out" -like 'OK *') { Info "libmpv self-test: $out"; return '' }
     return "self-test: $out (exit $($p.ExitCode))"
 }
-function Register-Check {
-    if ($NoTask -or $DryRun) { return }
-    $me = Join-Path $InstallDir 'filter\pushmpc-plex.ps1'; if (-not (Test-Path -LiteralPath $me)) { $me = $MyInvocation.ScriptName }
-    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $user = "$env:USERDOMAIN\$env:USERNAME"
-    $act = New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$me`" check -InstallDir `"$InstallDir`""
-    $trg = New-ScheduledTaskTrigger -AtLogOn -User $user
-    $pri = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
-    Register-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Action $act -Trigger $trg -Principal $pri -Force | Out-Null
-    Info "logon check registered ($TaskPath$TaskName): swaps again after a Plex update to a tested version"
-}
-function Unregister-Check { if (-not $DryRun) { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue } }
+# a declined UAC prompt at player start is not asked again for a week (Test-RecentDecline; Setup's Repair clears it)
+$DeclineFile = Join-Path $InstallDir 'recheck-declined.txt'
 
 # the swap itself (elevated): back up Plex's library once per Plex version, copy ours over it
 function Invoke-Swap([object[]]$plex, [string]$ours) {
@@ -220,7 +190,11 @@ function Invoke-Elevated([string]$act) {
     if ($Archive) { $a += @('-Archive', "`"$Archive`"") }
     if ($NoTask) { $a += '-NoTask' }
     try { $p = Start-Process -FilePath $ps -ArgumentList $a -Verb RunAs -WindowStyle Hidden -Wait -PassThru }
-    catch { Warn "administrator permission was not given: Plex is not changed (capture mode gives it frame generation)"; return 1 }
+    catch {
+        Warn "administrator permission was not given: Plex is not changed (capture mode gives it frame generation)"
+        if ($act -eq 'check' -and -not $DryRun) { try { Set-Content -LiteralPath $DeclineFile -Value (Get-Date).ToString('s') -Encoding ASCII } catch { } }
+        return 1
+    }
     if (Test-Path -LiteralPath $rf) { foreach ($l in Get-Content -LiteralPath $rf) { $k, $v = $l -split '\|', 2; if ($k -eq 'warn') { Warn $v } else { Info $v } }; Remove-Item -LiteralPath $rf -Force }
     return $p.ExitCode
 }
@@ -247,10 +221,11 @@ switch ($Action) {
         Info 'the VapourSynth-enabled libmpv passed its self-test (loads, initialises, has VapourSynth)'
         if (-not $Elevated -and -not (Test-Admin) -and -not $DryRun) { exit (Invoke-Elevated 'apply') }
         Invoke-Swap $plex $ours
-        if (@(Read-State).Count) { Register-Check }
+        Unregister-Check
     }
     'check' {
-        # at logon: a Plex update replaced our library; swap again when the new version is tested
+        # at player start (pushmpc-install.ps1 recheck): a Plex update replaced our library; swap again when the new
+        # version is tested
         $state = @(Read-State)
         if (-not $state.Count) { break }
         $plex = @(Get-Plex)
@@ -261,6 +236,11 @@ switch ($Action) {
         if (-not $todo.Count) { break }
         if (@(Get-Process -Name 'Plex', 'Plex HTPC' -ErrorAction SilentlyContinue).Count) { break }
         if (Test-OurLibmpv $ours) { break }
+        # Plex lives in Program Files: one normal UAC prompt (never a silent elevation), not again for a week if declined
+        if (-not $Elevated -and -not (Test-Admin) -and -not $DryRun) {
+            if (Test-RecentDecline) { Info 'Plex: the libmpv swap needs putting back, but administrator permission was declined recently: run Setup''s Repair'; break }
+            exit (Invoke-Elevated 'check')
+        }
         Invoke-Swap $plex $ours
     }
     'restore' {

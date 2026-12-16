@@ -9,6 +9,7 @@
 
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace pmml {
@@ -17,6 +18,7 @@ struct Candidate {
     Backend backend;
     std::string tier = "balanced";   // fast | balanced | quality
     bool flowOnce = false;            // network once per pair, every timestep rebuilt from its grids
+    std::string variant;              // VFG-EMA (tiers vfg*): the graph variant that passed the probe's correctness gate (not in the key)
     std::string key() const;          // "ort:core:trt-rtx:0|quality|once"
     static bool parse(const std::string& key, Candidate* out);
 };
@@ -32,23 +34,35 @@ struct ProbeResult {
     double costMs(int multiplier) const;
 };
 
-// Quality rank of a candidate (higher is better): the tier first (quality > balanced > fast), then per t over flow
-// once: on public clips at 4x flow once cost 0.3 to 1.6 dB against per t (one clip +0.1 dB), so it is ranked below
-// per t of the same tier and used where it lets a higher multiplier fit.
-int qualityRank(const Candidate& c);
-
-struct Choice {
+// Auto's pick goes through the one plan's home (logic/auto/candidates.h PickCandidate): the rank of each candidate class, the
+// least multiplier (flow once 3) and the share of the source frame time (the preset's own share caps it) are the types data's "fg.candidate" row (its sources:
+// tier first, per t over flow once of the same tier (flow once cost 0.3 to 1.6 dB at 4x on public clips), the int8 qnn-split
+// just below its float network, VFG-EMA above every PushFlow tier with its three sizes one rank, fidelity scorecard P670 /
+// P670c). VFG-EMA's cost is the per-t formula: its probe counts the backbone in packMs and the flow head + merge per t.
+// Pick: the way back (the candidate taken, its multiplier, cost and budget) and the words the logs show.
+struct Pick {
     bool ok = false;
     Candidate candidate;
     int multiplier = 1;
     double costMs = 0, budgetMs = 0;
     std::string why;
 };
-// The best candidate for `wantMultiplier` (stepping down to 2 when nothing fits), within share x the source frame time.
-Choice choose(const std::vector<ProbeResult>& results, double sourceFps, int wantMultiplier, double share = 0.8);
+// The best candidate for `wantMultiplier` (stepping down to 2 when nothing fits), within the row's share of the source frame time.
+// preset: the user's stored Auto preset id (its own "fg.candidate" ranks row, else the types data's; "" or unknown = the default)
+Pick pick(const std::vector<ProbeResult>& results, double sourceFps, int wantMultiplier, std::string_view preset);
+int rankOf(const Candidate& c, std::string_view preset);   // the preset's rank of a candidate's class (higher is better; -1: no class)
 
 // The candidates worth measuring for a device list (pmml::listDevices of each flavor).
 std::vector<Candidate> candidatesFor(const std::vector<DeviceInfo>& devices);
+// vfg: VFG-EMA's tiers too (the caller found its weights), per t, on the GPU EPs its graphs are built and gated for:
+// TensorRT-RTX, WebGPU, OpenVINO, CoreML, MIGraphX and DirectML (the Gather warp variant) (not the CPU, ncnn, qnn-split)
+std::vector<Candidate> candidatesFor(const std::vector<DeviceInfo>& devices, bool vfg);
+bool vfgCandidateEp(const std::string& ep);
+bool isVfgTier(const std::string& tier);   // vfg540 / vfg448 / vfg384
+// the correctness gate's rule set, stamped ("gate") on cached vfg* rows that carry a gate variant; a vfg* row read back with
+// another stamp (or none) loses its variant, so every engine treats it as pre-gate and pmml_cli auto re-probes the size.
+// 2 = P717/P722: flow split into bias (full-res px, per warp and axis) + noise (was: one 0.25 px flow rms)
+constexpr int kVfgGateRule = 2;
 
 // The cache: one entry per (device name, vendor/device id, driver, size), in <cacheDir>/pmml-autobench.json.
 std::string cacheKey(const std::string& device, uint32_t vendorId, uint32_t deviceId, const std::string& driver, int w, int h);

@@ -1,4 +1,4 @@
-# Packaging, shared by core.yml's single-job mode (dev-build) and release.yml's build job: the version, the optional
+# Packaging, shared by core.yml's test build and release.yml's build job: the version, the optional
 # code signing, the components' artifacts of this run (each optional), "pushmpc-install.ps1 stage" and "package"
 # (Setup, component zips, the signed release.json), the G13 component check, and the pushmpc-release artifact.
 # Expects: the repository at <workspace>\repo and the core build's outputs at <workspace>\core-out.
@@ -26,14 +26,14 @@ runs:
       env:
         RELEASE_TAG: ${{ inputs.release_tag }}
       run: |
-        $h = Get-Content repo/filter/src/version.h -Raw
+        $h = Get-Content repo/routes/dshow/src/version.h -Raw
         $fv = [regex]::Match($h, 'PUSHMPC_VERSION_STR "([^"]+)"').Groups[1].Value
         $tag = $env:RELEASE_TAG
         if ('${{ inputs.beta }}' -eq 'true') { $tag = "v$fv-beta.$env:GITHUB_RUN_NUMBER" }
         if (-not $tag -and $env:GITHUB_REF -like 'refs/tags/v*' -and '${{ github.event_name }}' -eq 'push') { $tag = $env:GITHUB_REF_NAME }
         if ($tag) {
           if ($tag -notmatch '^v(\d+\.\d+\.\d+)(-beta\.\d+)?$') { throw "tag must look like v0.6.0 or v0.6.0-beta.3: $tag" }
-          if ($Matches[1] -ne $fv) { throw "tag $tag does not match filter/src/version.h ($fv)" }
+          if ($Matches[1] -ne $fv) { throw "tag $tag does not match routes/dshow/src/version.h ($fv)" }
           $v = $tag.TrimStart('v')
         } else { $v = "$fv-ci.$env:GITHUB_RUN_NUMBER" }
         $pre = if ($v -match '-') { 'true' } else { 'false' }
@@ -76,6 +76,13 @@ runs:
     - uses: actions/download-artifact@v4
       continue-on-error: true
       with: { name: plexnative, path: '${{ runner.temp }}/plexnative' }
+    # the Linux and macOS downloads (release.yml, this run): their SHA-256 go into the signed release.json
+    - uses: actions/download-artifact@v4
+      continue-on-error: true
+      with: { pattern: 'pushmpc-linux-*', path: '${{ runner.temp }}/downloads', merge-multiple: true }
+    - uses: actions/download-artifact@v4
+      continue-on-error: true
+      with: { name: pushmpc-macos, path: '${{ runner.temp }}/downloads' }
     # pmml graphs for the anime upscalers (make_graphs.py; no weights: Setup fetches those, pinned)
     - uses: actions/setup-python@v5
       id: graphs-python
@@ -92,6 +99,12 @@ runs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         & $py -I repo/pmml/scripts/make_graphs.py --out "$env:RUNNER_TEMP\pmml-graphs"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    # the companion app (staged into the filter component by names.json ship.built): the one build entry, its own tree; not in
+    # core-out, whose cache key does not cover the app's sources
+    - name: The companion app (build-pushmpc.cmd app)
+      shell: pwsh
+      env: { CFLAGS: /Brepro, CXXFLAGS: /Brepro, LDFLAGS: /Brepro }
+      run: $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\app-build"; cmd /c "repo\scripts\build-pushmpc.cmd app"; exit $LASTEXITCODE
     - name: Stage and package (Setup, component zips, release.json + signature)
       shell: pwsh
       env:
@@ -104,7 +117,7 @@ runs:
         $nvofReq = @{}; if ('${{ inputs.dry_run }}' -ne 'true') { $nvofReq = @{ RequireNvof = $true } }
         $vlc = @{}; $vd = "$env:RUNNER_TEMP\vlc-win64\libpushmpc_plugin.dll"
         if (Test-Path $vd) { $vlc = @{ VlcPlugin = $vd; VlcBridge = "$env:RUNNER_TEMP\vlc-bridge\pm_pushcore.dll" } } else { Write-Host '::warning title=VLC module::no plugin-win64 artifact: the release has no VLC component' }
-        # PushMPC's own mpv build for Windows (mpv-native.yml): a release asset; Setup offers it (off by default)
+        # PushMPC's own mpv build for Windows (mpv.yml): a release asset; Setup offers it (off by default)
         $mpvb = @{}
         if (Test-Path "$env:RUNNER_TEMP\mpv-windows\*") {
           $mz = "$env:RUNNER_TEMP\PushMPC-mpv-windows-${{ steps.version.outputs.version }}.zip"
@@ -112,7 +125,7 @@ runs:
           $tag = if ('${{ steps.version.outputs.tag }}') { '${{ steps.version.outputs.tag }}' } else { 'v${{ steps.version.outputs.version }}' }
           $mpvb = @{ MpvBuildZip = $mz; MpvBuildUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$(Split-Path $mz -Leaf)" }
         } else { Write-Host '::warning title=mpv build::no mpvnative-windows artifact: the release has no PushMPC mpv build' }
-        # its Windows on Arm build (mpv-native-arm64.yml): a second asset; Setup installs it instead on an ARM64 Windows
+        # its Windows on Arm build (mpv.yml (arm64-* jobs)): a second asset; Setup installs it instead on an ARM64 Windows
         if (Test-Path "$env:RUNNER_TEMP\mpv-windows-arm64\mpv.exe") {
           $mza = "$env:RUNNER_TEMP\PushMPC-mpv-windows-arm64-${{ steps.version.outputs.version }}.zip"
           Compress-Archive -Path "$env:RUNNER_TEMP\mpv-windows-arm64\*" -DestinationPath $mza -Force
@@ -121,10 +134,10 @@ runs:
         } else { Write-Host '::warning title=mpv build (ARM64)::no mpvnative-windows-arm64 artifact: the release has no Windows on Arm mpv build' }
         # the Kodi add-on (kodi-addon.yml): kodi21\, kodi22\ and its installer, staged as the optional kodi component
         $kodi = @{}; if (Test-Path "$env:RUNNER_TEMP\kodi-windows\kodi21") { $kodi = @{ KodiPackage = "$env:RUNNER_TEMP\kodi-windows" } } else { Write-Host '::warning title=Kodi add-on::no pushmpc-kodi-Windows artifact: the release has no Kodi component' }
-        # the Plex proxy (mpv-native.yml): avfilter-8.dll, the pushmpc-avfilter-8.*.dll builds and the engine, staged as the
+        # the Plex proxy (mpv.yml): avfilter-8.dll, the pushmpc-avfilter-8.*.dll builds and the engine, staged as the
         # optional plexnative component (Setup prefers it for Plex; the libmpv swap stays the fallback)
         $plexn = @{}; if (Test-Path "$env:RUNNER_TEMP\plexnative\avfilter-8.dll") { $plexn = @{ PlexNative = "$env:RUNNER_TEMP\plexnative" } } else { Write-Host '::warning title=Plex proxy::no plexnative artifact: Setup gives Plex the libmpv swap' }
-        ./repo/scripts/pushmpc-install.ps1 stage -FilterBin "$env:GITHUB_WORKSPACE\core-out\filter-bin" -UpdaterExe "$env:GITHUB_WORKSPACE\core-out\updater-bin\PushMpcUpdater.exe" -VsPluginDll "$env:GITHUB_WORKSPACE\core-out\vsplugin-bin\pushmpc_vs.dll" -PmmlGraphs "$env:RUNNER_TEMP\pmml-graphs" @nvofReq @vlc @mpvb @kodi @plexn
+        ./repo/scripts/pushmpc-install.ps1 stage -FilterBin "$env:GITHUB_WORKSPACE\core-out\filter-bin" -UpdaterExe "$env:GITHUB_WORKSPACE\core-out\updater-bin\PushMpcUpdater.exe" -VsPluginDll "$env:GITHUB_WORKSPACE\core-out\vsplugin-bin\pushmpc_vs.dll" -PmmlGraphs "$env:RUNNER_TEMP\pmml-graphs" -Built (Get-ChildItem "$env:RUNNER_TEMP\app-build\bin\*.exe").FullName @nvofReq @vlc @mpvb @kodi @plexn
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $nvof = (Get-Content repo/stage/PushMPC/core/manifest.txt | Where-Object { $_ -like 'nvof=*' }) -replace '^nvof=', ''
         if ($nvof -ne '1') {
@@ -134,7 +147,7 @@ runs:
           Write-Host 'Staged core: NVIDIA optical flow built in (nvof=1)'
           'Staged core: NVIDIA optical flow built in (`nvof=1`).' | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
         }
-        ./repo/scripts/pushmpc-install.ps1 package -ReleaseDir $rel -ReleaseVersion '${{ steps.version.outputs.version }}' @pre
+        ./repo/scripts/pushmpc-install.ps1 package -ReleaseDir $rel -ReleaseVersion '${{ steps.version.outputs.version }}' -Downloads "$env:RUNNER_TEMP\downloads" @pre
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         if ('${{ steps.version.outputs.tag }}' -and '${{ inputs.dry_run }}' -ne 'true' -and -not (Test-Path "$rel\release.json.sig")) { Write-Host '::error::release.json is not signed (secret PUSHMPC_SIGNING_KEY missing): not publishing'; exit 1 }
 
@@ -171,3 +184,6 @@ runs:
           ${{ runner.temp }}/release/release.json
           ${{ runner.temp }}/release/release.json.sig
         if-no-files-found: error
+    # the commit this package was built from, by name: scripts/ci-find-artifact.sh refuses a run whose source_ref built another
+    - uses: actions/upload-artifact@v4
+      with: { name: 'built-${{ steps.version.outputs.sha }}', path: '${{ runner.temp }}/release/release.json', if-no-files-found: error }

@@ -1,0 +1,17 @@
+# The one package step of the Linux runner jobs: apt-get install of a package list. A source that fails apt-get update
+# (12-12: the runner image's packages.microsoft.com answered 403, exit 100) only warns: the lists that did load are kept,
+# and a package the job needs from a broken source still fails, at the install.
+name: apt packages
+description: Installs Ubuntu packages; a failing source the job does not use is a warning
+inputs:
+  packages: { description: 'package names, space-separated', required: true }
+  recommends: { description: "'true' installs the recommended packages too", default: 'false' }
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env: { PKGS: '${{ inputs.packages }}', REC: '${{ inputs.recommends }}' }
+      run: |
+        o=(-qq); [ "$REC" = true ] || o+=(--no-install-recommends); sudo rm -f /var/lib/man-db/auto-update
+        sudo apt-get -qq update || echo "::warning::apt-get update failed for a source (listed above); installing from the lists that loaded"
+        sudo apt-get "${o[@]}" install -y $PKGS > /dev/null

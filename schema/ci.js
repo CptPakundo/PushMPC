@@ -1,0 +1,75 @@
+#!/usr/bin/env node
+// CI job selection from the ONE map, schema/ci.json (plan g08). GitHub path-filter semantics: * stays inside a folder, ** crosses.
+//   workflows()             -> {file: text} for every .github/workflows/*.yml: each push / pull_request block gets its paths from the
+//                              map and loses any branch-name filter (gen.js writes them; gen --check is the lint)
+//   node schema/ci.js pick <workflow> [files...]
+//                           -> <group>=true|false for the workflow's '<workflow>:<group>' rows (to $GITHUB_OUTPUT). Changed files:
+//                              the ones given, else git diff against the push's before (PR: base); unknown base = every group true
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const root = path.resolve(__dirname, '..');
+const WF = '.github/workflows';
+const map = () => JSON.parse(fs.readFileSync(path.join(root, 'schema/ci.json'), 'utf8'));
+
+// the globs of each map row: layers resolved, the row's own workflow file and its scripts/ci/<workflow> folder (when there) last
+function groups(m = map()) {
+    const out = {};
+    for (const [k, items] of Object.entries(m.groups)) {
+        const g = items.flatMap((i) => m.layers[i] || (i.includes('/') ? [i] : (() => { throw new Error(`ci.json ${k}: no layer ${i}`); })()));
+        const wf = k.split(':')[0], own = fs.existsSync(path.join(root, 'scripts/ci', wf)) ? [`scripts/ci/${wf}/**`] : [];
+        out[k] = [...new Set([...g, `${WF}/${wf}.yml`, ...own])];
+    }
+    return out;
+}
+const glob = (g) => new RegExp('^' + g.replace(/[.+^${}()|[\]\\?]/g, '\\$&').replace(/\*\*\/|\*\*|\*/g, (s) => (s === '*' ? '[^/]*' : s === '**' ? '.*' : '(?:.*/)?')) + '$');
+const hits = (globs, files) => files.some((f) => globs.some((g) => glob(g).test(f)));
+
+// a workflow's trigger paths: the union of its rows
+function triggers(wf, G = groups()) {
+    return [...new Set(Object.keys(G).filter((k) => k.split(':')[0] === wf).flatMap((k) => G[k]))];
+}
+
+// the on: block rewritten: in push / pull_request, branch filters dropped and paths from the map (a mapped workflow without such a block fails);
+// a push block also gets branches ['**'] (every branch, no name), so tag pushes (no path filter there) start only workflows with tags:
+function rewrite(wf, text, G) {
+    const L = text.split('\n'), ind = (s) => s.length - s.trimStart().length, key = (s) => (s.trim() && !s.trim().startsWith('#') ? ind(s) : 99);
+    const want = triggers(wf, G), out = [];
+    let on = false, ev = false, drop = false, seen = 0;
+    for (const l of L) {
+        if (key(l) === 0) on = /^on:\s*$/.test(l);
+        if (on && key(l) === 2) { ev = /^  (push|pull_request):\s*$/.test(l); drop = false; out.push(l); if (ev && want.length) { seen++; out.push(`    paths: [${want.map((g) => `'${g}'`).join(', ')}]`); if (/push/.test(l)) out.push(`    branches: ['**']`); } continue; }
+        if (on && ev && key(l) === 4) drop = /^    (paths|branches|branches-ignore):/.test(l);
+        if (!(on && ev && drop && l.trim() && ind(l) >= 4)) out.push(l);
+    }
+    if (want.length && !seen) throw new Error(`ci.json names ${wf}, which has no push or pull_request trigger`);
+    return out.join('\n');
+}
+function workflows() {
+    const G = groups(), files = {};
+    for (const f of fs.readdirSync(path.join(root, WF)).filter((n) => n.endsWith('.yml')).sort()) {
+        const rel = `${WF}/${f}`;
+        files[rel] = rewrite(f.slice(0, -4), fs.readFileSync(path.join(root, rel), 'utf8'), G);
+    }
+    return files;
+}
+
+function pick(wf, files) {
+    const G = groups(), out = {};
+    for (const k of Object.keys(G).filter((k) => k.startsWith(`${wf}:`))) out[k.split(':')[1]] = !files || hits(G[k], files);
+    return out;
+}
+
+module.exports = { groups, glob, triggers, workflows, pick };
+
+if (require.main === module && process.argv[2] === 'pick') {
+    const { execFileSync } = require('child_process'), git = (...a) => execFileSync('git', a, { encoding: 'utf8' });
+    let files = process.argv.length > 4 ? process.argv.slice(4) : null;
+    const base = process.env.GITHUB_EVENT_NAME === 'pull_request' ? process.env.PR_BASE : process.env.PUSH_BEFORE;
+    if (!files && base && /[^0]/.test(base)) {
+        try { git('fetch', '-q', '--no-tags', '--depth=1', 'origin', base); files = git('diff', '--name-only', base, 'HEAD').split('\n').filter(Boolean); } catch { files = null; }
+    }
+    const lines = Object.entries(pick(process.argv[3], files)).map(([g, v]) => `${g}=${v}`);
+    console.log(lines.join('\n'));
+    if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.map((l) => l + '\n').join(''));
+}

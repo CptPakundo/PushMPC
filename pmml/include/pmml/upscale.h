@@ -3,7 +3,7 @@
 // its weights file + graph), AnimeSR v2 (Apache-2.0) on ONNX Runtime, the same execution providers as PushFlow.
 // Three graphs per picture, intermediates in device memory: sr_in_<kind>-<io> (picture -> the model's input), the
 // model, sr_out_<kind>-<io> (-> picture). The weights are the pinned upstream files in <graphs>/anime-sr
-// (scripts/anime-models-pin.json; Setup fetches them, scripts/anime-models-fetch.ps1); see
+// (scripts/anime-models-pin.json; Setup fetches them, the component rows artcnn, cunny, animesr); see
 // pmml/scripts/anime_sr_graphs.py.
 #pragma once
 #include "pmml/pmml.h"
