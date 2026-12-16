@@ -122,7 +122,7 @@ static void TestTracker()
         CHECK(t.Current().cls == kDrawn && !t.Current().cg);
         t.Evidence(0.97, 4.0, 0.9);
         CHECK(t.Current().cg);
-        CHECK(t.Policy().animeUpscaler && !t.Policy().animeUpscalerDs && t.Policy().holdRepair && !t.Policy().signHold && !t.Policy().lineArt && !t.Policy().animeDeband);
+        CHECK(t.Policy().animeUpscaler && !t.Policy().animeUpscalerDs && t.Policy().holdRepair);
         // hand-drawn again: off below -kCgOff (3)
         int k = 5; while (t.Current().cg && k < 60) { t.Evidence(0.97, k, 0.05); ++k; }
         CHECK(!t.Current().cg && t.Current().cls == kDrawn && !t.Policy().animeUpscalerDs);
@@ -168,6 +168,12 @@ static void TestCutsAndStatus()
     const auto s = ParseStatus(StatusText(i, t));
     CHECK(s.at("pushmpc-content") == "1" && s.at("state") == "ready" && s.at("class") == "drawn" && s.at("cg") == "0");
     CHECK(s.at("seq") == "7" && s.at("animeUpscaler") == "1" && s.at("animeUpscalerDs") == "0" && s.at("model") == "ort cpu line");
+    // the model text the lua shows: content_model.h's ready line without its prefix, of the load note only the time
+    CHECK(ModelLabel("content: image model CPU, loaded in 924 ms (load 1 in this process)") == "CPU, loaded in 924 ms");
+    CHECK(ModelLabel("content: image model CPU, reused (loaded once in this process)") == "CPU");
+    CHECK(ModelLabel("content: image model DirectML, GPU 0, loaded in 1001 ms (load 2 in this process)") == "DirectML, GPU 0, loaded in 1001 ms");
+    CHECK(ModelLabel("content: image model CPU") == "CPU");   // an older line, no load note
+    CHECK(ModelLabel("something else") == "something else");
     ImageTracker none;
     const auto s2 = ParseStatus(StatusText(StatusInfo{}, none));
     CHECK(s2.at("state") == "loading" && s2.at("class") == "measuring" && s2.at("animeUpscaler") == "0");

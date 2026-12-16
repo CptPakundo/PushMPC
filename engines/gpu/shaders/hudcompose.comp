@@ -1,0 +1,122 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PushMPC portable GPU engine: HUD Lock's compose of one generated frame (hud_lock.h Lock::ComposeYuv,
+// PushHudLockCompose.hlsl): where the weight is above 0, out = round(g + weight x (a - g)) with a the pair's real frame
+// A (the older one); each chroma sample by the mean weight of the 2 x 2 luma pixels it covers (their sum from 0 in
+// raster order, x 1/4). Everywhere else the generated sample is left as it is, so a frame with nothing locked is
+// bit-identical to the lock off. target 0: the packed output words interp.comp wrote (rows of 4 / 2 samples a word,
+// chroma planar or interleaved, P010's shift); target 1: the intermediate images the upscaler reads (code / maxV).
+layout(local_size_x = 16, local_size_y = 8) in;
+layout(binding = 0, r32f) uniform readonly image2D weight;
+layout(binding = 1) uniform sampler2D aY;
+layout(binding = 2) uniform sampler2D aU;
+layout(binding = 3) uniform sampler2D aV;
+layout(binding = 4, std430) buffer OutW { uint ow[]; };
+layout(binding = 5, r16) uniform image2D mY;
+layout(binding = 6, r16) uniform image2D mU;
+layout(binding = 7, r16) uniform image2D mV;
+layout(push_constant) uniform PC {
+    int W, H, CW, CH;
+    int plane, target, bps, pitchY;
+    int pitchC, offU, offV, outFlags;
+    float kRaw, maxV;
+} pc;
+
+#include "hud.glsl"
+
+float lerpCode(float g, float a, float w)
+{
+    precise float d = a - g;
+    precise float v = g + w * d;
+    return roundEven(v);
+}
+float chromaWeight(int cx, int cy)
+{
+    precise float k = 0.0;
+    for (int dy = 0; dy < 2; ++dy)
+        for (int dx = 0; dx < 2; ++dx) {
+            const int x = 2 * cx + dx, y = 2 * cy + dy;
+            if (x < pc.W && y < pc.H) k = k + imageLoad(weight, ivec2(x, y)).r;
+        }
+    precise float m = k * 0.25;
+    return m;
+}
+// one sample's lane of a packed word: (code << shift) at bit lane * 8 * bps
+uint laneGet(uint word, int lane, uint sh) { return ((word >> uint(lane * 8 * pc.bps)) & (pc.bps == 1 ? 0xFFu : 0xFFFFu)) >> sh; }
+uint laneSet(uint word, int lane, uint code, uint sh)
+{
+    const uint at = uint(lane * 8 * pc.bps), mask = (pc.bps == 1 ? 0xFFu : 0xFFFFu) << at;
+    return (word & ~mask) | (((code << sh) << at) & mask);
+}
+
+void main()
+{
+    const int per = pc.target == 0 ? 4 / pc.bps : 1;
+    const int gx = int(gl_GlobalInvocationID.x), y = int(gl_GlobalInvocationID.y);
+    const int w = pc.plane == 0 ? pc.W : pc.CW, h = pc.plane == 0 ? pc.H : pc.CH;
+    const int x0 = gx * per;
+    if (x0 >= w || y >= h) return;
+    const uint sh = uint((pc.outFlags >> 8) & 255);
+    if (pc.plane == 0) {
+        if (pc.target == 1) {
+            const float wt = imageLoad(weight, ivec2(x0, y)).r;
+            if (!(wt > 0.0)) return;
+            const float g = floor(imageLoad(mY, ivec2(x0, y)).r * pc.maxV + 0.5);
+            imageStore(mY, ivec2(x0, y), vec4(lerpCode(g, pmHudCode(aY, ivec2(x0, y), pc.kRaw), wt) / pc.maxV));
+            return;
+        }
+        const int at = (y * pc.pitchY + x0 * pc.bps) >> 2;
+        uint word = ow[at];
+        bool changed = false;
+        for (int k = 0; k < per && x0 + k < w; ++k) {
+            const float wt = imageLoad(weight, ivec2(x0 + k, y)).r;
+            if (!(wt > 0.0)) continue;
+            const float g = float(laneGet(word, k, sh));
+            word = laneSet(word, k, uint(lerpCode(g, pmHudCode(aY, ivec2(x0 + k, y), pc.kRaw), wt)), sh);
+            changed = true;
+        }
+        if (changed) ow[at] = word;
+        return;
+    }
+    if (pc.target == 1) {
+        const float k = chromaWeight(x0, y);
+        if (!(k > 0.0)) return;
+        const float gu = floor(imageLoad(mU, ivec2(x0, y)).r * pc.maxV + 0.5), gv = floor(imageLoad(mV, ivec2(x0, y)).r * pc.maxV + 0.5);
+        imageStore(mU, ivec2(x0, y), vec4(lerpCode(gu, pmHudCode(aU, ivec2(x0, y), pc.kRaw), k) / pc.maxV));
+        imageStore(mV, ivec2(x0, y), vec4(lerpCode(gv, pmHudCode(aV, ivec2(x0, y), pc.kRaw), k) / pc.maxV));
+        return;
+    }
+    if ((pc.outFlags & 1) == 0) {   // planar U and V
+        const int atU = (pc.offU + y * pc.pitchC + x0 * pc.bps) >> 2, atV = (pc.offV + y * pc.pitchC + x0 * pc.bps) >> 2;
+        uint wu = ow[atU], wv = ow[atV];
+        bool changed = false;
+        for (int k = 0; k < per && x0 + k < w; ++k) {
+            const float m = chromaWeight(x0 + k, y);
+            if (!(m > 0.0)) continue;
+            const ivec2 c = ivec2(x0 + k, y);
+            wu = laneSet(wu, k, uint(lerpCode(float(laneGet(wu, k, sh)), pmHudCode(aU, c, pc.kRaw), m)), sh);
+            wv = laneSet(wv, k, uint(lerpCode(float(laneGet(wv, k, sh)), pmHudCode(aV, c, pc.kRaw), m)), sh);
+            changed = true;
+        }
+        if (changed) { ow[atU] = wu; ow[atV] = wv; }
+        return;
+    }
+    // U and V interleaved (NV12 / P010): words of U0 V0 U1 V1 (8-bit) or U0 V0 (16-bit), as interp.comp writes them
+    const int base = (pc.offU + y * pc.pitchC + x0 * 2 * pc.bps) >> 2;
+    uint words[2] = uint[2](ow[base], ow[base + 1]);
+    bool changed = false;
+    for (int k = 0; k < per && x0 + k < w; ++k) {
+        const float m = chromaWeight(x0 + k, y);
+        if (!(m > 0.0)) continue;
+        const ivec2 c = ivec2(x0 + k, y);
+        // sample k's U and V lanes: 8-bit word k / 2, lanes 2 (k % 2), +1; 16-bit word k, lanes 0, 1
+        const int wi = pc.bps == 1 ? k / 2 : k, lu = pc.bps == 1 ? 2 * (k % 2) : 0;
+        uint wd = words[wi];
+        wd = laneSet(wd, lu, uint(lerpCode(float(laneGet(wd, lu, sh)), pmHudCode(aU, c, pc.kRaw), m)), sh);
+        wd = laneSet(wd, lu + 1, uint(lerpCode(float(laneGet(wd, lu + 1, sh)), pmHudCode(aV, c, pc.kRaw), m)), sh);
+        words[wi] = wd;
+        changed = true;
+    }
+    if (changed) { ow[base] = words[0]; ow[base + 1] = words[1]; }
+}

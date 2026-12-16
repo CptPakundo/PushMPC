@@ -2,11 +2,11 @@
 """update-formula.py: points Formula/pushmpc.rb at a release's archives (or CI's local ones).
 
   update-formula.py <formula> --version V --src FILE --src-url URL --pmml FILE --pmml-url URL
-                    [--plex FILE --plex-url URL] [--kodi FILE --kodi-url URL]
+                    [--plex FILE --plex-url URL]
 
-Sets the formula's url / version / sha256 (the source tarball), the pmml-graphs resource, the plex-mac resource
-(Plex for Mac) and the kodi-mac resource (the Kodi add-on for Kodi on the Mac). Without --plex / --kodi, or when that
-file does not exist, that block is left out (the formula then installs without it). The SHA-256 values are computed from the files. Exit 1 with the reason when the
+Sets the formula's url / version / sha256 (the source tarball), the pmml-graphs resource and the plex-mac resource
+(the Mac bundle: Plex, IINA, VLC, Kodi). Without --plex, or when that file does not exist, that block is left out (the
+formula then installs without it). The SHA-256 values are computed from the files. Exit 1 with the reason when the
 formula does not look as expected (nothing is written then).
 """
 import argparse
@@ -15,8 +15,8 @@ import os
 import re
 import sys
 
-# the Mac-only archives live in the formula's one on_macos block (brew audit allows one, before the resources),
-# each between its own marker comments: "    # >>> plex-mac" ... "    # <<< plex-mac" (and kodi-mac)
+# the Mac-only archive lives in the formula's one on_macos block (brew audit allows one, before the resources),
+# between its own marker comments: "    # >>> plex-mac" ... "    # <<< plex-mac"
 def part_re(name):
     return r'    # >>> ' + name + r'\n(?:.*\n)*?    # <<< ' + name + r'\n'
 
@@ -48,8 +48,6 @@ def main():
     ap.add_argument('--pmml-url', required=True)
     ap.add_argument('--plex', default='')
     ap.add_argument('--plex-url', default='')
-    ap.add_argument('--kodi', default='')
-    ap.add_argument('--kodi-url', default='')
     a = ap.parse_args()
     for f in (a.src, a.pmml):
         if not os.path.isfile(f):
@@ -69,25 +67,21 @@ def main():
     # pmml's graphs
     text = sub1(r'(  resource "pmml-graphs" do\n    url )".*"(\n    sha256 )".*"',
                 lambda m: f'{m.group(1)}"{a.pmml_url}"{m.group(2)}"{sha256(a.pmml)}"', text, 'resource "pmml-graphs"')
-    # Plex for Mac, then Kodi for Mac: replaced in its part, added at the end of the on_macos block (after the
-    # molten-vk line, or after the plex-mac part), or its part left out
-    for name, path, url, after in (('plex-mac', a.plex, a.plex_url, None), ('kodi-mac', a.kodi, a.kodi_url, 'plex-mac')):
-        part = re.search(part_re(name), text)
-        if path and os.path.isfile(path):
-            sha = sha256(path)
-            if part:
-                text = sub1(res_re(name), lambda m: f'{m.group(1)}"{url}"{m.group(2)}"{sha}"', text, f'resource "{name}"')
-            elif after and re.search(part_re(after), text):
-                text = sub1('(' + part_re(after) + ')', lambda m: m.group(1) + part_block(name, url, sha), text,
-                            f'the end of the {after} part')
-            else:
-                text = sub1(r'(^    depends_on "molten-vk"\n)', lambda m: m.group(1) + part_block(name, url, sha), text,
-                            'depends_on "molten-vk" in the on_macos block')
-            print(f'update-formula: {name} ->', url)
+    # the Mac bundle: replaced in its part, added at the end of the on_macos block (after the molten-vk line), or left out
+    name = 'plex-mac'
+    part = re.search(part_re(name), text)
+    if a.plex and os.path.isfile(a.plex):
+        sha = sha256(a.plex)
+        if part:
+            text = sub1(res_re(name), lambda m: f'{m.group(1)}"{a.plex_url}"{m.group(2)}"{sha}"', text, f'resource "{name}"')
         else:
-            if part:
-                text = re.sub(part_re(name), '', text, count=1)
-            print(f'update-formula: no {name} archive: the {name} resource is left out')
+            text = sub1(r'(^    depends_on "molten-vk"\n)', lambda m: m.group(1) + part_block(name, a.plex_url, sha), text,
+                        'depends_on "molten-vk" in the on_macos block')
+        print(f'update-formula: {name} ->', a.plex_url)
+    else:
+        if part:
+            text = re.sub(part_re(name), '', text, count=1)
+        print(f'update-formula: no {name} archive: the {name} resource is left out')
     open(a.formula, 'w', encoding='utf-8', newline='\n').write(text)
     print(f'update-formula: {a.formula} -> {a.version} ({a.src_url})')
 

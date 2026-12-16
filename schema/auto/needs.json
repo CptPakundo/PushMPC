@@ -1,0 +1,17 @@
+{
+  "about": "What each choice type's providers (types.json) need on this PC, so a page offers only what runs here. gen.js -> logic/auto/provider_caps.h. enum: the natives are this enum's names and the capability is that value's own row (FgMethod: caps.h kFgFacts; Upscaler: methods.h kUpRows); a provider of a switch row (patches/engine/sources.json) after its first takes the first's native. providers: per provider a capability (kCap name, caps.h) or none; beside enum, the providers whose native is no value of the enum. none: runs on any GPU (shaders of the core). names: per provider its short label (notes, logs, a capped page word): \"default\" (required) plus any gpu.json family fact whose GPUs run it under another name (\"fact\": the families where it is true, \"!fact\": where it is false); a provider without names has none (gen.js -> logic/settings/provider_names.h). brings: a capability -> the gpu.json family or chip fact (\"!fact\": where it is false, \"\": any card) whose cards may get it from a port, an unlock or an optional part, beside gpu.json's caps and adds. situations: the facts of types.json's orders that a measurement of the card decides, with the words Setup and the user guide put before that order; card: only on cards with this gpu.json fact (both read by schema/auto_orders.js).",
+  "brings": {"kCapVfg": "!nativeVfg", "kCapDlssg": "dlssgPort", "kCapXefg": "xess", "kCapXessSr": "xess", "kCapHelixFg": "hlxFg", "kCapRtxVsr": "zludaVsr", "kCapAnimeSr": ""},
+  "situations": [{"fact": "coldStart", "card": "weak", "words": "until PushFlow's speed test has run here"}, {"fact": "vplGate", "words": "once Intel VPL has passed its quality test here"}],
+  "types": {
+    "fg.method": {"enum": "FgMethod", "providers": {"push.portable": "none"}, "names": {
+      "nvidia.vfg": {"default": "NVIDIA VFG", "!nativeVfg": "DirectML VFG (Experimental)"},
+      "nvidia.dlssg": {"default": "DLSS-G"}, "push.flow": {"default": "PushFlow"}, "amd.fsrfg": {"default": "FSR FG"}, "amd.frc": {"default": "AMD FRC"},
+      "nvidia.nvof": {"default": "NVOF FG"}, "intel.xefg": {"default": "XeSS FG"}, "intel.vpl": {"default": "Intel VPL FI"}, "helix.fg": {"default": "HelixSR FG"}}},
+    "upscale.method": {"enum": "Upscaler"},
+    "upscale.style": {"providers": {"nvidia.vsr.high": "kCapVsrFamilies", "nvidia.vsr.standard": "kCapRtxVsr", "nvidia.vsr.streaming": "kCapVsrFamilies"}},
+    "animation.mode": "none",
+    "hud.lock": "none",
+    "subtitle.hold": "none",
+    "motion.source": {"providers": {"push.motion-same": "none", "push.motion-fastest": "none", "nvidia.of": "kCapNvofFg", "amd.fidelityfx": "none"}}
+  }
+}

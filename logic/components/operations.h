@@ -1,0 +1,405 @@
+// logic/components/operations.h: the operations on one catalogue row (design notes-dr-cm read.md (3)): Install, Repair, Uninstall,
+// Reinstall, Fresh. Pure apart from what the host injects: the file system (pm::update::Fs, the update loop's: Hash "" = missing, RemoveFile:
+// one file, never a folder) and the fetch of pinned files (files.h).
+//   Blocked   a row whose files lie in a release row's folder (the runtime's) needs that row there: its manifest lists them (manifest.h). A file
+//             not removed (a folder, a held file) stops the operation; its record stays.
+//   Execute   the executor: runs the request on <root> and writes the outcome through the store's one writer (Save):
+//     Install   fetch each file whose hash differs (one that fails: none is changed); then installed/<by> (a by:user record stays by:user). A user's act wins over an older removal by the user (the way
+//               back from a Setup No); an Auto act never does (refused). Rows it requires that the user removed come back with it, and its
+//               dependency rows that are not there come too (of "a/b" the last where none is installed).
+//     Repair    hash every file, re-fetch ONLY the bad or missing ones; a row the user removed (a Repair holds a No) or with no installed /
+//               failed record (Repair never installs) is refused.
+//     Uninstall lists the installed rows that require it; a required row is refused (Repair only); a dependency row is refused by
+//               name while rows installed or wanted on this PC require it ("Still needed by: A, B"); listed dependants refuse it unless
+//               withDependants (then they go first); an Auto act on a by:user row is refused; files removed, record removed/<by>.
+//     Reinstall every file is brought anew, then they take the old ones' places: one that cannot be brought leaves the part and its record as they were.
+//               Fresh = Reinstall: no row names a data folder of its own yet.
+//   New files take their places through the one mover (logic/update/mover.h), the owner's manifest as one of them: whatever breaks off, a part is whole, old or
+//   new. A change of version keeps the old files in previous/<id>. Finish ends what an earlier run left, before anything else is done.
+//   A script row (source script:<file>) has no pinned files: the host's Verb runs its script's install / uninstall. Uninstall runs it
+//   only on an installed or failed record: a part somebody else put there (a package manager, the user) is never touched.
+//   A release row with a step (one of Setup's steps sets it up) runs through the same Verb: the host asks Setup's own step, a new one from the
+//   installed release's own package (Ready brings it before anything is taken out). What lies on the disk says whether it is there (components.h Seen).
+//   A row's pin data may name a file that a change of its files makes out of date (resets: a measurement): it goes with the change.
+//   A file still wrong after its fetch -> the row's record failed/<by> with the why. Nothing changes before every file is resolved.
+//   Provision  the requests that bring a PC to its plan, for the rows this executor can run (Resolve finds their pins and Blocked lets
+//             them in; the other rows are Setup's named executors'): skipped rows first, dependants before what they require (a row the user
+//             removed whose files are still there, or one Auto installed), then the wanted rows in apply order (Repair when installed, else
+//             Install by Auto: a by:user record stays the user's; a script row: Install each run, its script brings the files it came with); a
+//             dependency row nothing pulls any more goes last, once what takes its place is there.
+//   Along, KeptBy  who goes or comes along with an operation, and who keeps a dependency row here: the one answer for Execute and the list.
+//   ListJson   this system's rows for a user's list: the state each is in and the operations allowed on it now, the main one first.
+//   ProgressJson / ResultJson  one JSON line per file step ("fetch" | "keep", then "got" | "bad" | "remove"; "load": the bytes that came) and the outcome (the updater's --components
+//             run --json); RunJson = the whole run's, after its parts'.
+#pragma once
+#include "bundle.h"
+#include "manifest.h"
+#include "taken.h"
+
+namespace pm { namespace components {
+struct Verb {
+    virtual int Run(const char* verb, const Item& it, bool agreed = false) = 0;   // a script row's verb; its exit code. agreed: the user's answer is in already (kAskVerb)
+    virtual std::string Ready(const Item&) { return ""; }   // "" = the row's script has the files it sets the part up from (an installed copy fetches them: bundle.h), else why not
+    virtual ~Verb() = default;
+};
+inline constexpr const char* kInstallVerb = "install", * kUninstallVerb = "uninstall", * kAskVerb = "ask";   // ask: what the part asks before it can be set up, asked before it is taken out; 0 = go on (most ask nothing)
+inline constexpr int kNothingHere = 3, kDeclined = 4;   // exit codes of a script's install: nothing for it on this PC; the user said no at its question
+using Progress = std::function<void(const char* step, const std::string& id, const std::string& rel)>;
+enum class Op { Install, Repair, Uninstall, Reinstall, Fresh };
+inline constexpr const char* kOps[] = { "install", "repair", "uninstall", "reinstall", "fresh" };
+struct Request { Op op = Op::Install; std::string id; By by = By::User; bool withDependants = false; };
+struct Result { bool ok = false, inUse = false, absent = false; std::string why, file; std::vector<std::string> fetched, removed, dependants; };   // why: about the part, for the user; file: the one that stopped it, for the log
+
+inline constexpr const char* kStopped = "stopped";   // Result::why of a run the user ended while it loaded
+inline std::string JsonList(const std::vector<std::string>& v) { std::string t = "["; for (const auto& x : v) t += (t.size() > 1 ? ", \"" : "\"") + JsonEscape(x) + "\""; return t + "]"; }
+inline bool Is(const State& s, const Item& it, Status st, bool byUser = false) { const auto f = s.find(it.id); return f != s.end() && f->second.status == st && (!byUser || f->second.by == By::User); }
+inline bool Unit(const Item& it) { return std::string_view(it.source) == "release" || (IsScript(it) && *it.folder); }   // a folder of its own with a manifest, exchanged as a whole: a release row, or what a script sets a part up from
+// the release row whose folder holds bound; nullptr = none
+inline const Item* Owner(std::span<const Item> cat, const std::string& bound) {
+    for (const Item& o : cat) if (Unit(o) && (bound == o.folder || Below(bound, o.folder))) return &o;
+    return nullptr;
+}
+// "" = the executor may change this row's files on root, else why not
+inline std::string Blocked(const fs::path& root, std::span<const Item> cat, const Item& it) {
+    const Item* o = Owner(cat, std::string(it.folder));
+    if (!o || Unit(it)) return "";
+    return fs::exists(root / o->folder / kManifestFile) ? "" : std::string(it.id) + ": the " + o->id + " is not installed";
+}
+// what a part consists of now, into its record. went: its files were just exchanged, so what the record said is what lies in previous/. A test passed with other files does not count for these
+inline void Describe(Record& r, Before now, bool went) {
+    if (FilesId(r.files) != FilesId(now.files)) {
+        Before old{ r.version, r.source, std::move(r.files), std::move(r.passed), {} };
+        r.passed = std::move(now.passed); r.lost.clear();   // a set that comes back starts its count anew
+        r.was.reset(); if (went && !old.files.empty()) r.was = std::move(old);   // back again: previous/ holds an older set, of which nothing is known here
+    }
+    r.version = std::move(now.version); r.source = std::move(now.source); r.files = std::move(now.files);
+}
+inline Before Pins(const fs::path& root, const std::vector<Pinned>& files, const JValue& pinRow) {
+    Before b{ pinRow.str("version"), !pinRow.str("url").empty() ? pinRow.str("url") : files.empty() ? "" : files[0].url }; std::error_code e;
+    for (const Pinned& p : files) b.files.push_back({ p.rel, uint64_t(fs::file_size(root / p.rel, e)), p.sha256, {} });
+    return b;
+}
+// The records go with the files: a unit's says what its manifest lists, and a part inside the exchanged unit (XeSS in the runtime) what of it lies there now. That is told by
+// the files, never by which way the exchange went: of the record, the set before it and the pins, the one with the most files that all lie there
+struct Store { const fs::path& root; std::span<const Item> cat; const JValue* pins; const Facts& here; };   // pins: null = the installed copy
+inline void Settle(State& s, const Store& at, const Item& part, bool went) {
+    JValue read; std::string err, version; bool any = false;
+    if (!at.pins) JsonParse(ReadText(at.root / kPinsFolder / kPinsFile, any), read, err);
+    const JValue& pins = at.pins ? *at.pins : read;
+    const Item* own = Unit(part) ? &part : Owner(at.cat, std::string(part.folder));
+    const std::vector<File> there = own ? Listed(at.root, own->folder, version) : std::vector<File>{};
+    const auto low = [](std::string t) { for (char& c : t) c = char(std::tolower(uint8_t(c))); return t; };
+    std::map<std::string, const File*> by; for (const File& f : there) by[low(f.path)] = &f;
+    const auto lies = [&](const std::string& path) { const auto f = by.find(low(path)); return f == by.end() ? nullptr : f->second; };
+    const auto fits = [&](const Before& b) { return !b.files.empty() && (!own || std::all_of(b.files.begin(), b.files.end(), [&](const File& f) { const File* x = lies(f.path); return x && SameText(x->sha256, f.sha256); })); };
+    for (auto& [id, r] : s) {
+        const int row = RowOf(at.cat, id, at.here.os, at.here.arch); if (row < 0) continue;
+        const Item& it = at.cat[row];
+        if (&it == &part && own == &part) {
+            Before now{ version, "", there }; if (r.was && FilesId(r.was->files) == FilesId(there)) now.passed = r.was->passed;
+            Describe(r, std::move(now), went);
+            continue;
+        }
+        if (Unit(it) || IsScript(it) || (r.status != Status::Installed && r.status != Status::Failed) || (own == &part ? Owner(at.cat, std::string(it.folder)) != own : &it != &part)) continue;
+        Before pinned, now; std::vector<Pinned> files; const Before is{ r.version, r.source, r.files, r.passed };
+        if (Resolve(it, pins, files, at.here.arch).empty()) {
+            for (Pinned& p : files) if (const File* x = p.copy.empty() ? nullptr : lies(p.rel)) p.sha256 = x->sha256;   // a copy is what lies there
+            pinned = Pins(at.root, files, *PinRow(it, pins, at.here.arch));
+        }
+        for (const Before* b : std::initializer_list<const Before*>{ &is, r.was ? &*r.was : nullptr, &pinned }) if (b && fits(*b) && b->files.size() > now.files.size()) now = *b;
+        if (now.files.empty()) for (const File& f : r.files) if (const File* x = lies(f.path)) now.files.push_back(*x);   // none does: its own paths with what came, the version not known
+        Describe(r, std::move(now), went);
+    }
+}
+// the units that lie here without an exchange having said so (an install from before the records, one whose files are this Setup's already), into the records as their
+// manifests list them. What the user removed and what is being moved stays as it is
+inline void Lying(State& s, const Store& at) {
+    for (const Item& it : at.cat) {
+        std::string version; if (!Unit(it) || RowOf(at.cat, it.id, at.here.os, at.here.arch) != int(&it - at.cat.data())) continue;
+        const std::vector<File> there = Listed(at.root, it.folder, version); const auto had = s.find(it.id);
+        if (there.empty() || (had != s.end() && (had->second.moving || had->second.status == Status::Unknown || Is(s, it, Status::Removed, true) || (Is(s, it, Status::Installed) && FilesId(had->second) == FilesId(there))))) continue;
+        Record& r = s[it.id]; r.Set(Status::Installed, r.by, "set up by Setup");
+        Settle(s, at, it, false);
+    }
+}
+// the mover's marks in the records. A part without one: an update's unit is installed; a row is only wanted until its files are in. true = something changed.
+// A part leaves `moving` with trying = its new files are in, with not trying = the old ones are back, with neither = nothing was moved
+inline bool Mark(State& s, const Store& at, const std::vector<std::string>& ids, bool moving, std::optional<bool> trying) {
+    bool any = false;
+    for (const std::string& id : ids) {
+        const int row = RowOf(at.cat, id, at.here.os, at.here.arch); const bool unit = row >= 0 && Unit(at.cat[row]);
+        auto r = s.find(id);
+        if (r == s.end()) {
+            if (!moving && !trying.value_or(false)) continue;
+            r = s.try_emplace(id).first; any = true;
+            r->second.Set(unit ? Status::Installed : Status::Wanted, By::Auto, unit ? "installed by the updater" : "its files are being put in their places");
+        }
+        Record& x = r->second; const bool tries = trying.value_or(x.trying), starts = moving && !x.moving && unit, ends = !moving && x.moving && trying;
+        any = any || x.moving != moving || x.trying != tries; x.moving = moving; x.trying = tries;
+        if (ends && *trying && x.status == Status::Wanted) x.status = Status::Installed;
+        if (row >= 0 && (starts || ends)) Settle(s, at, at.cat[row], ends && *trying);   // before the first move: what an older updater left out
+    }
+    return any;
+}
+inline update::Marker Marks(const fs::path& root) {
+    return [root](const std::vector<std::string>& ids, bool moving, std::optional<bool> trying) { State s = Load(root); const Facts here; return !Mark(s, { root, kCatalogue, nullptr, here }, ids, moving, trying) || Save(root, s); };
+}
+// the players' own words on the parts they ran (installed.h Fold) go into the records before any file is exchanged; a part that passed is no longer on trial
+inline void TakeNotes(const fs::path& root, const fs::path& dataRoot, const std::function<bool(const std::string& process)>& alive) {
+    State s = Load(root); const std::vector<NoteFile> done = Fold(s, ReadNotes(dataRoot), alive);
+    if (done.empty()) return;
+    for (auto& [id, r] : s) if (!r.passed.date.empty()) r.trying = false;
+    if (Save(root, s)) for (const NoteFile& f : done) { std::error_code e; fs::remove(f.at, e); }
+}
+// "" = nothing of an earlier run is left to do, else why it cannot be ended now. An update's units are the update loop's (it runs their checks). The caller holds the store's lock
+inline std::string Finish(const fs::path& root, update::Fs& f) {
+    update::Mover m{ root, f, Marks(root) };
+    if (!m.Open()) { std::vector<std::string> ids; for (const auto& [id, r] : Load(root)) ids.push_back(id); m.mark(ids, false, {}); return ""; }   // a mark without a journal: nothing is being moved
+    for (const update::Leg& l : m.legs) if (const int i = CatalogueIndex(l.id); i >= 0 && Unit(kCatalogue[i])) return "an update is being installed";
+    const update::Went w = m.Go(true);
+    if (w == update::Went::Done) m.End();
+    return w == update::Went::Held ? m.why : "";
+}
+inline constexpr const char* kPrevious = "previous/";   // what a part was before its last change of version, one version deep
+// the folders whose loaded modules hold a row: its own; where it lies below a unit (the runtime), those of the units that name it as theirs too: a loaded core holds all of it
+inline std::vector<std::string> Asks(std::span<const Item> cat, const Item& it) {
+    std::vector<std::string> a{ std::string(it.folder) };
+    if (const Item* own = Unit(it) ? nullptr : Owner(cat, a[0]))
+        for (int k = int(own - cat.data()) + 1; k < int(cat.size()); k++) if (Unit(cat[k]) && update::Needs(cat[k], own->id)) a.push_back(cat[k].folder);
+    return a;
+}
+// the rows that go before row itself: taken out, the installed rows that require it (dependants first); set up, the rows it requires that the
+// user removed, and for the user its dependency rows that are not there
+inline std::vector<int> Along(std::span<const Item> cat, const State& s, int row, Op op, By by, const Facts& on) {
+    std::vector<int> r;
+    if (op == Op::Repair) return r;
+    if (op == Op::Uninstall) { for (int k = int(cat.size()) - 1; k > row; k--) if (update::Requires(cat, k)[row] && Is(s, cat[k], Status::Installed)) r.push_back(k); return r; }
+    const auto there = [&](int j) { return Is(s, cat[j], Status::Installed); };
+    std::vector<bool> q(cat.size()); q[row] = true;
+    for (int i = row; i >= 0; i--) if (q[i]) for (std::string_view one : ListArg(cat[i].needs, '|')) if (const auto g = AnyOf(cat, one, on); !g.empty() && (g.size() == 1 || std::none_of(g.begin(), g.end(), there))) q[g.back()] = true;
+    for (int j = 0; j < row; j++) if (q[j] && (Is(s, cat[j], Status::Removed, true) || (by == By::User && cat[j].provision == Provision::Dependency && !there(j)))) r.push_back(j);
+    return r;
+}
+// the rows installed or wanted on this PC that keep a dependency row: they need it, or any of a few of which it is the one that is there
+inline std::vector<int> KeptBy(std::span<const Item> cat, const State& s, int row, const Facts& on) {
+    std::vector<int> r;
+    if (cat[row].provision != Provision::Dependency) return r;
+    const auto leans = [&](int k) {
+        for (std::string_view q : ListArg(cat[k].needs, '|')) if (const auto g = AnyOf(cat, q, on); g.size() > 1 && std::count(g.begin(), g.end(), row)) return std::none_of(g.begin(), g.end(), [&](int j) { return j != row && Is(s, cat[j], Status::Installed); });
+        return bool(update::Requires(cat, k)[row]);
+    };
+    for (int k = row + 1; k < int(cat.size()); k++) if (leans(k) && (Is(s, cat[k], Status::Installed) || Is(s, cat[k], Status::Wanted))) r.push_back(k);
+    return r;
+}
+inline std::vector<Request> Provision(const fs::path& root, const Plan& p, const State& s, std::span<const Item> cat, const JValue& pinData, update::Fs& fsys, const std::string& arch = "") {
+    std::vector<Request> r, last; std::vector<Pinned> pins;
+    const auto mine = [&](const Action& a) { pins.clear(); return Blocked(root, cat, cat[a.row]).empty() && Resolve(cat[a.row], pinData, pins, arch).empty(); };
+    const auto there = [&] { return std::any_of(pins.begin(), pins.end(), [&](const Pinned& p) { return !fsys.Hash(root / p.rel).empty(); }); };   // a file of the row mine() read is in its place
+    for (size_t i = p.skipped.size(); i-- > 0;) {
+        const Action& a = p.skipped[i];
+        const auto f = s.find(cat[a.row].id);
+        if (!mine(a) || f == s.end()) continue;
+        const bool user = f->second.by == By::User && f->second.status == Status::Removed;
+        if (a.act || (user && there())) (cat[a.row].provision == Provision::Dependency ? last : r).push_back({ Op::Uninstall, cat[a.row].id, user ? By::User : By::Auto });
+    }
+    for (const Action& a : p.want) if (mine(a)) r.push_back({ a.act || IsScript(cat[a.row]) ? Op::Install : Op::Repair, cat[a.row].id, By::Auto });
+    r.insert(r.end(), last.begin(), last.end());
+    return r;
+}
+inline Result Execute(const fs::path& root, const Request& rq, std::span<const Item> cat, const std::string& pinsText, update::Fs& fsys, Fetch& fetch, const Progress& say, Verb* verb = nullptr, const Facts& here = {}) {   // here: the system and processor of root
+    Result r;
+    const int row = RowOf(cat, rq.id, here.os, here.arch);
+    if (row < 0) { r.why = "no catalogue row " + rq.id; return r; }
+    JValue pinData; std::string err;
+    if (!JsonParse(pinsText, pinData, err) || pinData.type != JValue::Object) { r.why = "the pin data is not readable"; return r; }
+    State s = Load(root);
+    Seen(root, cat[row], s);
+    const Item& asked = cat[row];
+    std::vector<int> rows = Along(cat, s, row, rq.op, rq.by, here);   // the rows to act on, in order
+    if (rq.op == Op::Uninstall) {
+        for (int k : rows) r.dependants.push_back(cat[k].id);
+        if (asked.provision == Provision::Required) { r.why = "required: repair only"; return r; }
+        if (const auto need = KeptBy(cat, s, row, here); !need.empty()) { r.why = "Still needed by: "; for (int k : need) r.why += std::string(k == need[0] ? "" : ", ") + cat[k].name; return r; }   // never removed while a row requires it
+        if (!r.dependants.empty() && !rq.withDependants) { r.why = "required by installed components"; return r; }
+        if (rq.by == By::Auto && !Is(s, asked, Status::Removed, true) && s.count(asked.id) && s.at(asked.id).by == By::User) { r.why = "wanted by the user"; return r; }
+    } else {
+        if (Is(s, asked, Status::Removed, true) && (rq.op == Op::Repair || rq.by == By::Auto)) { r.why = "removed by the user"; return r; }
+        if (rq.op == Op::Repair && !Is(s, asked, Status::Installed) && !Is(s, asked, Status::Failed)) { r.why = "not installed: install it first"; return r; }
+    }
+    rows.push_back(row);
+    std::vector<std::vector<Pinned>> pins(rows.size());
+    for (size_t i = 0; i < rows.size(); i++) {
+        std::string why = IsHosted(cat[rows[i]]) ? "" : Resolve(cat[rows[i]], pinData, pins[i], here.arch);
+        if (why.empty()) why = Blocked(root, cat, cat[rows[i]]);
+        if (!why.empty()) { r.why = why; return r; }
+    }
+    const auto lacks = [&] { return std::any_of(pins.back().begin(), pins.back().end(), [&](const Pinned& p) { return fsys.Hash(root / p.rel).empty(); }); };   // a file of the asked row is not there, in no version
+    for (int k : rows) if (IsHosted(cat[k]) && !verb) { r.why = std::string(cat[k].id) + ": no script executor here"; return r; }
+    for (int k : rows)   // in use: a process holding a module in an acted row's folder (another row's folder does not count)
+        if (!IsScript(cat[k])) for (const std::string& a : Asks(cat, cat[k])) if (const std::string who = fsys.Holders(root / a); !who.empty()) { r.inUse = true; r.why = "in use by " + who; r.absent = lacks(); return r; }
+    r.ok = true;
+    for (size_t i = 0; i < rows.size(); i++) {
+        const Item& it = cat[rows[i]];
+        if (IsHosted(it)) {
+            const auto had = s.find(it.id);
+            const bool ours = had != s.end() && (had->second.status == Status::Installed || had->second.status == Status::Failed);
+            const By who = rq.op != Op::Uninstall && had != s.end() && had->second.by == By::User ? By::User : rq.by;
+            const bool out = rq.op == Op::Uninstall || rq.op == Op::Reinstall || rq.op == Op::Fresh;
+            if (const std::string why = rq.op == Op::Uninstall ? "" : verb->Ready(it); !why.empty()) { r.ok = false; r.why = std::string(it.name) + ": " + why; break; }   // before anything is taken out: its record stays
+            const bool anew = out && ours && rq.op != Op::Uninstall;
+            if (const int x = anew ? verb->Run(kAskVerb, it) : 0) { r.ok = false; r.why = std::string(it.name) + (x == kDeclined ? ": declined at its question, left as it is" : ": cannot be set up anew now (exit " + std::to_string(x) + "), left as it is"); break; }
+            if (const int x = out && ours ? verb->Run(kUninstallVerb, it) : 0) { r.ok = false; r.why = std::string(it.name) + " could not be removed (exit " + std::to_string(x) + ")"; break; }   // its record stays
+            if (out && ours) r.removed.push_back(it.id);
+            if (rq.op == Op::Uninstall) { s[it.id].Set(Status::Removed, who, who == By::User ? "removed by the user" : "removed by Auto"); continue; }
+            const int x = verb->Run(kInstallVerb, it, anew);
+            if (x == kNothingHere) {   // what the record said stays; asked to renew a part we set up, that is a failure (taken out already: failed, so the next run sets it up)
+                r.why = "nothing for it here";
+                if (!ours || rq.op == Op::Install) { if (out) s.erase(it.id); continue; }
+                r.ok = false; r.why = std::string(it.name) + ": nothing here to set it up from (its player or the unpacked download is missing)";
+                if (out) s[it.id].Set(Status::Failed, who, r.why);
+                continue;
+            }
+            if (x == kDeclined) { s[it.id].Set(Status::Removed, By::User, "declined by the user"); continue; }
+            if (x) { r.ok = false; r.why = std::string(it.name) + ": its script failed (exit " + std::to_string(x) + ")"; }
+            else r.fetched.push_back(it.id);
+            s[it.id].Set(x ? Status::Failed : Status::Installed, who, x ? r.why : who == By::User ? "installed by the user" : "installed by Auto");
+            if (!x && IsScript(it) && Unit(it)) Settle(s, { root, cat, &pinData, here }, it, false);
+            continue;
+        }
+        const std::string stale = PinRow(it, pinData, here.arch)->str("resets");
+        const auto changed = [&] { if (PlainRel(stale)) fsys.RemoveFile(root / stale); };
+        const Item* own = Owner(cat, std::string(it.folder));   // its manifest names what is there: a file leaves the list before it goes and joins it once it is there
+        const auto list = [&](const std::vector<Pinned>& f, bool here) { return !own || Relist(root, own->folder, f, here); };
+        const std::string unlisted = std::string(it.id) + ": the " + (own ? own->id : "") + " manifest could not be written";
+        const auto went = [&](const std::string& rel) { say("remove", it.id, rel); r.removed.push_back(rel); };
+        // the staged files take their places and the old ones go, the owner's list with them
+        const auto exchange = [&](const std::vector<Loose>& got, const std::vector<Pinned>& files, bool sameVersion) -> std::string {
+            const fs::path tmp = root / kTemp, now = tmp / (std::string(it.id) + ".list"); std::error_code e;
+            fs::create_directories(tmp, e); fs::remove(now, e);
+            if (own && !Relist(root, own->folder, files, true, now)) return unlisted;
+            update::Leg l{ it.id, "", "", sameVersion ? std::string(kTemp) + "/" + it.id + ".was" : kPrevious + std::string(it.id), "", Asks(cat, it) };
+            const auto add = [&](const std::string& rel, const std::string& sha, const fs::path& at) { l.in.push_back({ stored::Path(rel), sha, at.lexically_relative(root) }); };
+            for (const Loose& g : got) add(g.rel, g.sha256, g.at);
+            if (fs::exists(now, e)) add(std::string(own->folder) + "/" + kManifestFile, fsys.Hash(now), now);
+            if (l.in.empty()) return "";
+            std::vector<update::OwnFile> had; std::string version;   // what is the row's there: the owner's list, its record, and where a record from before names no files, its pins
+            if (own) { had.push_back({ stored::Path(std::string(own->folder) + "/" + kManifestFile), "" }); for (const File& f : Listed(root, own->folder, version)) had.push_back({ stored::Path(f.path), f.sha256 }); }
+            if (const auto r = s.find(it.id); r != s.end()) {
+                for (const File& f : r->second.files) had.push_back({ stored::Path(f.path), f.sha256 });
+                if (r->second.files.empty() && (r->second.status == Status::Installed || r->second.status == Status::Failed)) for (const Pinned& p : files) had.push_back({ stored::Path(p.rel), "" });
+            }
+            update::Leaves(l, root, had, false, fsys);
+            if (PlainRel(stale)) l.drop.push_back(stored::Path(stale));
+            update::Mover m{ root, fsys, [&](const std::vector<std::string>& ids, bool moving, std::optional<bool> trying) { return !Mark(s, { root, cat, &pinData, here }, ids, moving, trying) || Save(root, s); }, { l } };
+            const update::Went w = m.Go(false);
+            if (w == update::Went::Done) { m.End(); return ""; }
+            r.inUse = w == update::Went::Held; r.file = m.stuck;
+            return r.inUse ? m.why : "a file of it could not be put in its place";
+        };
+        const auto takeOut = [&]() -> std::string {   // "" = the row's files are gone, else which one is still there (a folder, a file a player holds)
+            if (!list(pins[i], false)) return unlisted;
+            for (const Pinned& p : pins[i]) {
+                if (!fsys.RemoveFile(root / p.rel)) {
+                    std::vector<Pinned> left; for (const Pinned& x : pins[i]) if (!fsys.Hash(root / x.rel).empty()) left.push_back(x);
+                    list(left, true); return std::string(it.id) + ": could not remove " + p.rel;
+                }
+                went(p.rel);
+                std::error_code e; for (fs::path d = fs::path(p.rel).parent_path(); !d.empty() && fs::remove(root / d, e); d = d.parent_path()) {}   // the folders it leaves empty
+            }
+            if (PlainRel(stale)) fsys.RemoveFile(root / stale);
+            fsys.Remove(root / (kPrevious + std::string(it.id)));
+            return "";
+        };
+        const auto had = s.find(it.id);
+        const By by = had != s.end() && (rq.op == Op::Repair || (rq.op != Op::Uninstall && had->second.by == By::User)) ? had->second.by : rows[i] != row && it.provision == Provision::Dependency ? By::Auto : rq.by;
+        if (rq.op == Op::Uninstall) {
+            if (const std::string why = takeOut(); !why.empty()) { r.ok = false; r.why = why; break; }   // its record stays as it was
+            s[it.id].Set(Status::Removed, by, by == By::User ? "removed by the user" : "removed by Auto"); continue;
+        }
+        const size_t before = r.fetched.size(); std::vector<Loose> got;
+        const bool anew = rq.op == Op::Reinstall || rq.op == Op::Fresh; const JValue& pin = *PinRow(it, pinData, here.arch);
+        std::string bad = Bring(root, root / kTemp, { root }, pins[i], fsys, fetch, [&](const char* step, const std::string& rel) { say(step, it.id, rel); if (*step == 'f') r.fetched.push_back(rel); if (*step == 'b') r.file = rel; }, got, anew);
+        if (bad.empty()) {
+            const bool known = had != s.end();
+            bad = exchange(got, pins[i], known && had->second.version == pin.str("version"));
+            if (r.inUse && !known) s.erase(it.id);   // only its mark made the record
+        }
+        if (!bad.empty() && fetch.stopped) { r.ok = false; r.why = kStopped; r.file.clear(); r.fetched.resize(before); break; }   // the user's doing is no failure: nothing was changed, its record stays
+        if (!bad.empty() && (anew || r.inUse)) { r.ok = false; r.why = it.id + std::string(": ") + bad; r.fetched.resize(before); break; }   // nothing was changed: its record stays
+        if (anew) for (const Pinned& p : pins[i]) went(p.rel);
+        Record& rec = s[it.id];
+        rec.Set(bad.empty() ? Status::Installed : Status::Failed, by, !bad.empty() ? bad : rq.op == Op::Repair ? "repaired" : by == By::User ? "installed by the user" : "installed by Auto");
+        if (bad.empty() && rq.by == By::User) rec.refused.clear();   // a person asked for it: what failed here is tried again
+        if (bad.empty()) Describe(rec, Pins(root, pins[i], pin), false);
+        else { r.ok = false; r.why = it.id + std::string(": ") + bad; }
+    }
+    if (!Save(root, s)) { r.ok = false; r.why = std::string(kStateFile) + " could not be written"; }
+    if (!r.ok) r.absent = lacks();
+    return r;
+}
+// this system's rows for a user's list, in apply order: {"rows": [{id, row (its place in the catalogue), name, type, provision, community, choice (the user's to have or not; false = the app or other parts need it), wanted (the plan's verdict) and its why, the
+// record: status ("" = none), by, note; state (Shown), ops (allowed now, the main one first), version (what is there, else what would come), newer (the
+// pinned one, where the record says an older one is there), files and size (bytes) of the download, neededBy, goes (out with it), comes (parts
+// the user removed, back with it), follows (its maker has a page: newer versions are looked for), listed (the signed list's version), taken (a newer one than that is here),
+// keep (its version stays), found {version, state (taken.h kTold), why} = a newer one, only where there is one, tested (the listed version, on this PC's card: yes | no | "" = nobody
+// said), proven (when it passed here, "" = not yet), trying (it is on trial: the next player says)}], newest: {on (false = the tested set), looked (ISO, UTC)}}. A row the user removed is in it (the way back); pins: not an object = not known, nothing is judged by it
+inline std::string ListJson(const fs::path& root, const Facts& f, const State& s, const JValue& listed, std::span<const Item> cat = kCatalogue) {
+    const JValue pins = Standing(listed, s); const Newest newest = NewestOf(s); std::set<std::string> follows; const std::string card = CardOf(f);
+    if (const JValue* l = pins.get("upstream")) for (const JValue& e : l->a) if (const JValue* ids = e.get("rows"); ids && e.get("feed")) for (const JValue& id : ids->a) follows.insert(id.s);
+    const Plan p = PlanProvision(f, s, cat);
+    std::vector<const Action*> at(cat.size()); std::vector<bool> want(cat.size());
+    for (const auto* list : { &p.want, &p.skipped }) for (const Action& a : *list) { at[a.row] = &a; want[a.row] = list == &p.want; }
+    Facts on = f; on.unlocksOff.clear();   // as if no unlock were switched off
+    std::string t = "{\"rows\": [";
+    for (int i = 0; i < int(cat.size()); i++) {
+        if (!at[i]) continue;   // another system's or processor's row
+        const Item& it = cat[i]; const auto r = s.find(it.id); const bool has = r != s.end(), there = Is(s, it, Status::Installed), bad = Is(s, it, Status::Failed);
+        const JValue* pin = PinRow(it, pins, f.arch); std::vector<Pinned> files; std::string why;
+        const bool pinned = Resolve(it, pins, files, f.arch).empty(), ours = IsHosted(it) || (std::string_view(it.source) != "release" && (pins.o.empty() || pinned));
+        const std::string offered = pin ? pin->str("version") : "", had = !there ? "" : !r->second.version.empty() ? r->second.version : std::string_view(it.source) == "release" ? ManifestValue(root / it.folder, "version") : "";
+        const bool older = there && pin && !r->second.version.empty() && !offered.empty() && offered != had;
+        const Shown st = std::string_view(it.source) == "release" && !IsHosted(it) ? Shown::Outside : there ? (older ? Shown::Update : Shown::Installed) : bad ? Shown::Failed : Is(s, it, Status::Removed, true) ? Shown::Removed : Is(s, it, Status::Wanted) ? Shown::Absent
+                       : !Applies(it, on, why) ? Shown::Unfit : !Applies(it, f, why) ? Shown::Off : !ours ? Shown::Outside : !want[i] && it.provision == Provision::Dependency ? Shown::Unneeded : Shown::Absent;
+        const auto names = [&](const std::vector<int>& l) { std::vector<std::string> n; for (int k : l) n.push_back(cat[k].name); return n; };
+        const auto kept = KeptBy(cat, s, i, f); std::vector<int> back = Along(cat, s, i, Op::Install, By::User, f); std::erase_if(back, [&](int k) { return !Is(s, cat[k], Status::Removed, true); });
+        std::vector<std::string> ops;
+        const bool choice = it.provision == Provision::Auto || it.provision == Provision::Offer;
+        if (ours && (there || bad)) { ops = { kOps[int(Op::Repair)], kOps[int(Op::Reinstall)] }; if (choice && kept.empty()) ops.push_back(kOps[int(Op::Uninstall)]); }
+        else if (ours && ((choice && st == Shown::Absent) || st == Shown::Removed)) ops = { kOps[int(Op::Install)] };
+        uint64_t size = 0; if (const JValue* z = pin ? pin->get("size") : nullptr) size = uint64_t(z->n); else for (const Pinned& x : files) size += x.size;
+        const auto text = [&](const char* key, const std::string& v) { t += std::string(", \"") + key + "\": \"" + JsonEscape(v) + "\""; };
+        const auto list = [&](const char* key, const std::vector<std::string>& v) { t += std::string(", \"") + key + "\": " + JsonList(v); };
+        t += std::string(t.back() == '[' ? "" : ", ") + "{\"id\": \"" + JsonEscape(it.id) + "\", \"row\": " + std::to_string(i);
+        text("name", it.name); text("type", kTypes[int(it.type)]); text("provision", kProvisions[int(it.provision)]);
+        t += std::string(", \"community\": ") + (it.community ? "true" : "false") + ", \"choice\": " + (choice ? "true" : "false") + ", \"wanted\": " + (want[i] ? "true" : "false");
+        text("why", at[i]->why); text("status", has ? Word(r->second) : ""); text("by", has ? ByWord(r->second) : ""); text("note", has ? r->second.why : "");
+        text("state", kShown[int(st)]); list("ops", ops); const bool commit = pin && pin->get("commit");   // a commit id is no version a user can read: the row says none
+        text("version", commit ? "" : there ? had : offered); text("newer", older && !commit ? offered : "");
+        t += ", \"files\": " + std::to_string(files.size()) + ", \"size\": " + std::to_string(size);
+        list("neededBy", names(kept)); list("goes", names(Along(cat, s, i, Op::Uninstall, By::User, f))); list("comes", names(back));
+        const auto yes = [&](const char* key, bool v) { t += std::string(", \"") + key + "\": " + (v ? "true" : "false"); };
+        const JValue* row = PinRow(it, listed, f.arch); const std::string mine = row ? row->str("version") : "";
+        yes("follows", follows.count(it.id) > 0); yes("taken", there && pin && row && !SameRow(*pin, *row)); yes("keep", newest.keeps(it.id)); yes("trying", has && r->second.trying);
+        text("listed", commit ? "" : mine); text("proven", has ? r->second.passed.date : "");
+        const JValue* cards = row ? row->get("tested") : nullptr;
+        text("tested", !cards || card.empty() ? "" : std::any_of(cards->a.begin(), cards->a.end(), [&](const JValue& c) { return c.s == card; }) ? "yes" : "no");
+        if (const auto n = newest.found.find(it.id); there && n != newest.found.end()) { t += ", \"found\": {\"version\": \"" + JsonEscape(commit ? "" : n->second.version) + "\""; text("state", n->second.state); text("why", n->second.why); t += "}"; }
+        t += "}";
+    }
+    return t + "], \"newest\": {\"on\": " + (newest.off ? "false" : "true") + ", \"looked\": \"" + JsonEscape(newest.looked) + "\"}}";
+}
+inline std::string ProgressJson(const char* step, const std::string& id, const std::string& rel) {
+    return std::string("{\"step\": \"") + step + "\", \"id\": \"" + JsonEscape(id) + "\", \"file\": \"" + JsonEscape(rel) + "\"}";
+}
+inline std::string BytesJson(const std::string& id, uint64_t done, uint64_t total) {   // what was loaded so far of what this takes
+    return "{\"step\": \"load\", \"id\": \"" + JsonEscape(id) + "\", \"done\": " + std::to_string(done) + ", \"total\": " + std::to_string(total) + "}";
+}
+inline std::string ResultJson(const Request& rq, const Result& r) {
+    return "{\"op\": \"" + std::string(kOps[int(rq.op)]) + "\", \"id\": \"" + JsonEscape(rq.id) + "\", \"ok\": " + (r.ok ? "true" : "false") + (r.absent ? ", \"absent\": true" : "") + (r.inUse ? ", \"inUse\": true" : "") + ", \"why\": \"" +
+           JsonEscape(r.why) + (r.file.empty() ? "" : "\", \"file\": \"" + JsonEscape(r.file)) + "\", \"fetched\": " + JsonList(r.fetched) + ", \"removed\": " + JsonList(r.removed) + ", \"dependants\": " + JsonList(r.dependants) + "}";
+}
+// a whole run (commands.h provision), its last line: the parts done, not done and in use, by id; stopped = the user ended it, the parts done stay
+inline std::string RunJson(const char* op, const std::vector<std::string>& done, const std::vector<std::string>& failed, const std::vector<std::string>& used, bool stopped = false) {
+    return std::string("{\"op\": \"") + op + "\", \"ok\": " + (failed.empty() && used.empty() && !stopped ? "true" : "false") + (stopped ? std::string(", \"why\": \"") + kStopped + "\"" : "") + ", \"done\": " + JsonList(done) + ", \"failed\": " + JsonList(failed) + ", \"inUse\": " + JsonList(used) + "}";
+}
+} }  // namespace pm::components

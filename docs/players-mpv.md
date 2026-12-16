@@ -12,17 +12,19 @@ it; you don't need any of it to get started.
 | Player | How | Setup |
 |---|---|---|
 | mpv (Windows builds with VapourSynth, e.g. shinchiro's) | `vf=vapoursynth` in `mpv.conf` | automatic |
-| mpv.net | the same block in mpv.net's own `mpv.conf` (its bundled libmpv has VapourSynth) | automatic |
-| SMPlayer (with its bundled mpv) | extra mpv options in SMPlayer's settings | automatic (experimental) |
-| MPC-QT | libmpv; its Options > Tweaks "mpv options file" | automatic |
+| mpv.net 🧪 | the same block in mpv.net's own `mpv.conf` (its bundled libmpv has VapourSynth) | automatic |
+| SMPlayer (with its bundled mpv) 🧪 | extra mpv options in SMPlayer's settings | automatic (experimental) |
+| MPC-QT 🧪 | libmpv; its Options > Tweaks "mpv options file" | automatic |
 | Kodi | Kodi's own player has no filter hook: videos play in mpv as Kodi's external player (`playercorefactory.xml`) | automatic when mpv is installed |
-| Jellyfin MPV Shim, Plex-MPV-Shim | their bundled mpv has no VapourSynth on Windows: they are switched to the installed mpv (`conf.json` `mpv_ext`) with the block in their `mpv.conf` | automatic when mpv is installed |
-| Jellyfin Desktop 2.x | its libmpv (shinchiro's build on Windows) reads `mpv.conf` in each profile folder | automatic |
-| Plex for Windows, Plex HTPC | libmpv without VapourSynth: no frame generation; RTX (or Intel) Video Super Resolution through mpv's `d3d11vpp`, in Plex's own `mpv.conf` | automatic upscaling when Plex's libmpv supports it (Plex-MPV-Shim for the full set) |
+| Jellyfin MPV Shim, Plex-MPV-Shim 🧪 | their bundled mpv has no VapourSynth on Windows: they are switched to the installed mpv (`conf.json` `mpv_ext`) with the block in their `mpv.conf` | automatic when mpv is installed |
+| Jellyfin Desktop 2.x 🧪 | its libmpv (shinchiro's build on Windows) reads `mpv.conf` in each profile folder | automatic |
+| Plex for Windows, Plex HTPC 🧪 | Plex's own libmpv has no VapourSynth, so Setup adds PushMPC's filter through a proxy library, or on tested Plex versions swaps in a libmpv that has it (a backup is kept; undone on uninstall): frame generation and upscaling, plus RTX (or Intel) Video Super Resolution through mpv's `d3d11vpp` | automatic (one administrator prompt: Plex lives in Program Files) |
 | legacy Emby Theater | reads `%APPDATA%\mpv\mpv.conf` with a libmpv without VapourSynth | nothing written for it; PushMPC's block there is safe for it (see below) |
-| Stremio 5.0.28 and newer | its "mpv config file" setting | automatic |
-| Stremio before 5.0.28 | no config file setting | by hand: play in mpv, see below |
+| Stremio 5.0.28 and newer 🧪 | its "mpv config file" setting | automatic |
+| Stremio before 5.0.28 🧪 | no config file setting | by hand: play in mpv, see below |
 | SVP's own mpv | | left alone: SVP manages it. Do not run both filters at once |
+
+🧪 Preview: set up the same way and expected to work, not fully tested yet.
 
 The mpv build must include VapourSynth support. Most Windows builds do; `mpv --vf=help` lists `vapoursynth` when it is
 there.
@@ -34,7 +36,7 @@ again after installing one):
 
 1. It installs the filter (`pushmpc_vs.dll`, `pushmpc.vpy`) in `%LOCALAPPDATA%\PushMPC\vsplugin`.
 2. It installs a portable VapourSynth runtime (VapourSynth R82 portable plus Python 3.12's embeddable package) in
-   `%LOCALAPPDATA%\PushMPC\vapoursynth`, unless you already have VapourSynth on your PATH, and puts its VSScript folder
+   `vapoursynth` in the install folder (`%LOCALAPPDATA%\PushMPC` unless you chose another), unless you already have VapourSynth on your PATH, and puts its VSScript folder
    (`vapoursynth\lib\site-packages\vapoursynth`, where R82 keeps `VSScript.dll`) on your user PATH so mpv finds it. The
    installer downloads the official packages and checks each against a pinned SHA-256, as it does for the
    runtime. Uninstalling removes the folder and the PATH entry.
@@ -143,11 +145,20 @@ least 1.3 times its size.
 ## Settings
 
 The filter reads PushMPC's own settings (the same as the MPC-HC filter's settings page). The script's `user-data` can
-override them for mpv alone, for example `...:user-data=[smoother=4,sharper=2]`. The keys are `smoother`, `sharper`,
-`neural_rendering` (`off` or `on`; the old name `cleanup` still works, and an old `auto` means off),
-`neural_rendering_strength` (`subtle`, `balanced`, `strong`), `sdr_to_hdr`, `deband`, `subtitle_hold`, `fg_quality`,
+override them for mpv alone, for example `...:user-data=[smoother=4,sharper=2]`. The keys are `auto_preset` (`visuals`, the default, or `smoothness`), `smoother`, `sharper`,
+`neural_rendering` (the menu in one word: `off`, `custom`, or one of the four choices `subtle`, `balanced`,
+`transformative`, `maximum`, also written as `auto-maximum` and so on; `on` means `custom`; `auto` keeps the choice saved
+in the settings, Balanced if there is none; the old name `cleanup` still works, with `on` and `off`, and an old `auto`
+there means off), `neural_rendering_preset` (`subtle`, `balanced`, `transformative` or `maximum`: picks which of the
+four is used, without turning Neural Rendering on or off), `neural_rendering_strength` (Custom's strength: `light`, `medium` or `strong`; the older words
+`subtle` and `balanced` still work here and mean `light` and `medium`), `neural_rendering_tone` and `neural_rendering_structure`
+(exact values from 0 to 1 for `custom`, in place of the strength's), `sdr_to_hdr`, `deband`, `subtitle_hold`, `hud_lock`, `flash_protection`, `popin_protection`, `fg_quality`,
 `fg_method`, `vrr`, `upscaler`, `target`, `vsr_style`, `chroma`
 (`auto`/`444`/`420`) and `display_hdr`.
+
+`auto_preset` (Auto aims for) works on Windows (the VapourSynth route and PushMPC's own mpv) and on Linux with NVIDIA's
+frame generation on NVIDIA cards (there also `AutoPreset` in `~/.config/pushmpc/settings.ini`). The other Linux engines
+and the Mac don't have this choice yet.
 
 **Auto** chooses the multiplier from the display's refresh rate (mpv's `display_fps`) and the GPU budget, with the same
 rules as in MPC-HC.
@@ -170,7 +181,8 @@ rules as in MPC-HC.
   Above about 6 GB/s, Auto converts the output to 4:2:0 on the GPU before the readback, which halves the bandwidth at a
   small chroma cost (`chroma=444` keeps full chroma). The log says which it chose.
 - **Latency.** The filter buffers a few frames (mpv's `buffered-frames`, plus one source pair for frame generation):
-  about 150–250 ms at 24 fps. This is fine for films; there is no lip-sync issue, because mpv times audio against the
+  about 150–250 ms at 24 fps. On Windows, with Animation on Auto or On, it also looks up to six frames ahead (for
+  drawings held over several frames, and for flashes when Flash protection is on): up to about 250 ms more. This is fine for films; there is no lip-sync issue, because mpv times audio against the
   filter's output.
 - **Seeking.** mpv reloads the script on every seek. The engine stays loaded in the player's process, so a seek only
   flushes it. The first file after starting the player takes longer, while the models load.
@@ -183,8 +195,8 @@ rules as in MPC-HC.
 
 ## Logs
 
-`%LOCALAPPDATA%\PushMPC\logs\vsplugin-*.log` (one per player process) records the settings, the display, Auto's choice,
-the output format and the bandwidth decision, the warm-core reuse on each seek, and frame counts. The engine's own log
+`%LOCALAPPDATA%\PushMPC\logs\vsplugin-*.log` (one per player process) records the settings, the display, Auto's choice
+(with what Neural Rendering does and why, for example that an older engine runs its own default look), the output format and the bandwidth decision, the warm-core reuse on each seek, and frame counts. The engine's own log
 is `pushcore-engine-vsplugin.log` in the same folder.
 
 ## Other GPUs, Linux and macOS
@@ -216,13 +228,17 @@ loaded in VapourSynth; otherwise `portable`. To choose yourself, add `backend=po
   fire, grain), the two motion-compensated frames are averaged, which is the closer guess. At motion boundaries the
   neighbouring blocks' vectors are tried too.
 - **Cuts, dissolves, fades and flashes:** a cut shows the nearer real frame (no blend across it). A dissolve or a fade is
-  blended, as it is in the film. A single bright frame (a camera flash, lightning) is held as one frame instead of being
-  spread over the generated frames.
+  blended, as it is in the film. A single bright frame (a camera flash, lightning) is interpolated like any other frame;
+  with `flash_protection=on` (or `HoldTransients = On` in the settings) it is held as one frame instead of being spread
+  over the generated frames.
 - **Anime on twos and threes (Dedup, on by default):** a repeated frame is recognised (PushFPS's rule) and the generated
   frames are spread between the different drawings, so a drawing held for two or three frames moves smoothly instead of
   stepping. The plugin looks two source frames ahead for this (`dedup=0` turns it off).
 - **Subtitle Hold (on by default in this engine):** burned-in subtitles stay sharp and in place while the picture behind
   them moves (PushFPS's rule; `subtitle_hold=0` turns it off). Soft subtitles are drawn by mpv afterwards anyway.
+- **Steady logos (`hud_lock`, Auto by default):** channel logos, scoreboards, tickers and other graphics that stay put are
+  taken from the real frame, so they stay sharp and still while the picture behind them moves. Auto steps in only while
+  it finds such a graphic; `hud_lock=on` always, `hud_lock=off` never.
 - **Upscaling (GPU engine):** to the screen when mpv passes its size (or `target=1440p|4K|5K`), with NVIDIA Image Scaling (NIS) by
   default or AMD FSR1 (`upscaler=fsr`); `upscaler=off` leaves scaling to mpv. Chroma is scaled bicubic.
 - The output keeps the source's format and colour (YUV 4:2:0, 8 or 10 bit, SDR or HDR). Without upscaling, real frames
@@ -259,7 +275,9 @@ sh ~/.local/share/pushmpc/setup.sh uninstall # puts every changed file back
 ```
 
 `setup.sh` sets up every player it finds and picks the best settings for your graphics card. For your distribution's
-mpv it uses PushMPC's own connection when that works with your mpv, and the VapourSynth filter otherwise. On NVIDIA RTX,
+mpv it uses PushMPC's own connection when that works with your mpv, and the VapourSynth filter otherwise. Both handle
+interlaced video and film in a TV signal as PushMPC's own mpv does: mpv's deinterlacer, or the film put back into its
+24 frames, before the in-between frames are made. On NVIDIA RTX,
 Intel and AMD graphics cards it also downloads a faster version of PushFlow, PushMPC's AI frame generation
 (about 300 MB; `--no-pmml` skips it). It only asks before downloads that need your yes: mpv from Flathub, and
 NVIDIA's video effects (their licence). `--yes` says yes to both.
@@ -297,12 +315,21 @@ What the installer sets up, each with a backup:
   ```
 - Logs: `~/.local/state/pushmpc/logs/` (or `$XDG_STATE_HOME/pushmpc/logs`).
 
-### macOS
+### macOS 🧪
 
-The Mac version is coming soon, through Homebrew. Once it is out, it works the same as Linux, with `pushmpc_vs.dylib` and `pushmpc.vpy` in `~/Library/Application Support/PushMPC/vsplugin/`
-(check that your mpv lists `vapoursynth` in `mpv --vf=help`).
+The Mac version comes through Homebrew (a preview: set up the same way as the other systems, not fully tested yet):
 
-- **mpv:** `~/.config/mpv/mpv.conf`, set up with `mpv-integration.sh`.
-- **IINA:** turn on Settings > Advanced > "Use config directory" so IINA reads `~/.config/mpv`. IINA's own mpv must have
-  VapourSynth support; this has not been checked.
+    brew tap CptPakundo/pushmpc https://github.com/CptPakundo/PushMPC
+    brew install CptPakundo/pushmpc/pushmpc
+    pushmpc-setup install
+
+It installs Homebrew's mpv (built with VapourSynth), `pushmpc_vs.dylib` and `pushmpc.vpy`. `pushmpc-setup install` puts
+PushMPC's block into `~/.config/mpv/mpv.conf` and also sets up the players it finds in `/Applications`: Plex for Mac
+and Plex HTPC, IINA (its PushMPC plugin; IINA keeps its own player), VLC, Kodi, and the Stremio / Jellyfin apps. Each
+has a self-test, and `pushmpc-setup uninstall` gives everything back as it was. After a Plex or app update, PushMPC
+checks the setup each time one of its players starts and puts it back if needed; nothing runs in the background.
+VLC is the one exception: a small LaunchAgent sets `VLC_PLUGIN_PATH` at login so VLC finds PushMPC's module; uninstall
+removes it.
+
+- **mpv:** `~/.config/mpv/mpv.conf`, set up by `pushmpc-setup`.
 - Settings: `~/.config/pushmpc/settings.ini`. Logs: `~/Library/Logs/PushMPC/`.
