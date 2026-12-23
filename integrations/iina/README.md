@@ -25,7 +25,7 @@ PushMPC filter (`pushmpc.Enhance`). Two tiers:
   - Ultra: FSRCNNX 16, or ArtCNN C4F32 for anime. Default on Max, Ultra, and M4 or newer Pro chips.
 
   ArtCNN (MIT) ships upstream only as compute shaders. `build.py` generates fragment-pass versions from the pinned
-  ONNX weights (`vsplugin/tools/artcnn_tool.py`), so they run on IINA's OpenGL 4.1.
+  ONNX weights (`routes/vapoursynth/tools/artcnn_tool.py`), so they run on IINA's OpenGL 4.1.
 
   A shader runs only when the video is drawn larger than its own size.
 - **Smooth motion:** `video-sync=display-resample`, `interpolation` and `tscale=oversample`. Each frame stays on screen

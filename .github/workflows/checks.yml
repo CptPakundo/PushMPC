@@ -1,0 +1,110 @@
+# Checks: structural checks on hosted runners (no vendor GPU there).
+#   - the schema generator's --check (generated files match schema/); logic_test (tests/contract: every logic/ and platform/ module's contract checks) and scripts/check-size.ps1 (the big
+#     files only shrink). Its base is the rel/1.0 tip a change lands on: origin/rel/1.0 for a branch (merge-base = where it
+#     forked), and for a push to rel/1.0 itself the tip before that push (github.event.before), so growth already merged
+#     is the new baseline (a ratchet) and only the growth a push brings in is judged;
+#   - vsr_gate_probe (the Gtx16Vsr / ZludaVsr self-test tool): builds against NVIDIA's DLSS SDK (headers + static NGX
+#     library, the tag PushFPS pins) and runs on the runner, where every route must fail cleanly (no NVIDIA GPU);
+#   (AMD's FSR SDK and NVIDIA's Windows files through Setup's fetch steps: pins.yml; on a push this file starts the tools
+#   and linux jobs, the jobs of the logic/ layer: schema/ci.json)
+#   - linux: the CI proof (scripts/ci/ci-proof.py, PyYAML installed in its step) and, by hand only (large downloads), NVIDIA's
+#     Video Effects wheels (Linux x64, Windows x64, Windows ARM64): the index's published hash, every file the pin lists, the
+#     Windows DLLs' machine types.
+#   Nothing third-party is uploaded.
+name: checks
+on:
+  push:
+    paths: ['logic/**', 'base/**', 'schema/**', 'tests/contract/**', 'tests/data/**', 'tests/*.h', 'tests/support/**', 'cmake/test_data.cmake', 'tests/e2e/**', 'tests/unit/**', 'scripts/pm_names.*', 'scripts/pm_players.*', 'scripts/pm_gpu.ps1', 'scripts/pins.json', 'app/ui/pm_names.js', 'app/ui/pm_settings.js', 'platform/**', 'engine/**', 'engines/grain/**', 'cmake/**', 'routes/dshow/src/**', 'pmml/src/autobench.cpp', 'pmml/include/**', 'routes/vapoursynth/src/backend.h', 'engines/nvidia-linux/**', 'patches/engine/engine.patch', 'scripts/check-*', 'scripts/*-baseline.json', 'scripts/structure.json', 'scripts/run-tests.py', 'tests/suites.json', 'scripts/build-pushmpc.cmd', 'scripts/engine-pin.json', 'scripts/engine-tree.ps1', 'tests/*-vsr-manual.ps1', 'scripts/ci/ci-proof.py', 'scripts/ci/sim-table.txt', '.github/workflows/checks.yml']
+    branches: ['**']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tools:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: repo, fetch-depth: 0, filter: 'blob:none' }   # origin/rel/1.0 for check-size's ratchet (its size-baseline.json); blobs on demand
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756   # v1, pinned by commit
+        with: { arch: x64 }
+      - name: "schema generator up to date (gen.js --check: every generated file)"
+        run: node repo/schema/gen.js --check
+      - name: logic_test (the build entry's contract component; every Auto rule and plan) and the script suites (tests/suites.json)
+        timeout-minutes: 15
+        run: |
+          $env:PUSHMPC_BUILD_DIR = "$env:RUNNER_TEMP\contract"; cmd /c "repo\scripts\build-pushmpc.cmd contract"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python -I -B repo/scripts/run-tests.py --in "$env:RUNNER_TEMP\contract" logic_test names_test parts_test release_test upstream_check page_test ui_contrast_test
+      - name: check-size (big files only shrink against scripts/size-baseline.json; module files capped; bare numbers only go down; structure guards)
+        timeout-minutes: 5
+        env: { BEFORE: '${{ github.event.before }}', REF: '${{ github.ref }}' }
+        run: |
+          $base = 'origin/rel/1.0'
+          if ($env:REF -eq 'refs/heads/rel/1.0') { $base = if ($env:BEFORE -and $env:BEFORE -notmatch '^0+$') { $env:BEFORE } else { 'HEAD^1' } }
+          Write-Host "check-size base: $base"
+          & repo/scripts/check-size.ps1 -Root "$PWD\repo" -Base $base
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::check-size exit $LASTEXITCODE"; exit 1 }
+      - name: DLSS SDK (the tag PushFPS pins)
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -e
+          TAG=$(git ls-remote --tags https://github.com/NVIDIA/DLSS.git | grep -o 'refs/tags/v310\.7\.0$' | head -1 | sed 's#refs/tags/##')
+          test -n "$TAG"
+          GIT_LFS_SKIP_SMUDGE=1 git clone -q --depth 1 --branch "$TAG" --filter=blob:none --sparse https://github.com/NVIDIA/DLSS.git dlss
+          git -C dlss sparse-checkout set include lib/Windows_x86_64/x64
+          git -C dlss lfs pull --include "lib/Windows_x86_64/x64/nvsdk_ngx_s.lib" || true
+          sha256sum dlss/lib/Windows_x86_64/x64/nvsdk_ngx_s.lib
+      - name: Build vsr_gate_probe
+        timeout-minutes: 5
+        run: |
+          cmd /c "repo\engine\tools\vsr_gate_probe.cmd $env:GITHUB_WORKSPACE\dlss $env:RUNNER_TEMP\probe"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Run vsr_gate_probe (no NVIDIA GPU, every route must fail cleanly)
+        timeout-minutes: 5
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\fake-runtime" | Out-Null
+          & "$env:RUNNER_TEMP\probe\vsr_gate_probe.exe" --runtime "$env:RUNNER_TEMP\fake-runtime" --route all --out "$env:RUNNER_TEMP\probe-out" 2>&1 | Tee-Object -Variable log
+          $code = $LASTEXITCODE
+          Write-Host "exit $code"
+          if ($code -eq 0) { Write-Host '::error::a route passed on a runner without an NVIDIA GPU'; exit 1 }
+          if ($code -eq 1 -and -not ($log -match '^RESULT route=core') ) { Write-Host '::error::no RESULT lines'; exit 1 }
+          "STRUCTURAL CHECK PASS (exit $code)"
+          exit 0
+      - name: Tester scripts parse
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          foreach ($f in 'repo/tests/gtx16-vsr-manual.ps1', 'repo/tests/zluda-vsr-manual.ps1') {
+            $e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$e) | Out-Null
+            if ($e) { $e | ForEach-Object { Write-Host "::error::$f $_" }; exit 1 }
+            "$f parses"
+          }
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -I -B scripts/run-tests.py --self-test   # the test runner: each planted fault ends red by name
+      - name: CI proof (scripts/ci/ci-proof.py; workflow lint and which jobs each change set starts, against scripts/ci/sim-table.txt)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/y" && "$RUNNER_TEMP/y/bin/python" -m pip install --disable-pip-version-check -q pyyaml==6.0.4
+          "$RUNNER_TEMP/y/bin/python" -I -B scripts/ci/ci-proof.py --root .
+      - name: NVIDIA's three wheels against the pin (SHA-256 of wheel and files; machine types of the Windows DLLs)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          w() { python3 -I scripts/nvidia-vfx-wheel.py "$@"; }
+          for p in linux_x86_64 win_amd64 win_arm64; do
+            f=$(w fetch "$p" "$RUNNER_TEMP/wheels")
+            w extract "$f" "v-$p" "$p" > /dev/null; w verify "$p" "v-$p"
+            case $p in win_*) w extract "$f" "x-$p" --all; m=x64; [ "$p" = win_amd64 ] || m=ARM64; w pe "x-$p/nvvfx/libs" "$m" ;; esac
+            rm -rf "v-$p" "x-$p" "$f"
+          done

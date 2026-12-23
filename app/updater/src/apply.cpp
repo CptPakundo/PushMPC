@@ -1,0 +1,314 @@
+// Apply: who holds the files, the checks each unit's row names, the swap (logic/update), what is said of it; and what Setup asks before it (--kept).
+#include "win_host.h"
+#include "../../../logic/update/trial.h"   // a part's methods, before and after
+#include <algorithm>
+#include <map>
+#include <optional>
+
+namespace pm::updater {
+
+DWORD LimitMs(const cl::Row& r) { return DWORD(r.checkSeconds) * 1000; }
+
+namespace {
+constexpr DWORD kRuntimeCheckMs = 120000;
+constexpr int kInstallPct = 90;   // where the swap stands on Setup's bar, in per cent
+bool Regsvr(const std::wstring& ax, bool unregister) {
+    std::wstring cmd = QuoteArg(SystemExe(L"regsvr32.exe")) + L" /s " + (unregister ? L"/u " : L"") + QuoteArg(ax);
+    int rc = RunHidden(cmd, nullptr);
+    Log::Writef(L"regsvr32%s %s -> %d", unregister ? L" /u" : L"", ax.c_str(), rc);
+    return rc == 0;
+}
+bool RegisteredAt(const std::wstring& ax) {
+    std::wstring v = RegGetStr(HKEY_CURRENT_USER, std::wstring(L"Software\\Classes\\CLSID\\") + kFilterClsid + L"\\InprocServer32", L"");
+    return !_wcsicmp(v.c_str(), ax.c_str());
+}
+
+// ------------------------------------------------------------------ apply (logic/update: verify, swap in row order, the checks each row names, rollback)
+// the check each row's check type names; Before runs on the installed unit (its own result is the baseline)
+struct WinChecks : update::Checks {
+    std::map<std::string, int> baseline;   // by row: the installed core's start-up check: its GPU step (26 or a timeout) then fails the new version only
+                         // when the installed one passes it here, so a busy or absent GPU, a driver mid-update or a remote
+                         // session never rolls back a good release; a caught crash (28) fails it unless the installed one
+                         // crashes there too; a core that does not load or does not match (21-25) always fails
+    Manifest rtOld;      // the installed runtime: its load list tells which files cannot load on this PC at all
+    const std::wstring oldList, newList;
+    explicit WinChecks(const std::wstring& of = L"runtime") : oldList(JoinPath(Dir(L"staging"), of + L"-check-installed.txt")), newList(JoinPath(Dir(L"staging"), of + L"-check-new.txt")) {}
+    static const cl::Row& Unit(const std::string& id, cl::Check else_) {   // by its id, else the first of this check
+        for (auto& u : kUnits) if (u.id == id && u.check == else_) return u;
+        return *std::find_if(std::begin(kUnits), std::end(kUnits), [&](const cl::Row& u) { return u.check == else_; });
+    }
+    static const cl::Row& Core() { return Unit("", cl::Check::CoreStartup); }
+    static std::wstring CoreArgs() { return QuoteArg(JoinPath(UnitDir(Core()), L"pushcore.dll")) + L" " + QuoteArg(Dir(Widen(Core().needs).c_str())); }   // the core's requirement is its runtime root
+    // a part of the engine, its own methods alone, tried by the core (a unit, or a table in the core itself: XeSS)
+    static update::Methods Trial(const std::string& card, const std::string& part, const std::set<std::string>& methods) {   // none named = all of the part's
+        int rc = -1;
+        const update::Methods m = AskCore(card, part, methods, [&](const std::vector<std::string>& words) {
+            std::wstring args; for (const std::string& w : words) args += (args.empty() ? L"" : L" ") + QuoteArg(Widen(w));
+            rc = RunChild(args, LimitMs(Unit(part, cl::Check::PartMethods))); });
+        for (const auto& [id, word] : m) Log::Write(L"  " + Widen(id) + L": " + Widen(word));
+        Log::Writef(L"methods of %s on %s -> %d, %d said", Widen(part).c_str(), Widen(card).c_str(), rc, int(m.size()));
+        return m;
+    }
+    static update::Cards Cards() { update::Cards all; for (const cl::On& on : Here()) all.push_back(on.card); return all; }
+    void Before(const cl::Row& r) override {
+        if (r.check == cl::Check::CoreStartup && FileExists(JoinPath(UnitDir(r), L"pushcore.dll"))) {
+            baseline[r.id] = RunChild(L"--selftest-core " + CoreArgs(), LimitMs(r));
+            Log::Writef(L"installed core start-up check -> %d", baseline[r.id]);
+        }
+    }
+    static int LoadCheck(const std::wstring& dir, const std::wstring& list) {   // the child asks this install's records too
+        return RunChild(L"--selftest-runtime " + QuoteArg(dir) + L" " + QuoteArg(list) + L" --install-dir " + QuoteArg(InstallDir()), kRuntimeCheckMs);
+    }
+    void Installed(const std::wstring& dir) {
+        EnsureDir(ParentDir(oldList)); DeleteFileW(oldList.c_str()); DeleteFileW(newList.c_str());
+        rtOld = ReadManifest(dir);
+        Log::Writef(L"installed runtime load check -> %d", LoadCheck(dir, oldList));
+    }
+    // the program files of a parts' folder: they need only that folder and System32
+    std::string Runtime(const std::wstring& dir) {
+        Log::Writef(L"runtime load check -> %d", LoadCheck(dir, newList));
+        const std::wstring fail = RuntimeVerdict(rtOld, ReadManifest(dir), oldList, newList);
+        DeleteFileW(oldList.c_str()); DeleteFileW(newList.c_str());
+        return Narrow(fail);
+    }
+    std::optional<std::string> After(const cl::Row& r) override {
+        std::wstring fail;
+        if (r.check == cl::Check::FilterRegister) {
+            const std::wstring ax = JoinPath(UnitDir(r), L"PushMpcFilter.ax");
+            if (!g.noRegister && (!Regsvr(ax, false) || !RegisteredAt(ax))) return "the filter did not register";
+            const int rc = RunChild(L"--selftest-filter " + QuoteArg(ax) + L" " + kFilterClsid, LimitMs(r));
+            Log::Writef(L"filter self-test -> %d", rc);
+            if (rc != 0) fail = Format(L"the filter did not load (self-test %d)", rc);
+        } else if (r.check == cl::Check::CoreStartup) {
+            const int rc = RunChild(L"--selftest-core " + CoreArgs(), LimitMs(r)), before = baseline.count(r.id) ? baseline[r.id] : -1;
+            Log::Writef(L"core self-test -> %d", rc);
+            const bool gpuStep = rc == kCoreGpuFailed || rc == kTimedOut, inconclusive = rc == kCoreNoAdapter || (gpuStep && before != 0) || (rc == kCoreCrashed && before == kCoreCrashed);
+            if (inconclusive) { Log::Writef(L"core self-test %d not counted (no GPU adapter, or the installed core's own check did not pass here: %d, -1 = not run)", rc, before); return {}; }
+            else if (rc != 0) {
+                const wchar_t* what = rc == kCoreNoImage || rc == kCoreNoEntry ? L"is not a valid pushcore.dll" : rc == kCoreNoLoad ? L"does not load (a missing or broken file it needs)"
+                                    : rc == kCoreAbi ? L"does not match this release" : rc == kCoreCrashed ? L"crashed in its start-up check" : L"failed its start-up check";
+                fail = Format(L"the core %s (self-test %d)", what, rc);
+            } else if (before >= 0) baseline[r.id] = rc;
+        }
+        return Narrow(fail);
+    }
+};
+
+// of a release of PushMPC's: the methods too. A part of the engine answers for its own, the core, once it starts, for those that the maker's files here run on and no such part
+// brings (DLSS, RTX Video, the upscalers). Not the core's in Setup's own run: somebody waits for that one, and it puts in a release that was tried as a whole
+struct UnitChecks : WinChecks {
+    std::map<std::string, update::ReleaseTrial> methods; const update::Cards cards = Cards();   // by unit; on these cards
+    static update::ReleaseTrial::Ask Ask(const cl::Row& r) { return [id = std::string(r.id)](const std::string& card, const std::set<std::string>& names) { return Trial(card, id, names); }; }
+    static std::set<std::string> OfCore() {
+        const cl::State s = cl::Load(InstallDir()); std::vector<std::string> here; std::set<std::string> names;
+        for (const cl::Item& it : cl::kCatalogue) if (cl::Is(s, it, cl::Status::Installed)) here.emplace_back(it.id);
+        for (const auto& [part, of] : cl::Served(here)) if (const int i = update::IndexOf(kUnits, part); i < 0 || kUnits[i].check != cl::Check::PartMethods) for (const std::string& n : of) names.insert(update::MethodOf(n));
+        return names;
+    }
+    void Before(const cl::Row& r) override {
+        WinChecks::Before(r);
+        if (r.check == cl::Check::PartMethods && DirExists(UnitDir(r))) methods.try_emplace(r.id, cards).first->second.Before({}, Ask(r));
+        if (const auto start = baseline.find(r.id); !g.setup && start != baseline.end() && start->second == 0) if (const auto names = OfCore(); !names.empty()) methods.try_emplace(r.id, cards).first->second.Before(names, Ask(r));
+    }
+    std::optional<std::string> After(const cl::Row& r) override {
+        const auto v = WinChecks::After(r); const auto m = methods.find(r.id);
+        if (!v || !v->empty() || m == methods.end()) return v;
+        const auto said = m->second.After(Ask(r)); later = m->second.Later(); return said;
+    }
+};
+
+// parts are tried as an update is: every program file of the folder they lie in loads (the runtime's: the whole of it), and the engine runs on them as on
+// its own new parts: the core's start-up check, then the methods that run on these files (the catalogue's `methods`), and no other; what failed before
+// they came does not count
+struct Parts : cl::Try {
+    struct Folder { fs::path dir; std::unique_ptr<WinChecks> checks; }; std::vector<Folder> folders; WinChecks engine;
+    update::Trials trials{ WinChecks::Cards() }; bool tried = false;   // of the methods that run on the files
+    void Before(const std::vector<std::string>& ids) override {
+        if (!engine.baseline.count(WinChecks::Core().id)) engine.Before(WinChecks::Core());   // once per run: what passes with one package is the next one's baseline
+        if (DirExists(UnitDir(WinChecks::Core())))
+            trials.Before(cl::Served(ids), &WinChecks::Trial), tried = true;
+        folders.clear();
+        for (const std::string& id : ids) {
+            const cl::Item& it = cl::kCatalogue[cl::CatalogueIndex(id)]; const cl::Item* own = cl::Owner(cl::kCatalogue, std::string(it.folder)); const fs::path dir = fs::path(InstallDir()) / (own ? own->folder : it.folder);
+            if (std::any_of(folders.begin(), folders.end(), [&](const Folder& f) { return f.dir == dir; })) continue;
+            folders.push_back({ dir, std::make_unique<WinChecks>(L"part-" + Widen(std::to_string(folders.size()))) });
+            folders.back().checks->Installed(W(dir));
+        }
+    }
+    update::Word After(const std::vector<std::string>& ids) override {
+        const cl::State s = cl::Load(InstallDir()); bool program = false;
+        for (const std::string& id : ids) if (const auto r = s.find(id); r != s.end()) for (const cl::File& f : r->second.files) program = program || discover::EndsAs(f.path, { ".dll", ".exe", ".pyd" });
+        if (program) for (Folder& f : folders) if (const std::string why = f.checks->Runtime(W(f.dir)); !why.empty()) return { update::Said::Lost, why };
+        const auto baseline = engine.baseline; update::Word w;
+        if (baseline.count(WinChecks::Core().id)) if (const auto v = engine.After(WinChecks::Core()); v && !v->empty()) w = { update::Said::Lost, *v };
+        if (tried && w.said != update::Said::Lost) w = update::Worst(std::move(w), trials.After(cl::Served(ids), &WinChecks::Trial));
+        if (!update::Stays(w)) engine.baseline = baseline;   // the old files come back, and with them what they could do
+        return w;
+    }
+};
+
+// Setup's own units, id=version|... (--superseded-by, --kept)
+std::vector<update::Unit> ParseUnits(const std::string& list) {
+    std::vector<update::Unit> by;
+    for (size_t s = 0; s < list.size();) {
+        size_t e = list.find('|', s); if (e == std::string::npos) e = list.size();
+        const std::string u = list.substr(s, e - s); const size_t q = u.find('=');
+        by.push_back({ u.substr(0, q), q == std::string::npos ? "" : u.substr(q + 1) }); s = e + 1;
+    }
+    return by;
+}
+}
+
+std::unique_ptr<cl::Try> PartChecks() { return std::make_unique<Parts>(); }
+
+// --kept: before Setup fetches anything, the module's one keep-or-take rule (Verdicts, as Plan) names each of Setup's own
+// units whose installed one stays (one id per line): Setup neither downloads nor installs those
+int Kept() {
+    std::vector<std::string> offered(kUnits.size()); std::vector<update::Installed> ins;
+    for (auto& [id, v] : ParseUnits(g.supersededBy)) if (const int i = update::IndexOf(kUnits, id); i >= 0) offered[i] = v;
+    for (auto& r : kUnits) ins.push_back(InstalledUnit(r));
+    const std::vector<int> v = update::Verdicts(kUnits, offered, ins);
+    for (size_t i = 0; i < v.size(); i++) if (v[i] < 0) {
+        Log::Write((kUnits[i].kind == cl::Kind::Built ? L"kept the newer " : L"kept with what requires it ") + Widen(kUnits[i].id) + L" " + Widen(ins[i].version));
+        Out(Widen(kUnits[i].id));
+    }
+    return 0;
+}
+
+namespace {
+// the units that stay staged and who holds them: a player that never closes, said to the app (Update\\Waits, WaitsFor, WaitsSince)
+void SayWaits(const std::vector<Pending>& pend, const std::string& who) {
+    std::wstring ids; for (auto& p : pend) ids += (ids.empty() ? L"" : L"|") + Widen(p.name);
+    if (ids.empty() || who.empty()) { for (auto n : { L"Waits", L"WaitsFor", L"WaitsSince" }) RegDeleteKeyValueW(HKEY_CURRENT_USER, g.regKey.c_str(), n); return; }
+    RegSetStr(HKEY_CURRENT_USER, g.regKey, L"Waits", ids); RegSetStr(HKEY_CURRENT_USER, g.regKey, L"WaitsFor", Widen(who));
+    if (RegGetStr(HKEY_CURRENT_USER, g.regKey, L"WaitsSince").empty()) RegSetStr(HKEY_CURRENT_USER, g.regKey, L"WaitsSince", UtcNowIso());
+}
+}
+
+int Apply() {
+    const StoreLock lock(InstallDir());   // the records are written (the marks), and no component run moves files meanwhile
+    if (!lock) { Log::Write(L"the component store could not be locked: nothing is installed now"); return 2; }
+    PlayersNotes(InstallDir());
+    std::vector<Pending> pend = ReadPending();
+    const std::wstring pending = Dir(pm::install_root::kPendingJson), productBefore = ProductVersion();
+    const std::wstring rv = pend.empty() ? productBefore : Widen(pend.front().release.empty() ? pend.front().version : pend.front().release);
+    WinFs wfs; UnitChecks checks;
+    const auto exchange = [&](std::vector<update::Staged> staged) {
+        return update::Apply(kUnits, fs::path(InstallDir()), std::move(staged), InstalledUnit, wfs, checks, [&](const update::Record& f) {
+            std::wstring combo;   // the failure record, keyed on the combination of every blamed unit's version
+            // the whole changed set the failing check requires is marked, not only the failing unit: a filter failure can come from its pairing with a new core or runtime
+            for (auto& [u, v] : f.versions) combo += (combo.empty() ? L"" : L"|") + Widen(u) + L"=" + Widen(v);
+            RegSetStr(HKEY_CURRENT_USER, FailedKey(), Widen(f.unit), combo);
+            RegSetStr(HKEY_CURRENT_USER, g.regKey, L"FailedVersion", rv);   // older About tabs read this one
+        }, cl::Marks(InstallDir()), g.setup); };
+    const auto drop = [&](const auto& gone) {
+        const bool any = std::erase_if(pend, gone) > 0;
+        if (pend.empty()) DeleteFileW(pending.c_str()); else if (any) WritePending(pend); };
+    update::ApplyResult res; bool ended = false;   // ended: an update that broke off is in (or out) now, with its checks
+    if (FileExists(Dir(pm::install_root::kMovingJson))) {
+        res = exchange({}); ended = res.outcome != update::Outcome::Retry;
+        Log::Write(std::wstring(L"an update had broken off: ") + (ended ? L"finished" : L"all as it was before it") + Widen(res.why.empty() ? "" : " (" + res.why + ")"));
+    }
+    if (!ended && g.command == L"--components") return 0;
+    drop([&](const Pending& p) { const int i = update::IndexOf(kUnits, p.name); return i >= 0 && !DirExists(Widen(p.staging)) && InstalledUnit(kUnits[i]).version == p.version; });   // in already: the run ended before it said so
+    // before Setup (--superseded-by): the module's Superseded drops a waiting unit Setup carries the same or a newer version of
+    if (const auto by = ParseUnits(g.supersededBy); !by.empty()) {
+        std::vector<update::Unit> w;
+        for (auto& p : pend) w.push_back({ p.name, p.version });
+        const auto d = update::Superseded(w, by);
+        for (auto it = d.rbegin(); it != d.rend(); ++it) {
+            Log::Write(L"superseded " + Widen(pend[*it].name) + L" " + Widen(pend[*it].version) + L": Setup installs its own");
+            RemoveTree(Widen(pend[*it].staging)); pend.erase(pend.begin() + *it);
+        }
+        if (pend.empty()) DeleteFileW(pending.c_str()); else if (!d.empty()) WritePending(pend);
+    }
+    std::vector<std::wstring> lost(kUnits.size());   // what was gone from an installed unit of the version that is staged
+    if (!ended) {
+        if (pend.empty() && !g.setup) { SayWaits(pend, ""); Say(L"Nothing pending."); return 0; }
+        // started by a player that has closed since (--parent-pid): no install starts now (the logon task or the next
+        // player start does it); once begun, a swap always finishes
+        if (ParentGone()) { Log::Write(L"the player closed: the pending update is not installed now"); return 2; }
+        // the staged units with every file's SHA-256 from their manifest (the module checks them all before anything moves)
+        std::vector<update::Staged> staged;
+        for (auto& p : pend) {
+            const int i = update::IndexOf(kUnits, p.name);
+            const Manifest m = ReadManifest(Widen(p.staging));
+            if (i < 0 || !m.valid) { DeleteFileW(pending.c_str()); SetStatus(L"Error", L"The staged " + Widen(p.name) + L" is incomplete; it will be downloaded again."); return 1; }
+            staged.push_back({ i, p.version, fs::path(Widen(p.staging)) });
+            for (auto& f : m.files) staged.back().files.push_back({ fs::path(f.rel), f.sha });
+            if (const Manifest had = ReadManifest(UnitDir(kUnits[i])); had.valid && had.get("version") == p.version) lost[i] = CheckManifestFiles(UnitDir(kUnits[i]), had, false);
+        }
+        Prog(kInstallPct, L"Installing the update");
+        res = exchange(std::move(staged));
+    }
+    const std::vector<update::Staged>& staged = res.staged;
+    if (res.outcome == update::Outcome::Held) {
+        SayWaits(pend, res.waitsFor);
+        SetStatus(L"Downloaded", PN + L" " + rv + (res.waitsFor.empty() ? L" could not be installed yet (" + Widen(res.why) + L"); it is tried again later." : L" installs when the player is closed (in use by " + Widen(res.waitsFor) + L")."), &rv);
+        return 2;
+    }
+    for (const std::string& y : res.yours) Log::Write(L"a file that is not " + PN + L"'s stays: " + Widen(y));
+    for (int i : res.rolledBack) Log::Write(L"rolled back " + Widen(kUnits[i].id));
+    if (!res.rolledBack.empty() && !g.noRegister)   // the old filter is registered again
+        for (auto& r : kUnits) if (r.check == cl::Check::FilterRegister && FileExists(JoinPath(UnitDir(r), L"PushMpcFilter.ax"))) Regsvr(JoinPath(UnitDir(r), L"PushMpcFilter.ax"), false);
+    // the failing check names its unit; "with" names the changed units it blamed (the only ones called new)
+    std::wstring with;
+    for (int j : res.blamed) for (auto& s : staged) if (s.row == j) with += (with.empty() ? L" with the new " : L" and ") + Widen(kUnits[j].id) + L" " + Widen(s.version);
+    const std::wstring unit = Widen(res.unit), why = Widen(res.why) + with;
+    auto dropPackage = [&](const std::wstring& dir) {   // the downloaded package a unit was made from (Veyra's is ~760 MB NVIDIA, ~960 MB AMD)
+        const std::string pkg = ReadManifest(dir).get("package");
+        if (!pkg.empty()) DeleteFileW(JoinPath(Dir(L"download"), Widen(pkg)).c_str());
+    };
+    if (res.outcome == update::Outcome::Restage) {
+        for (auto& s : staged) if (kUnits[s.row].id == res.unit) RemoveTree(W(s.dir));   // else a staged runtime of the right sizes would be taken again
+        DeleteFileW(pending.c_str()); SetStatus(L"Error", L"The staged " + unit + L" is incomplete (" + why + L"); it will be downloaded again."); return 1;
+    }
+    if (res.outcome == update::Outcome::Retry) { SetStatus(L"Downloaded", PN + L" " + rv + L" could not be installed yet (" + why + L" " + unit + L"); it is tried again later.", &rv); return 2; }
+    drop([&](const Pending& p) { return std::any_of(staged.begin(), staged.end(), [&](auto& s) { return p.name == kUnits[s.row].id && !(res.later && std::count(res.rolledBack.begin(), res.rolledBack.end(), s.row)); }); });   // what stays in the list waits
+    SayWaits(pend, res.waitsFor);
+    // one per-unit step for every staged unit that stays swapped in (all of them on Done, the unblamed ones after a rollback)
+    std::wstring kept, restored;
+    for (auto& s : staged) {
+        if (std::find(res.rolledBack.begin(), res.rolledBack.end(), s.row) != res.rolledBack.end()) { restored += (restored.empty() ? L"" : L" and ") + Widen(kUnits[s.row].id); continue; }
+        const cl::Row& r = kUnits[s.row];
+        const std::wstring dir = UnitDir(r);
+        kept += (kept.empty() ? L"" : L" and ") + Widen(r.id) + (res.outcome == update::Outcome::RolledBack ? L" " + Widen(s.version) : L"");
+        Log::Write(L"installed " + Widen(r.id) + L" " + Widen(s.version));
+        if (!lost[s.row].empty()) RegSetStr(HKEY_CURRENT_USER, VanishedKey(), Widen(r.id), Widen(s.version) + L"|" + lost[s.row]);   // gone once more = not fetched again by itself (Vanished)
+        dropPackage(dir);
+    }
+    SyncRootCopies();   // every apply that got here, a repair with nothing staged too
+    for (int i : res.cleared) RegDeleteKeyValueW(HKEY_CURRENT_USER, FailedKey().c_str(), Widen(kUnits[i].id).c_str());   // what passed here is no longer held
+    if (res.outcome == update::Outcome::RolledBack && res.later) { SetStatus(L"Downloaded", PN + L" " + rv + L" could not be installed yet (" + Widen(res.why) + L"); it is tried again later.", &rv); return 2; }
+    if (res.outcome == update::Outcome::RolledBack) {
+        SetStatus(L"Error", PN + L" " + rv + L" was not installed: " + why + L". The previous version of " + restored + L" was restored" +
+                  (kept.empty() ? L"." : L"; " + kept + L" stayed installed."));
+        return 1;
+    }
+    KeepList(pend.empty() ? "" : pend.front().release);
+    // a part one of Setup's steps set up: the step looks whether its player needs the new files (it asks for no permission here); Setup runs its steps itself
+    if (!g.setup)
+        for (auto& s : staged) if (const char* step = cl::kCatalogue[cl::CatalogueIndex(kUnits[s.row].id)].step; *step) RunSetupStep(L"recheck -NoElevate", Widen(step), L"");
+    // the Windows Apps entry shows the new version
+    const std::wstring product = ProductVersion();
+    if (const std::wstring apps = update::AppsKey(pm::Root()); !g.noRegister && RegHasValue(HKEY_CURRENT_USER, apps, L"DisplayName")) {
+        RegSetStr(HKEY_CURRENT_USER, apps, L"DisplayVersion", product);
+        RegSetDword(HKEY_CURRENT_USER, apps, L"EstimatedSize", DWORD(TreeSize(InstallDir()) / 1024));
+    }
+    if (why.empty()) RegDeleteKeyValueW(HKEY_CURRENT_USER, g.regKey.c_str(), L"FailedVersion");   // a kept failed unit stays visible (About tab)
+    RegSetStr(HKEY_CURRENT_USER, g.regKey, L"InstalledVersion", product);
+    RegSetStr(HKEY_CURRENT_USER, g.regKey, L"LastApply", UtcNowIso());
+    std::wstring none;
+    // a rollback of one part leaves the release's number: it says what it swapped instead
+    // a check failed with nothing installed before (first install): the unit stays (module rule), recorded; reported, not fatal
+    if (!why.empty()) SetStatus(L"Error", PN + L" " + rv + L" is installed, but " + why + (with.empty() ? L"." : L"; nothing was installed before, so it stays."), &none);
+    else if (staged.empty()) SetStatus(L"UpToDate", PN + L" " + product + L" is installed and passed its checks.", &none);
+    else if (product != productBefore) SetStatus(L"UpToDate", L"Updated to " + PN + L" " + rv + L".", &none);
+    else SetStatus(L"UpToDate", PN + L" " + product + L": its " + kept + L" updated to release " + rv + L".", &none);
+    Prog(100, L"Updated");
+    if (pend.empty()) return 0;
+    std::wstring waits; for (auto& p : pend) waits += (waits.empty() ? L"" : L" and ") + Widen(p.name);
+    SetStatus(L"Downloaded", PN + L" " + rv + (kept.empty() ? L": " : L": its " + kept + L" installed; ") + waits + L" installs when the player is closed (in use by " + Widen(res.waitsFor) + L").", &rv);
+    return 2;
+}
+}  // namespace pm::updater

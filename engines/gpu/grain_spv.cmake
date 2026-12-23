@@ -1,0 +1,37 @@
+# grain_spv.cmake: grain removal's shaders in SPIR-V: every row of logic/picture/grain_shaders.inc, from the hlsl that Direct3D 11 is built from, in one header.
+#   cmake -DGLSLANG=<the pinned glslangValidator> -DOUT=<header> -P engines/gpu/grain_spv.cmake
+# The registers' bindings: b0 is 0, t<n> is 1 + n, u<n> is 9 + n (gpu_grain.cpp kTextureAt, kOutputAt). The format of a picture that is written is part of the
+# code, so each row has a name for 8-bit and one for 16-bit luma; a row that writes none is there once, under both.
+cmake_minimum_required(VERSION 3.21)
+set(root "${CMAKE_CURRENT_LIST_DIR}/../..")
+file(STRINGS "${root}/logic/picture/grain_shaders.inc" rows REGEX "^PM_GRAIN_SHADER")
+set(all "// Made by engines/gpu/grain_spv.cmake with the pinned glslang (gpu-pins.json): do not edit.\n#pragma once\n#include <cstdint>\n")
+foreach(row IN LISTS rows)
+  string(REGEX MATCH "^PM_GRAIN_SHADER.([A-Za-z0-9_]+), ([a-z_]+), ([A-Za-z0-9]+), (.*).$" _ "${row}")
+  set(name "${CMAKE_MATCH_1}")
+  set(what -S comp -e "${CMAKE_MATCH_3}" "${root}/engine/shaders/${CMAKE_MATCH_2}.hlsl")
+  if(CMAKE_MATCH_4)
+    list(PREPEND what "-D${CMAKE_MATCH_4}")
+  endif()
+  set(first "")
+  foreach(format r16ui r8ui)
+    execute_process(COMMAND "${GLSLANG}" -D -V -g0 --quiet --target-env vulkan1.2 --hlsl-iomap --shift-texture-binding 1 --shift-uav-binding 9
+                            "-DLUMA_FORMAT=[[spv::format_${format}]]" --vn "kSpv_${name}_r16ui" -o "${OUT}.row" ${what}
+                    RESULT_VARIABLE rc OUTPUT_VARIABLE said ERROR_VARIABLE said)
+    if(rc)
+      message(FATAL_ERROR "${name}: ${said}")
+    endif()
+    file(READ "${OUT}.row" code)
+    if(NOT first)
+      set(first "${code}")
+    elseif(code STREQUAL first)
+      set(code "constexpr auto& kSpv_${name}_r8ui = kSpv_${name}_r16ui;\n")
+    else()
+      string(REPLACE "kSpv_${name}_r16ui" "kSpv_${name}_r8ui" code "${code}")
+    endif()
+    string(REGEX REPLACE "[ \t]*//[^\n]*\n|[ \t]*#pragma once\n" "" code "${code}")
+    string(APPEND all "${code}")
+  endforeach()
+endforeach()
+file(REMOVE "${OUT}.row")
+file(CONFIGURE OUTPUT "${OUT}" CONTENT "${all}" @ONLY NEWLINE_STYLE LF)

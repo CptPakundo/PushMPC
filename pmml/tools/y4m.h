@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "../../base/utf8.h"   // the clip named as UTF-8 text
+
 struct Y4mFrame { std::vector<uint16_t> y, u, v; };
 
 struct Y4m {
@@ -15,7 +17,7 @@ struct Y4m {
     std::vector<Y4mFrame> frames;
 
     bool read(const std::string& path, int limit, std::string* err) {
-        FILE* f = std::fopen(path.c_str(), "rb");
+        FILE* f = pm::stored::Open(path, "rb");
         if (!f) { *err = "cannot open " + path; return false; }
         std::string header;
         for (int c; (c = std::fgetc(f)) != EOF && c != '\n';) header += char(c);

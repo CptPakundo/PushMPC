@@ -1,15 +1,15 @@
 <#
   Headless test of pushmpc-install.ps1's PotPlayer steps (no PotPlayer needed, nothing outside the test keys is written).
-  Uses a fake registry root HKCU:\Software\PushMPC-Test\PotPlayerMini64, a fake PotPlayerMini64.exe in a temporary
-  folder and the actions potplayer-apply / potplayer-remove. Every round trip must give back the fake root exactly
+  Uses a fake registry root HKCU:\Software\PushMPC-Test-<pid>\Software\DAUM\PotPlayerMini64, a fake PotPlayerMini64.exe in a temporary
+  folder and the actions step-install / step-uninstall -Part potplayer. Every round trip must give back the fake root exactly
   (reg export before and after). Prints PASS/FAIL per check; exit code = number of failures. CI: integrations.yml.
 
     powershell -ExecutionPolicy Bypass -File scripts\test-potplayer-install.ps1
 #>
 $ErrorActionPreference = 'Stop'
 $script = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'pushmpc-install.ps1'
-$testRoot = 'HKCU:\Software\PushMPC-Test'
-$root = "$testRoot\PotPlayerMini64"; $ov = "$root\Override"
+$testRoot = "HKCU:\Software\PushMPC-Test-$PID"   # of this run: the install tests may run beside each other
+$root = "$testRoot\Software\DAUM\PotPlayerMini64"; $ov = "$root\Override"
 $tmp = Join-Path $env:TEMP ("PushMPC-Test-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $exeDir = Join-Path $tmp 'PotPlayer'; $exe = Join-Path $exeDir 'PotPlayerMini64.exe'; $state = Join-Path $tmp 'install'
 $clsid = '{798D4EC3-E59C-4A4E-A2EE-C804AEAE04CC}'; $vsClsid = '{3AB7506B-FC4A-4144-8EE3-A97FAB4F9CB3}'
@@ -17,7 +17,7 @@ $fails = 0
 function Check([string]$what, [bool]$ok) { if ($ok) { Write-Host "  PASS  $what" } else { Write-Host "  FAIL  $what" -ForegroundColor Red; $script:fails++ } }
 function Run([string]$action, [string[]]$more = @()) {
     if (-not ($more -contains '-PotLavPath')) { $more += @('-PotLavPath', 'none') }
-    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, $action, '-InstallDir', $state, '-PotRegRoot', $root, '-PotPlayerExe', $exe) + $more
+    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, $action, '-InstallDir', $state, '-PlayerRegRoot', $testRoot, '-PotPlayerExe', $exe) + $more
     $out = & powershell.exe @a 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) { Write-Host $out; throw "$action exited $LASTEXITCODE" }
     return $out
@@ -50,12 +50,12 @@ try {
     Write-Host 'dry run against the fake root'
     Reset-Fake
     $before = Export-Fake
-    $o = Run 'potplayer-apply' @('-DryRun')
+    $o = Run 'step-install' @('-Part', 'potplayer', '-DryRun')
     Check 'dry run lists the entry 0001' ($o -match 'would write .*Override\\0001')
     Check 'dry run changes nothing' ((Export-Fake) -eq $before)
 
     Write-Host 'apply in front of the end marker'
-    $o = Run 'potplayer-apply'
+    $o = Run 'step-install' @('-Part', 'potplayer')
     $e = Get-ItemProperty "$ov\0001" -ErrorAction SilentlyContinue
     Check 'entry 0001 added' ($null -ne $e)
     Check 'entry values (Type 1 file, Disabled 0, FilterType 0 Prefer, CLSID, Path, Merit)' ($e.Type -eq 1 -and $e.Disabled -eq 0 -and $e.FilterType -eq 0 -and $e.CLSID -eq $clsid -and $e.Path -eq (Join-Path $state 'filter\PushMpcFilter.ax') -and $e.Merit -eq 0x00200001 -and $e.MeritHi -eq 0)
@@ -63,33 +63,33 @@ try {
     Check 'end marker moved to 0002' ((Val "$ov\0002" Type) -eq -2)
     Check 'the user''s entry 0000 untouched' ((Val "$ov\0000" Name) -eq 'LAV Video Decoder')
     Check 'renderer setting untouched' ((Val "$root\Settings" VideoRen2) -eq 0)
-    $o = Run 'potplayer-apply'
+    $o = Run 'step-install' @('-Part', 'potplayer')
     Check 'a second apply updates the same entry' ((Test-Path "$ov\0001") -and -not (Test-Path "$ov\0003") -and (Val "$ov\0002" Type) -eq -2)
-    $o = Run 'potplayer-remove'
+    $o = Run 'step-uninstall' @('-Part', 'potplayer')
     Check 'remove gives back the key exactly' ((Export-Fake) -eq $before)
 
     Write-Host 'SVP''s VapourSynth entry'
     Reset-Fake -WithSvp
     $before = Export-Fake
-    Run 'potplayer-apply' | Out-Null
+    Run 'step-install' @('-Part', 'potplayer') | Out-Null
     Check 'SVP entry disabled' ((Val "$ov\0001" Disabled) -eq 1)
     Check 'our entry at 0002, end at 0003' ((Val "$ov\0002" CLSID) -eq $clsid -and (Val "$ov\0003" Type) -eq -2)
-    Run 'potplayer-remove' | Out-Null
+    Run 'step-uninstall' @('-Part', 'potplayer') | Out-Null
     Check 'SVP enabled again and the key exactly as before' ((Export-Fake) -eq $before)
 
     Write-Host 'no filter list yet (PotPlayer never had an external filter)'
     Reset-Fake -Empty
     $before = Export-Fake
-    Run 'potplayer-apply' | Out-Null
+    Run 'step-install' @('-Part', 'potplayer') | Out-Null
     Check 'entry 0000 and end marker 0001 created' ((Val "$ov\0000" CLSID) -eq $clsid -and (Val "$ov\0001" Type) -eq -2)
-    Run 'potplayer-remove' | Out-Null
+    Run 'step-uninstall' @('-Part', 'potplayer') | Out-Null
     Check 'the created list is removed again, key exactly as before' ((Export-Fake) -eq $before)
 
     Write-Host 'the user added a filter after PushMPC'
     Reset-Fake
-    Run 'potplayer-apply' | Out-Null
+    Run 'step-install' @('-Part', 'potplayer') | Out-Null
     Rename-Item "$ov\0002" '0003'; New-Entry '0002' @{ Type = 1; Disabled = 0; Name = 'Later filter'; CLSID = '{11111111-2222-3333-4444-555555555555}'; Path = 'C:\x.ax'; FilterType = 0; Merit = 0; MeritHi = 0 }
-    Run 'potplayer-remove' | Out-Null
+    Run 'step-uninstall' @('-Part', 'potplayer') | Out-Null
     Check 'later filter moved down to 0001, end marker at 0002' ((Val "$ov\0001" Name) -eq 'Later filter' -and (Val "$ov\0002" Type) -eq -2 -and -not (Test-Path "$ov\0003"))
     Check 'no PushMPC entry left' (-not (Get-ChildItem $ov | Where-Object { (Get-ItemProperty $_.PSPath).CLSID -eq $clsid }))
 
@@ -97,31 +97,31 @@ try {
     Reset-Fake -Empty
     $before = Export-Fake
     $lav = Join-Path $tmp 'LAVVideo.ax'; Set-Content -Path $lav -Value 'fake' -Encoding ASCII
-    $o = Run 'potplayer-apply' @('-PotLavPath', $lav)
+    $o = Run 'step-install' @('-Part', 'potplayer', '-PotLavPath', $lav)
     Check 'LAV entry 0001 after ours (Type 1, Prefer, its path)' ((Val "$ov\0000" CLSID) -eq $clsid -and (Val "$ov\0001" CLSID) -eq '{EE30215D-164F-4A92-A4EB-9D4C13390F9F}' -and (Val "$ov\0001" Path) -eq $lav -and (Val "$ov\0001" FilterType) -eq 0)
     Check 'LAV entry has compressed video types (H264 first)' ((Val "$ov\0001" mod0001) -eq '{34363248-0000-0010-8000-00AA00389B71}')
     Check 'end marker at 0002' ((Val "$ov\0002" Type) -eq -2)
-    Run 'potplayer-remove' | Out-Null
+    Run 'step-uninstall' @('-Part', 'potplayer') | Out-Null
     Check 'both entries removed, key exactly as before' ((Export-Fake) -eq $before)
     Write-Host 'the user already has LAV Video in the list'
     Reset-Fake
     $before = Export-Fake
-    Run 'potplayer-apply' @('-PotLavPath', $lav) | Out-Null
+    Run 'step-install' @('-Part', 'potplayer', '-PotLavPath', $lav) | Out-Null
     Check 'the user''s LAV entry kept, no second one' ((Val "$ov\0000" Path) -eq 'C:\LAV\LAVVideo.ax' -and @(Get-ChildItem $ov | Where-Object { (Get-ItemProperty $_.PSPath).CLSID -eq '{EE30215D-164F-4A92-A4EB-9D4C13390F9F}' }).Count -eq 1)
-    Run 'potplayer-remove' | Out-Null
+    Run 'step-uninstall' @('-Part', 'potplayer') | Out-Null
     Check 'user''s LAV entry still there after uninstall, key exactly as before' ((Export-Fake) -eq $before)
 
     Write-Host 'INI mode'
     Reset-Fake
     $before = Export-Fake
     Set-Content -Path (Join-Path $exeDir 'PotPlayerMini64.ini') -Value '[Settings]' -Encoding Unicode
-    $o = Run 'potplayer-apply'
+    $o = Run 'step-install' @('-Part', 'potplayer')
     Check 'INI mode: warns, registry untouched' ($o -match 'INI mode' -and (Export-Fake) -eq $before)
     Remove-Item (Join-Path $exeDir 'PotPlayerMini64.ini')
 
     Write-Host '-NoPotPlayer'
-    $o = Run 'potplayer-apply' @('-NoPotPlayer')
-    Check '-NoPotPlayer changes nothing' ($o -match 'skipped' -and (Export-Fake) -eq $before)
+    $o = Run 'step-install' @('-Part', 'potplayer', '-NoPotPlayer')
+    Check '-NoPotPlayer changes nothing' ($o -match 'PotPlayer: left out, as chosen' -and (Export-Fake) -eq $before)
 }
 finally {
     if (Test-Path $testRoot) { Remove-Item $testRoot -Recurse -Force }
