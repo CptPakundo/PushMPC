@@ -1,13 +1,15 @@
 # Builds a PushMPC release on a hosted Windows runner and publishes it on GitHub.
 #
-#   PushFPS (the pinned tag from scripts/pushfps-pin.json, plus patches/<patch>) -> pushcore.dll, the shaders and
+#   The engine (Veyra at the tag pinned in scripts/engine-pin.json plus patches/engine/, the PushFPS engine layer and
+#   PushMPC's changes in one patch; scripts/engine-tree.ps1) -> pushcore.dll, the shaders and
 #   pushcore_hip_preflight.exe; MPC Video Renderer's DirectShow base classes (pinned commit) -> PushMpcFilter.ax and
 #   PushMpcExit.dll; PushMpcUpdater.exe (release build: unsigned feeds refused); then
 #   "pushmpc-install.ps1 stage" and "package": PushMPC-Setup.exe, the component zips, release.json and release.json.sig.
 #   Nothing of NVIDIA's is built into or shipped with a release (package refuses NVIDIA files).
 #
 # Triggers: a tag vX.Y.Z (stable) or vX.Y.Z-beta.N (pre-release, the updater's Beta channel); "Run workflow" by hand;
-# or a call from pushfps-watch.yml (a PushFPS bump on a branch, built as a beta).
+# or a call from another workflow (a branch built as a beta). A dry run on main also fills the dependency caches every
+# branch restores (each saved right after its build): start one after a pin moved there. New Veyra / PushFPS releases: pins.yml (upstream).
 #
 # Secrets (Settings > Secrets and variables > Actions):
 #   PUSHMPC_SIGNING_KEY  the RSA private key XML that signs release.json (scripts/new-signing-key.ps1); required to publish
@@ -50,15 +52,10 @@ on:
         required: false
         default: false
       dry_run:
-        description: 'Dry run: no NVOF requirement, never published (dev-build.yml)'
+        description: 'Dry run: no NVOF requirement, never published'
         type: boolean
         required: false
         default: false
-      components:
-        description: 'Also build the VLC, mpv, Plex, Kodi and Linux/macOS pieces (false: Windows filter + core + Setup only, dev-build.yml)'
-        type: boolean
-        required: false
-        default: true
     secrets:
       PUSHMPC_SIGNING_KEY:
         required: false
@@ -76,80 +73,111 @@ concurrency:
   group: release-${{ github.ref }}-${{ inputs.source_ref || 'self' }}
   cancel-in-progress: false
 
+env:   # the tag as the pushmpc-package action decides it: the Linux and macOS downloads carry it (app/components/bundle.sh)
+  PUSHMPC_RELEASE_TAG: ${{ inputs.beta == true && format('beta.{0}', github.run_number) || inputs.release_tag || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
+
 jobs:
-  # The component workflows run with tests: false here: only their build and package jobs plus a smoke test per
+  # What this release builds (scripts/ci/shared/release-plan.js): the parts that changed since the last release, by schema/ci.json. An unchanged
+  # part's package is fetched from that release, checked against its signed list and copied into this one as it is; a job that only makes
+  # unchanged parts is skipped. Also the compilers and build images, from their one place (scripts/toolchain-pin.json)
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs: { skip: '${{ steps.plan.outputs.skip }}', app: '${{ steps.plan.outputs.app-windows-x64 }}', engine: '${{ steps.plan.outputs.engine }}', tools: '${{ steps.plan.outputs.tools }}' }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.source_ref || github.ref }}", persist-credentials: false }
+      - id: plan
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: node scripts/ci/shared/release-plan.js "$RUNNER_TEMP/last-release"
+      - uses: actions/upload-artifact@v4
+        with: { name: last-release, path: '${{ runner.temp }}/last-release', if-no-files-found: error }
+
+  # The component workflows (except VLC part release: its module tests run) run with tests: false here: only their build and package jobs plus a smoke test per
   # artifact (their full test suites run on push and dispatch of those workflows). Each is called twice:
   #   part release: what the build and linux jobs take (they wait only for these);
   #   part extra:   the pieces that are separate release assets (macOS VLC module, the mpv AppImage, Plex for Mac,
   #                 Kodi for Android): only the extras, macos and publish jobs wait for them.
-  # All of them start at once, in parallel with the core build.
+  # All of them start at once, in parallel with the core build, and only those that make a part that changed (job plan).
   #
   # the VLC module for the release (vlc-plugin.yml); the build and Linux jobs take its artifacts. A failure there
   # leaves VLC out of the release (Setup then covers VLC with capture mode), nothing else.
   vlc:
-    if: ${{ format('{0}', inputs.components) != 'false' }}
+    needs: plan
+    if: ${{ !contains(needs.plan.outputs.skip, ' vlc ') }}
     uses: ./.github/workflows/vlc-plugin.yml
-    with: { tests: false, part: release }
+    with: { tests: true, part: release }   # VLC module tests ON: test-linux/-arm/-distros/-hw/-windows + snap-spike (~30 runner-min, ~9 min longest)
   vlc-extra:
-    if: ${{ format('{0}', inputs.components) != 'false' }}
+    needs: plan
+    if: ${{ !contains(needs.plan.outputs.skip, ' vlc-extra ') }}
     uses: ./.github/workflows/vlc-plugin.yml
-    with: { tests: false, part: extra }
+    with: { tests: false, part: extra }    # stays false: its macos test steps download the clips artifact, and clips does not run in part extra
 
-  # the native mpv route (mpv-native.yml): the runtime hook for distro mpv (Linux tarballs), PushMPC's own mpv build
+  # the native mpv route (mpv.yml): the runtime hook for distro mpv (Linux tarballs), PushMPC's own mpv build
   # for Windows (a release asset) and the Plex proxy; extra: the Linux AppImage and the Plex for Mac bundle
   mpvnative:
-    if: ${{ format('{0}', inputs.components) != 'false' }}
-    uses: ./.github/workflows/mpv-native.yml
+    needs: plan
+    if: ${{ !contains(needs.plan.outputs.skip, ' mpvnative ') }}
+    uses: ./.github/workflows/mpv.yml
     with:
       tests: false
       part: release
       fresh: ${{ (inputs.release_tag != '' || inputs.beta == true || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) && inputs.dry_run != true }}
   mpvnative-extra:
-    if: ${{ format('{0}', inputs.components) != 'false' }}
-    uses: ./.github/workflows/mpv-native.yml
+    needs: plan
+    if: ${{ !contains(needs.plan.outputs.skip, ' mpvnative-extra ') }}
+    uses: ./.github/workflows/mpv.yml
     with:
       tests: false
       part: extra
       fresh: ${{ (inputs.release_tag != '' || inputs.beta == true || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) && inputs.dry_run != true }}
 
-  # PushMPC's own mpv for Windows on Arm (mpv-native-arm64.yml: windows-11-arm, MSYS2 CLANGARM64; engine with the portable
-  # GPU engine for Adreno and NVIDIA's engine for RTX Spark): a release asset; a failure there leaves it out, nothing else
+  # PushMPC's own mpv for Windows on Arm (mpv.yml, only arm64: windows-11-arm, MSYS2 CLANGARM64; engine with the portable
+  # GPU engine for Adreno and NVIDIA's engine for RTX Spark): a release asset
   mpvnative-arm64:
-    if: ${{ format('{0}', inputs.components) != 'false' }}
-    uses: ./.github/workflows/mpv-native-arm64.yml
+    needs: plan
+    if: ${{ !contains(needs.plan.outputs.skip, ' mpvnative-arm64 ') }}
+    uses: ./.github/workflows/mpv.yml
+    with: { only: arm64 }
 
   # the Kodi add-on (kodi-addon.yml): Kodi 21 and 22 builds with their installer, for Setup (Windows) and the Linux
   # tarballs; extra: the Android builds. A failure leaves the add-on out (Kodi then plays through mpv), nothing else
   kodi:
-    if: ${{ format('{0}', inputs.components) != 'false' }}
+    needs: plan
+    if: ${{ !contains(needs.plan.outputs.skip, ' kodi ') }}
     uses: ./.github/workflows/kodi-addon.yml
     with: { wayland: false, tests: false, part: release }   # the playback tests build nothing for the release
   kodi-extra:
-    if: ${{ format('{0}', inputs.components) != 'false' }}
+    needs: plan
+    if: ${{ !contains(needs.plan.outputs.skip, ' kodi-extra ') }}
     uses: ./.github/workflows/kodi-addon.yml
     with: { wayland: false, tests: false, part: extra }
 
-  # the Linux NVIDIA engine's kernels (nvl-kernels.yml: nvcc + Slang, cached by source): linked into the Linux plugin,
+  # the Linux NVIDIA engine's kernels (mpv.yml, only nvl: nvcc + Slang, cached by source): linked into the Linux plugin,
   # the hook's NVIDIA sidecar and pushmpc-nvvfx-selftest by the linux job (its container has no nvcc)
   nvl-kernels:
-    uses: ./.github/workflows/nvl-kernels.yml
+    uses: ./.github/workflows/mpv.yml
+    with: { only: nvl }
 
-  # PushFPS's pushcore, the filter, the updater and the VapourSynth plugin (core.yml): skipped when nothing that goes
+  # PushFPS's pushcore, the filter and the VapourSynth plugin (core.yml): skipped when nothing that goes
   # into it changed since a run that built it (its output is cached under a hash of its inputs); a release (tag or
-  # beta, not a dry run) always builds it fresh
+  # beta, not a dry run) always builds it fresh. Where only parts of the engine changed, each of them alone instead (job plan: engine)
   core:
+    needs: plan
+    if: ${{ !contains(needs.plan.outputs.skip, ' core ') }}
     uses: ./.github/workflows/core.yml
     with:
+      parts: ${{ needs.plan.outputs.engine }}
       source_ref: ${{ inputs.source_ref || github.sha }}
       dry_run: ${{ inputs.dry_run == true }}
       fresh: ${{ (inputs.release_tag != '' || inputs.beta == true || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) && inputs.dry_run != true }}
     secrets: inherit
 
   # Setup, the component zips and the signed release.json from the core build and the components' artifacts
-  # (the pushmpc-package action, shared with dev-build)
+  # (the pushmpc-package action, shared with core.yml's test build); after the Linux and macOS downloads, whose SHA-256 it signs
   build:
-    needs: [core, vlc, mpvnative, kodi, mpvnative-arm64]
-    if: ${{ !cancelled() && needs.core.result == 'success' }}
+    needs: [plan, core, vlc, mpvnative, kodi, mpvnative-arm64, linux, macos]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.core.result == 'success' || contains(needs.plan.outputs.skip, ' core ')) }}
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
@@ -171,20 +199,26 @@ jobs:
           path: repo
           persist-credentials: false
 
-      - uses: actions/download-artifact@v4
-        if: needs.core.outputs.built == 'true'
-        with: { name: core-build, path: '${{ github.workspace }}/core-out' }
-      # core skipped (nothing in it changed): the outputs of the run that built it, and its GPU harness for gpu-smoke
-      - uses: actions/cache/restore@v4
-        if: needs.core.outputs.built != 'true'
-        with: { path: core-out, key: '${{ needs.core.outputs.key }}', enableCrossOsArchive: true, fail-on-cache-miss: true }
+      - uses: ./repo/.github/actions/core-out
+        if: needs.core.result == 'success' && !needs.plan.outputs.engine
+        with: { built: '${{ needs.core.outputs.built }}', key: '${{ needs.core.outputs.key }}' }
+      # core skipped (nothing in it changed): its GPU harness for gpu-smoke
       - uses: actions/upload-artifact@v4
-        if: needs.core.outputs.built != 'true'
+        if: needs.core.result == 'success' && !needs.plan.outputs.engine && needs.core.outputs.built != 'true'
         with: { name: pushmpc-gpu-harness, path: '${{ github.workspace }}/core-out/harness/pushcore_gpu_harness.exe', if-no-files-found: error }
+
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.engine
+        with: { pattern: 'core-part-*', path: '${{ runner.temp }}/engine-parts' }   # a folder each: modules/<id>, parts.json
+
+      # the release before this one (job plan): the unchanged parts' packages and what every part was made from
+      - uses: actions/download-artifact@v4
+        with: { name: last-release, path: '${{ runner.temp }}/last-release' }
 
       - uses: ./repo/.github/actions/pushmpc-package
         id: package
         with:
+          app: ${{ needs.plan.outputs.app != 'false' }}
           release_tag: ${{ inputs.release_tag }}
           beta: ${{ inputs.beta == true }}
           dry_run: ${{ inputs.dry_run == true }}
@@ -192,11 +226,25 @@ jobs:
           codesign_pfx: ${{ secrets.CODESIGN_PFX_BASE64 }}
           codesign_password: ${{ secrets.CODESIGN_PFX_PASSWORD }}
 
+  # The new parts and the copied ones are one set: installed together by Setup's script and loaded. Red = no release
+  together:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}   # a part job skipped upstream would skip this one too
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ needs.build.outputs.sha }}', persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: pushmpc-release, path: '${{ runner.temp }}/release' }
+      - shell: powershell
+        run: ./scripts/ci/shared/release-install.ps1 -Release "$env:RUNNER_TEMP\release" -Work "$env:RUNNER_TEMP\set"
+
   # Hosted runners have no GPU. With the repository variable PUSHMPC_GPU_RUNNER = true, a self-hosted Windows runner
   # labelled "gpu" (an NVIDIA RTX card) runs pushcore through the headless harness on a small public test clip.
   gpu-smoke:
-    needs: build
-    if: ${{ vars.PUSHMPC_GPU_RUNNER == 'true' }}
+    needs: [plan, build]   # the core's own test: only where the whole core was built (its harness is built with it)
+    if: ${{ !cancelled() && needs.build.result == 'success' && vars.PUSHMPC_GPU_RUNNER == 'true' && !needs.plan.outputs.engine && !contains(needs.plan.outputs.skip, ' core ') }}
     runs-on: [self-hosted, windows, gpu]
     timeout-minutes: 45
     defaults:
@@ -216,22 +264,15 @@ jobs:
         with:
           name: pushmpc-gpu-harness
           path: ${{ runner.temp }}/harness
-      - name: Install into a scratch folder (runtime from Veyra's package, cached on the runner)
+      - name: Install into a scratch folder (the parts for the runner's card, each from its maker's address)
         run: |
-          $cache = Join-Path $env:RUNNER_TOOL_CACHE 'pushmpc-veyra'
-          New-Item -ItemType Directory -Force $cache | Out-Null
-          $stage = "$env:RUNNER_TEMP\stage"; $inst = "$env:RUNNER_TEMP\pushmpc"
-          Remove-Item $stage, $inst -Recurse -Force -ErrorAction SilentlyContinue
-          Expand-Archive (Get-ChildItem "$env:RUNNER_TEMP\release" -Filter 'PushMPC-?.*.zip' | Where-Object Name -notmatch '-(filter|core)-' | Select-Object -First 1).FullName $stage
-          $root = (Get-ChildItem $stage -Directory | Select-Object -First 1).FullName
-          ./repo/scripts/pushmpc-install.ps1 install -StageDir $root -InstallDir $inst -PackageCache $cache -NoExisting -NoMpcHc -NoRegister -NoTask -Gpu NVIDIA
+          ./repo/scripts/ci/shared/release-install.ps1 -Release "$env:RUNNER_TEMP\release" -Work $env:RUNNER_TEMP
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-ChildItem "$inst\download" -Filter 'Veyra-*.zip' -ErrorAction SilentlyContinue | Move-Item -Destination $cache -Force
-          # the harness takes a PushFPS-style root: the runtime files, pushcore.dll and shaders\ in one folder
-          $h = "$env:RUNNER_TEMP\harness-root"
+          # the harness takes a PushFPS-style root: the runtime files, pushcore.dll with the engine's parts and shaders\ in one folder
+          $inst = "$env:RUNNER_TEMP\pushmpc"; $h = "$env:RUNNER_TEMP\harness-root"
           Remove-Item $h -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item "$inst\runtime" $h -Recurse
-          Copy-Item "$inst\core\pushcore.dll", "$inst\core\shaders" $h -Recurse -Force
+          ./repo/scripts/ci/shared/core-beside.ps1 -Install $inst -To $h; Copy-Item "$inst\core\shaders" $h -Recurse -Force
           "HARNESS_ROOT=$h" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Public test clip (Big Buck Bunny, CC BY 3.0 Blender Foundation; 10 s, 1080p H.264)
         run: |
@@ -255,19 +296,38 @@ jobs:
           }
           exit $fail
 
+  # the settings app for Linux and macOS, built and started hidden; the archives below carry it (app/)
+  app:
+    needs: plan
+    if: ${{ !contains(needs.plan.outputs.skip, ' app ') }}
+    strategy:
+      fail-fast: false
+      matrix: { include: [{ name: linux-x86_64, runner: ubuntu-22.04 }, { name: linux-aarch64, runner: ubuntu-22.04-arm }, { name: macos, runner: macos-15 }] }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.source_ref || github.ref }}", persist-credentials: false }
+      - { uses: ./.github/actions/toolchain, if: "matrix.name == 'macos'", with: { tools: xcode } }
+      - run: sh ./scripts/ci/integrations/companion-app-posix.sh
+      - run: tar -czf app.tar.gz -C "$RUNNER_TEMP/app/bin" .   # an artifact alone drops the exec bits
+      - uses: actions/upload-artifact@v4
+        with: { name: 'app-${{ matrix.name }}', path: app.tar.gz, if-no-files-found: error }
+
   # The Linux downloads: pushmpc-linux-<arch>-<version>.tar.gz (setup.sh, install.sh, the VapourSynth plugin built in
-  # manylinux_2_28 with static libstdc++, as integrations.yml builds and tests it), attached to the release
+  # manylinux_2_28 with static libstdc++, as integrations.yml builds and tests it), attached to the release; with it each of its parts as an
+  # archive and their entries (packaging/parts.py): an unchanged part is the last release's, also where the job that makes it was skipped
   linux:
-    needs: [vlc, mpvnative, kodi, nvl-kernels]
-    if: ${{ !cancelled() && format('{0}', inputs.components) != 'false' }}
+    needs: [plan, vlc, mpvnative, kodi, nvl-kernels, app]
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { arch: x86_64, runner: ubuntu-24.04, image: 'quay.io/pypa/manylinux_2_28_x86_64', wheel: linux }
-          - { arch: aarch64, runner: ubuntu-24.04-arm, image: 'quay.io/pypa/manylinux_2_28_aarch64', wheel: linuxArm64 }
+          - { arch: x86_64, runner: ubuntu-24.04, tool: manylinux-x64, wheel: linux }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, tool: manylinux-arm64, wheel: linuxArm64 }
     runs-on: ${{ matrix.runner }}
-    container: ${{ matrix.image }}
+    container: ${{ fromJSON(needs.plan.outputs.tools)[matrix.tool] }}
     timeout-minutes: 75   # ncnn from source takes about 30 min on a cold cache
     steps:
       - uses: actions/checkout@v4
@@ -285,8 +345,8 @@ jobs:
           echo "$(echo "$sha" | tr A-F a-f)  $whl" | sha256sum -c -
           $PY -m pip install --no-deps --no-cache-dir "$whl"
           pkg=$($PY -c "import os, vapoursynth; print(os.path.dirname(vapoursynth.__file__))")
-          mkdir -p vsplugin/third_party/vapoursynth
-          cp "$pkg"/include/VapourSynth4.h "$pkg"/include/VSHelper4.h vsplugin/third_party/vapoursynth/
+          mkdir -p routes/vapoursynth/third_party/vapoursynth
+          cp "$pkg"/include/VapourSynth4.h "$pkg"/include/VSHelper4.h routes/vapoursynth/third_party/vapoursynth/
       # the VLC module (with its OpenGL output) and its hardware-decoding self-test clip (vlc-plugin.yml, this run;
       # plugin-linux for x86_64, plugin-linux-aarch64 for aarch64)
       - uses: actions/download-artifact@v4
@@ -299,11 +359,16 @@ jobs:
       - uses: actions/download-artifact@v4
         continue-on-error: true
         with: { name: "${{ matrix.arch == 'x86_64' && 'pushmpc-kodi-Linux' || 'pushmpc-kodi-Linux-aarch64' }}", path: kodi-linux }
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { name: 'app-linux-${{ matrix.arch }}', path: app-art }
+      - uses: actions/download-artifact@v4
+        with: { name: last-release, path: last-release }
       # the Linux NVIDIA engine's kernels (x86_64: NVIDIA publishes its Video Effects runtime for Linux x86-64 only)
       - uses: actions/download-artifact@v4
         if: matrix.arch == 'x86_64'
         with: { name: nvl-kernels, path: nvl-kernels }
-      # the native hook for distro mpv (mpv-native.yml, this run, the same runner type)
+      # the native hook for distro mpv (mpv.yml, this run, the same runner type)
       - uses: actions/download-artifact@v4
         continue-on-error: true
         with: { name: 'mpvnative-hook-${{ matrix.runner }}', path: mpvnative-art }
@@ -321,7 +386,7 @@ jobs:
       # EP (Linux AMD without ROCm, any Vulkan GPU); no prebuilt ncnn package fits glibc 2.28
       - uses: actions/cache/restore@v4
         id: ncnn-cache
-        with:
+        with: &linux-cache
           path: /tmp/ncnn
           key: ncnn-static-${{ matrix.arch }}-${{ hashFiles('scripts/ml-runtime-pin.json', 'scripts/build-ncnn-static.sh') }}
       - name: ncnn (static, PIC, Vulkan)
@@ -331,18 +396,16 @@ jobs:
           ls /tmp/ncnn/lib
       - uses: actions/cache/save@v4
         if: steps.ncnn-cache.outputs.cache-hit != 'true'
-        with:
-          path: /tmp/ncnn
-          key: ncnn-static-${{ matrix.arch }}-${{ hashFiles('scripts/ml-runtime-pin.json', 'scripts/build-ncnn-static.sh') }}
-      # capture mode (capture/capture.cmake): pushmpc-capture for the players PushMPC cannot plug into (X11 capture, the
+        with: *linux-cache
+      # capture mode (routes/capture/capture.cmake): pushmpc-capture for the players PushMPC cannot plug into (X11 capture, the
       # screen-capture portal + PipeWire, the X11 / Wayland overlay) on the portable GPU engine (Vulkan-Headers and volk by
-      # their pins). Its two shaders: the checked-in SPIR-V (capture/spv, the pinned glslang 16.6.0's; AlmaLinux 8 / EPEL 8
+      # their pins). Its two shaders: the checked-in SPIR-V (routes/capture/spv, the pinned glslang 16.6.0's; AlmaLinux 8 / EPEL 8
       # have no glslang package). Its own build folder; required: without it the job fails (capture/ is part of the tarball)
       - name: Capture mode (pushmpc-capture)
         run: |
           set -eu
           dnf install -y libX11-devel libXcomposite-devel libXdamage-devel libXext-devel libXrandr-devel dbus-devel pipewire-devel wayland-devel wayland-protocols-devel
-          cmake -S vsplugin -B build-capture -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc'
+          cmake -S routes/vapoursynth -B build-capture -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc'
           cmake --build build-capture --target pushmpc_capture --parallel
           ls -la build-capture/pushmpc-capture
       - name: Plugin and tarball
@@ -351,52 +414,54 @@ jobs:
           if [ -x build-capture/pushmpc-capture ]; then export PUSHMPC_CAPTURE_BIN=$PWD/build-capture/pushmpc-capture; else echo "::error title=capture mode::no pushmpc-capture for ${{ matrix.arch }}: the tarball would have no capture/"; exit 1; fi
           # the plugin with the portable GPU engine (Vulkan, pinned headers) and, on x86_64, the NVIDIA backend (prebuilt kernels);
           # the configure log must not say a backend is left out (a release without them is not a release)
-          nvl=''; [ "${{ matrix.arch }}" = x86_64 ] && nvl="-DPMVS_NVL_FATBIN=$PWD/nvl-kernels/nvl_kernels.fatbin -DPMVS_NVL_GUARD_DIR=$PWD/nvl-kernels"
-          cmake -S vsplugin -B build -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON $nvl -DPMML_ORT_INCLUDE=/tmp/pmml-rt/ort/core/include -DPMML_NCNN_DIR=/tmp/ncnn -DCMAKE_SHARED_LINKER_FLAGS='-static-libstdc++ -static-libgcc' -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc' 2>&1 | tee /tmp/configure.log
+          nvl=''; [ "${{ matrix.arch }}" = x86_64 ] && nvl="-DPMVS_NVL_FATBIN=$PWD/nvl-kernels/nvl_kernels.fatbin -DPMVS_NVL_HUD_FATBIN=$PWD/nvl-kernels/nvl_hudlock.fatbin -DPMVS_NVL_GUARD_DIR=$PWD/nvl-kernels"
+          cmake -S routes/vapoursynth -B build -DCMAKE_BUILD_TYPE=Release -DPMVS_FETCH_GPU_DEPS=ON $nvl -DPMML_ORT_INCLUDE=/tmp/pmml-rt/ort/core/include -DPMML_NCNN_DIR=/tmp/ncnn -DCMAKE_SHARED_LINKER_FLAGS='-static-libstdc++ -static-libgcc' -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc' 2>&1 | tee /tmp/configure.log
           if grep -E "the backend is not built|CPU engine only|no ncnn package|GPU cut guard.*CPU cut guard only|no slangc / prebuilt guard" /tmp/configure.log; then echo "::error::a backend of the Linux plugin is not built (see above)"; exit 1; fi
           if [ "${{ matrix.arch }}" = x86_64 ]; then grep -q "nvidia: GPU cut guard from the HLSL" /tmp/configure.log || { echo "::error::the NVIDIA backend's GPU cut guard is not built"; exit 1; }; fi
+          if [ "${{ matrix.arch }}" = x86_64 ]; then grep -q "nvidia: HUD Lock kernels without contraction" /tmp/configure.log || { echo "::error::the NVIDIA backend's exact HUD Lock kernels (nvl_hudlock.fatbin) are not built"; exit 1; }; fi
           # the hook's sidecar engines (manylinux_2_28: they load into any distro's mpv): PushFlow (pmml), and NVIDIA's on x86_64
-          nve=''; [ "${{ matrix.arch }}" = x86_64 ] && nve="-DPME_NVL_FATBIN=$PWD/nvl-kernels/nvl_kernels.fatbin -DPME_NVL_GUARD_DIR=$PWD/nvl-kernels"
-          cmake -S mpvnative/engine -B build-sidecars -DCMAKE_BUILD_TYPE=Release -DPME_VULKAN=OFF $nve -DPMML_ORT_INCLUDE=/tmp/pmml-rt/ort/core/include -DPMML_NCNN_DIR=/tmp/ncnn -DCMAKE_SHARED_LINKER_FLAGS='-static-libstdc++ -static-libgcc' -DCMAKE_MODULE_LINKER_FLAGS='-static-libstdc++ -static-libgcc' -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc' 2>&1 | tee /tmp/configure-sidecars.log
-          if grep -E "no PushFlow sidecar|no ncnn package" /tmp/configure-sidecars.log || { [ "${{ matrix.arch }}" = x86_64 ] && grep -E "no NVIDIA sidecar|GPU cut guard OFF" /tmp/configure-sidecars.log; }; then echo "::error::a sidecar engine of the native hook is not built (see above)"; exit 1; fi
+          nve=''; [ "${{ matrix.arch }}" = x86_64 ] && nve="-DPME_NVL_FATBIN=$PWD/nvl-kernels/nvl_kernels.fatbin -DPME_NVL_HUD_FATBIN=$PWD/nvl-kernels/nvl_hudlock.fatbin -DPME_NVL_GUARD_DIR=$PWD/nvl-kernels"
+          cmake -S routes/mpv/engine -B build-sidecars -DCMAKE_BUILD_TYPE=Release -DPME_FETCH_GPU_DEPS=ON $nve -DPMML_ORT_INCLUDE=/tmp/pmml-rt/ort/core/include -DPMML_NCNN_DIR=/tmp/ncnn -DCMAKE_SHARED_LINKER_FLAGS='-static-libstdc++ -static-libgcc' -DCMAKE_MODULE_LINKER_FLAGS='-static-libstdc++ -static-libgcc' -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc' 2>&1 | tee /tmp/configure-sidecars.log
+          if grep -E "no PushFlow sidecar|no ncnn package|no film grain removal" /tmp/configure-sidecars.log || { [ "${{ matrix.arch }}" = x86_64 ] && grep -E "no NVIDIA sidecar|GPU cut guard OFF|HUD Lock exact kernels OFF" /tmp/configure-sidecars.log; }; then echo "::error::a sidecar engine of the native hook is not built (see above)"; exit 1; fi
           sc="pushmpc_engine_ml pmml_cli"; [ "${{ matrix.arch }}" = x86_64 ] && sc="$sc pushmpc_engine_nvl pme_nvvfx_selftest"
           cmake --build build-sidecars --target $sc --parallel
           ls -la build-sidecars/out
           for f in build-sidecars/out/*.so; do readelf -d "$f" | grep -E "NEEDED.*(cuda|VideoFX|NVCV|onnxruntime)" && { echo "::error::$f links CUDA / NVIDIA / ONNX Runtime at build time"; exit 1; }; nm -D --defined-only "$f" | grep -E " T pmeng_" || true; done
           if [ -f mpvnative-art/hook/pushmpc_hook.so ]; then cp build-sidecars/out/libpushmpc_engine_*.so build-sidecars/out/pmml_cli mpvnative-art/hook/; [ -f build-sidecars/out/pushmpc-nvvfx-selftest ] && cp build-sidecars/out/pushmpc-nvvfx-selftest mpvnative-art/hook/; fi
           export PUSHMPC_PMML_GRAPHS=/tmp/pmml-graphs
-          if [ -f mpvnative-art/hook/pushmpc_hook.so ]; then export PUSHMPC_MPVNATIVE_DIR=$PWD/mpvnative-art/hook; else echo "::warning title=native hook::no mpvnative-hook artifact for ${{ matrix.arch }}: the tarball has no mpvnative/"; fi
+          if [ -f mpvnative-art/hook/pushmpc_hook.so ]; then export PUSHMPC_MPVNATIVE_DIR=$PWD/mpvnative-art/hook; fi
           # Plex from Flathub (LD_PRELOAD): the preload and the self-test host, built here (glibc 2.28); the libavfilter 8
           # builds and the engine come from the native hook folder
           if [ -n "${PUSHMPC_MPVNATIVE_DIR:-}" ]; then
             mkdir -p /tmp/plexlin
-            cc -shared -fPIC -O2 -Wall mpvnative/hook/pushmpc_preload.c -o /tmp/plexlin/pushmpc_preload.so -ldl -lpthread
-            cc -O2 -Wall mpvnative/hook/libmpv_host.c -o /tmp/plexlin/pushmpc-plex-selftest -ldl
+            cc -shared -fPIC -O2 -Wall routes/mpv/hook/pushmpc_preload.c -o /tmp/plexlin/pushmpc_preload.so -ldl -lpthread
+            cc -O2 -Wall routes/mpv/hook/libmpv_host.c -o /tmp/plexlin/pushmpc-plex-selftest -ldl
             export PUSHMPC_PLEX_DIR=/tmp/plexlin
           fi
-          if [ -f kodi-linux/install.sh ]; then chmod +x kodi-linux/kodi*/inputstream.pushmpc/pushmpc-nvvfx-selftest 2>/dev/null || true; export PUSHMPC_KODI_DIR=$PWD/kodi-linux; else echo "::warning title=Kodi add-on::no pushmpc-kodi-Linux artifact for ${{ matrix.arch }}: the tarball has no kodi/"; fi
-          if [ -f vlc-linux/libpushmpc_plugin.so ]; then export PUSHMPC_VLC_PLUGIN=$PWD/vlc-linux/libpushmpc_plugin.so; else echo "::warning title=VLC module::no plugin-linux artifact for ${{ matrix.arch }}: the tarball has no vlc/"; fi
+          if [ -f kodi-linux/install.sh ]; then chmod +x kodi-linux/kodi*/inputstream.pushmpc/pushmpc-nvvfx-selftest 2>/dev/null || true; export PUSHMPC_KODI_DIR=$PWD/kodi-linux; fi
+          if [ -f vlc-linux/libpushmpc_plugin.so ]; then export PUSHMPC_VLC_PLUGIN=$PWD/vlc-linux/libpushmpc_plugin.so; fi
           for c in vlc-clips/hwclip.mkv vlc-clips/clips/hwclip.mkv; do [ -f "$c" ] && export PUSHMPC_VLC_SELFTEST_CLIP=$PWD/$c && break; done
           tg="pushmpc_vs portable_test pmml_cli"; [ "${{ matrix.arch }}" = x86_64 ] && tg="$tg pushmpc-nvvfx-selftest nvl_test"
           cmake --build build --target $tg --parallel
-          ./build/portable_test | tail -3
-          if [ "${{ matrix.arch }}" = x86_64 ]; then ./build/nvl_test | tail -2; fi
-          if readelf -d vsplugin/bin/pushmpc_vs.so | grep -E "NEEDED.*(cuda|VideoFX|NVCV)"; then echo "::error::CUDA / VFX linked at build time"; exit 1; fi
+          /opt/python/cp312-cp312/bin/python -I -B scripts/run-tests.py --in build portable_test $([ "${{ matrix.arch }}" != x86_64 ] || echo nvl_test)
+          if readelf -d routes/vapoursynth/bin/pushmpc_vs.so | grep -E "NEEDED.*(cuda|VideoFX|NVCV)"; then echo "::error::CUDA / VFX linked at build time"; exit 1; fi
           export PUSHMPC_PMML_CLI=$PWD/build/pmml/pmml_cli
-          ver=$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' filter/src/version.h)
+          ver=$(cat packaging/version.txt)
           git config --global --add safe.directory "$PWD"
-          st=''; [ "${{ matrix.arch }}" = x86_64 ] && st=vsplugin/bin/pushmpc-nvvfx-selftest
+          st=''; [ "${{ matrix.arch }}" = x86_64 ] && st=routes/vapoursynth/bin/pushmpc-nvvfx-selftest
           # the image model's helper for plain mpv (pushmpc-content, next to pushmpc.lua in vsplugin/), with its unit test
           # and the no-model check
           cmake -S integrations/mpv/content-helper -B build-content -DCMAKE_BUILD_TYPE=Release -DPMML_ORT_INCLUDE=/tmp/pmml-rt/ort/core/include -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc'
           cmake --build build-content --target pushmpc-content content_helper_test --parallel
           (cd build-content && ctest -R content_helper --output-on-failure)
           export PUSHMPC_CONTENT_HELPER=$PWD/build-content/pushmpc-content
-          sh packaging/linux/make-tarball.sh vsplugin/bin/pushmpc_vs.so dist ${{ matrix.arch }} "$ver" $st
+          if [ -f app-art/app.tar.gz ]; then mkdir app-bin; tar -xzf app-art/app.tar.gz -C app-bin; export PUSHMPC_APP_DIR=$PWD/app-bin; fi
+          export PUSHMPC_LAST_RELEASE=$PWD/last-release   # the parts that did not change come from there
+          sh packaging/linux/make-tarball.sh routes/vapoursynth/bin/pushmpc_vs.so dist ${{ matrix.arch }} "$ver" $st
           tar -tzf dist/pushmpc-linux-${{ matrix.arch }}-$ver.tar.gz | tee /tmp/tarball.txt
           # what this release must carry: the GPU engine's plugin, the NVIDIA backend's self-test, pmml_cli; the hook's sidecars
           need="/pmml/pmml_cli"; [ "${{ matrix.arch }}" = x86_64 ] && need="$need /vsplugin/pushmpc-nvvfx-selftest"
-          need="$need /vsplugin/pushmpc-content"
+          need="$need /app/pushmp /vsplugin/pushmpc-content /parts.sh /pushmpc-components /pins.json /bundle.json /release-key.xml"
           if [ -f mpvnative-art/hook/pushmpc_hook.so ]; then need="$need /mpvnative/libpushmpc_engine_ml.so"; [ "${{ matrix.arch }}" = x86_64 ] && need="$need /mpvnative/libpushmpc_engine_nvl.so /mpvnative/pushmpc-nvvfx-selftest"; fi
           for n in $need; do grep -q "$n\$" /tmp/tarball.txt || { echo "::error::the tarball lacks $n"; exit 1; }; done
           # every program and library in the tarball (the hook and its glue, the engines, the preload, the VLC module, the Kodi
@@ -404,32 +469,36 @@ jobs:
           rm -rf /tmp/tb && mkdir -p /tmp/tb && tar -xzf dist/pushmpc-linux-${{ matrix.arch }}-$ver.tar.gz -C /tmp/tb
           find /tmp/tb -type f -exec sh -c 'head -c 4 "$1" | grep -q "ELF" && echo "$1"' _ {} \; > /tmp/elf.txt
           echo "$(wc -l < /tmp/elf.txt) ELF files in the tarball"
-          xargs sh mpvnative/hook/glibc-ceiling.sh < /tmp/elf.txt
+          xargs sh routes/mpv/hook/glibc-ceiling.sh < /tmp/elf.txt
           if [ -n "${PUSHMPC_PLEX_DIR:-}" ]; then tar -tzvf dist/pushmpc-linux-${{ matrix.arch }}-$ver.tar.gz | grep '/plex/'; tar -tzf dist/pushmpc-linux-${{ matrix.arch }}-$ver.tar.gz | grep -q '/plex/pushmpc_preload.so$'; fi
           # pmml's graphs for the Homebrew formula (its pmml-graphs resource)
           if [ "${{ matrix.arch }}" = x86_64 ]; then tar -czf dist/pmml-graphs-$ver.tar.gz -C /tmp/pmml-graphs . && ls -la dist/pmml-graphs-$ver.tar.gz; fi
       - uses: actions/upload-artifact@v4
         with: { name: 'pushmpc-linux-${{ matrix.arch }}', path: dist/, if-no-files-found: error }
 
-  # Plex for Mac / Plex HTPC: pushmpc-plex-mac-<version>.tar.gz, the bundle mpv-native.yml built and tested on macOS
+  # Plex for Mac / Plex HTPC: pushmpc-plex-mac-<version>.tar.gz, the bundle mpv.yml built and tested on macOS
   # (universal proxy libavfilter.8.dylib, the vf_pushmpc builds, the engines: VideoToolbox, Vulkan on MoltenVK, CPU;
   # the self-test and pushmpc-plex-mac.sh). The Homebrew formula's plex-mac resource; pushmpc-setup installs it into
   # the Plex apps. A failure there leaves it out of the release, nothing else. The bundle also carries setup.sh with
-  # pmml/ (fetch_runtime.py, ml-runtime-pin.json, content-model-pin.json): "sh setup.sh pmml" installs the content model
+  # pmml/ (fetch_runtime.py, ml-runtime-pin.json): "sh setup.sh pmml" installs the content model
   # and the ONNX Runtime for this Mac (Apple silicon or Intel) that IINA's bridge runs it with; the pins are fetched and
   # checked here first.
   macos:
-    needs: [mpvnative-extra, kodi-extra]
-    if: ${{ !cancelled() && format('{0}', inputs.components) != 'false' }}
+    needs: [plan, mpvnative-extra, kodi-extra, app]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.source_ref || github.ref }}
           sparse-checkout: |
-            filter/src
             integrations/linux
+            app/components
+            app/updater
+            packaging
             pmml/scripts
+            schema
             scripts
           persist-credentials: false
       - uses: actions/download-artifact@v4
@@ -439,11 +508,16 @@ jobs:
       - uses: actions/download-artifact@v4
         continue-on-error: true
         with: { name: pushmpc-kodi-macOS, path: kodimac }
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { name: app-macos, path: app-art }
+      - uses: actions/download-artifact@v4
+        with: { name: last-release, path: last-release }
       - name: pushmpc-plex-mac-<version>.tar.gz
         env:   # G13: a release (tag or beta, not a dry run) needs the bundle
           STRICT: ${{ (inputs.release_tag != '' || inputs.beta == true || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) && inputs.dry_run != true }}
         run: |
-          ver=$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' filter/src/version.h)
+          ver=$(cat packaging/version.txt); parts_ver=$ver
           mkdir -p dist
           if [ -f plexmac/pushmpc-plex-mac.sh ] && [ -f plexmac/libavfilter.8.dylib ]; then
             chmod +x plexmac/pushmpc-plex-selftest plexmac/pushmpc-plex-mac.sh   # artifacts drop the exec bits
@@ -469,41 +543,40 @@ jobs:
           PY
             if [ "$ok" = 1 ]; then
               mkdir -p plexmac/pmml
-              install -m 755 integrations/linux/setup.sh plexmac/setup.sh
-              install -m 644 pmml/scripts/fetch_runtime.py scripts/ml-runtime-pin.json scripts/content-model-pin.json plexmac/pmml/
+              install -m 755 integrations/linux/setup.sh plexmac/setup.sh; parts_ver=$(sh app/components/bundle.sh plexmac pushmpc-plex-mac "$ver")
+              [ -f plexmac/pushmpc-components ] || { echo "::error title=Mac bundle::no pushmpc-components (build-mac-extras.sh): setup.sh cannot run"; exit 1; }
+              install -m 644 pmml/scripts/fetch_runtime.py scripts/ml-runtime-pin.json plexmac/pmml/
             else
               echo "::warning title=Mac content model::a macOS ONNX Runtime or content model pin did not resolve: the Mac bundle has no setup.sh / pmml/"
               [ "$STRICT" != true ] || { echo "::error title=Mac content model::a release needs the Mac content model's pins to resolve"; exit 1; }
             fi
             rm -rf "$RUNNER_TEMP"/macrt-*
+            # Kodi on the Mac: the add-on for Kodi 21 and 22 and its installer (setup.sh part install kodi-addon)
+            if [ -f kodimac/install.sh ] && [ -f kodimac/kodi22/inputstream.pushmpc/addon.xml ]; then chmod +x kodimac/install.sh; mv kodimac plexmac/kodi; fi
+            if [ -f app-art/app.tar.gz ]; then mkdir plexmac/app; tar -xzf app-art/app.tar.gz -C plexmac/app; fi   # the settings app (setup.sh's part app)
+            # each part into its folder, its archive and its entry into dist; the unchanged ones are the last release's
+            python3 packaging/parts.py plexmac macos any "$parts_ver" dist last-release
             tar -czf "dist/pushmpc-plex-mac-$ver.tar.gz" -C plexmac .
             # the IINA plugin on its own too (IINA can install it by double-click), from the same bundle
             for g in plexmac/iina/*.iinaplgz; do [ -f "$g" ] && cp "$g" "dist/PushMPC-$ver.iinaplgz"; done
             tar -tzvf "dist/pushmpc-plex-mac-$ver.tar.gz"
             shasum -a 256 "dist/pushmpc-plex-mac-$ver.tar.gz"
           else
-            echo "::warning title=Plex for Mac::no plexmac artifact (mpv-native.yml plex-macos): the release has no Plex for Mac bundle"
+            echo "::warning title=Plex for Mac::no plexmac artifact (mpv.yml plex-macos): the release has no Plex for Mac bundle"
             [ "$STRICT" != true ] || { echo "::error title=Plex for Mac::a release needs the Plex for Mac bundle"; exit 1; }
-          fi
-          if [ -f kodimac/install.sh ] && [ -f kodimac/kodi22/inputstream.pushmpc/addon.xml ]; then
-            chmod +x kodimac/install.sh
-            tar -czf "dist/pushmpc-kodi-macos-$ver.tar.gz" -C kodimac .
-            tar -tzvf "dist/pushmpc-kodi-macos-$ver.tar.gz" | head -40
-            shasum -a 256 "dist/pushmpc-kodi-macos-$ver.tar.gz"
-          else
-            echo "::warning title=Kodi for Mac::no pushmpc-kodi-macOS artifact (kodi-addon.yml package): the release has no Kodi for Mac package"
           fi
       - uses: actions/upload-artifact@v4
         with: { name: pushmpc-macos, path: dist/, if-no-files-found: ignore }
 
   # The separate release assets from the components' extra parts: the VLC module for macOS (universal), PushMPC's mpv
   # as a Linux AppImage, and the Kodi add-on as "Install from zip file" archives for every platform (Android, LibreELEC /
-  # CoreELEC / OSMC on ARM, Linux, Windows, macOS; Kodi 21 and 22: kodiaddon/ci/make-zips.sh over both kodi parts'
-  # builds). Only publish waits for this job.
+  # CoreELEC / OSMC on ARM, Linux, Windows, macOS; Kodi 21 and 22: routes/kodi/ci/make-zips.sh over both kodi parts'
+  # builds). Only publish waits for this job. These files have no entry in the signed list, so the jobs that make them run in every release
+  # (schema/ci.json: kodi-zips and the rows of a system without an entry are always "changed").
   # G13: the "extra" lines of scripts/release-components.txt are checked here (a release fails without one).
   extras:
     needs: [vlc-extra, mpvnative-extra, kodi, kodi-extra]
-    if: ${{ !cancelled() && format('{0}', inputs.components) != 'false' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -511,9 +584,9 @@ jobs:
         with:
           ref: ${{ inputs.source_ref || github.ref }}
           sparse-checkout: |
-            filter/src
+            packaging
             scripts
-            kodiaddon/ci
+            routes/kodi/ci
           persist-credentials: false
       - uses: actions/download-artifact@v4
         continue-on-error: true
@@ -531,7 +604,7 @@ jobs:
       # zip; pushmpc-vlc.sh copies the library from next to the plugin); without it the module runs on the hand-built path
       - name: The macOS VLC zip starts with the content library
         run: |
-          ver=$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' filter/src/version.h)
+          ver=$(cat packaging/version.txt)
           mkdir -p dist
           if [ -f x/vlc-macos/libpushmpc_content.dylib ]; then (cd x/vlc-macos && zip -q "../../dist/pushmpc-vlc-macos-$ver.zip" libpushmpc_content.dylib)
           else echo "::warning title=VLC for macOS::no content-macos artifact: the module measures nothing (it runs as before)"; fi
@@ -539,12 +612,12 @@ jobs:
         env:
           STRICT: ${{ (inputs.release_tag != '' || inputs.beta == true || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) && inputs.dry_run != true }}
         run: |
-          ver=$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' filter/src/version.h)
+          ver=$(cat packaging/version.txt)
           mkdir -p dist
           [ -f x/vlc-macos/libpushmpc_plugin.dylib ] && (cd x/vlc-macos && zip -q "../../dist/pushmpc-vlc-macos-$ver.zip" libpushmpc_plugin.dylib)
           a=$(ls x/appimage/*.AppImage 2>/dev/null | head -1)
           [ -n "$a" ] && cp "$a" "dist/PushMPC-mpv-linux-x86_64-$ver.AppImage" && chmod +x "dist/PushMPC-mpv-linux-x86_64-$ver.AppImage"
-          sh kodiaddon/ci/make-zips.sh x/kodi dist "$ver" || echo "::warning title=Kodi zips::no Kodi add-on builds in this run"
+          sh routes/kodi/ci/make-zips.sh x/kodi dist "$ver" || echo "::warning title=Kodi zips::no Kodi add-on builds in this run"
           ls -la dist
           missing=''
           while read -r name where path; do
@@ -578,7 +651,7 @@ jobs:
       - name: Source tarball and the formula for this release (shown, not committed)
         run: |
           set -e
-          ver=$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' filter/src/version.h)
+          ver=$(cat packaging/version.txt)
           tag="${{ needs.build.outputs.tag }}"; [ -n "$tag" ] || tag="v$ver"   # a dry run: the tag it would have
           base="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag"
           mkdir -p src
@@ -586,18 +659,17 @@ jobs:
           python3 -I scripts/update-formula.py Formula/pushmpc.rb --version "$ver" \
             --src "src/pushmpc-$ver-src.tar.gz" --src-url "$base/pushmpc-$ver-src.tar.gz" \
             --pmml "a/pmml-graphs-$ver.tar.gz" --pmml-url "$base/pmml-graphs-$ver.tar.gz" \
-            --plex "m/pushmpc-plex-mac-$ver.tar.gz" --plex-url "$base/pushmpc-plex-mac-$ver.tar.gz" \
-            --kodi "m/pushmpc-kodi-macos-$ver.tar.gz" --kodi-url "$base/pushmpc-kodi-macos-$ver.tar.gz"
+            --plex "m/pushmpc-plex-mac-$ver.tar.gz" --plex-url "$base/pushmpc-plex-mac-$ver.tar.gz"
           ruby -c Formula/pushmpc.rb
           git diff --stat; git diff Formula/pushmpc.rb
       - uses: actions/upload-artifact@v4
         with: { name: pushmpc-src, path: src/, if-no-files-found: error }
 
   publish:
-    # G13: a release goes out only with every component built (vlc, mpvnative, kodi, macos, formula all green)
-    # and the extras (macOS VLC module, the mpv AppImage, Kodi for Android)
-    needs: [build, gpu-smoke, linux, macos, formula, extras, vlc, vlc-extra, mpvnative, mpvnative-extra, mpvnative-arm64, kodi, kodi-extra]
-    if: ${{ always() && needs.build.result == 'success' && needs.linux.result == 'success' && needs.vlc.result == 'success' && needs.vlc-extra.result == 'success' && needs.mpvnative.result == 'success' && needs.mpvnative-extra.result == 'success' && needs.kodi.result == 'success' && needs.kodi-extra.result == 'success' && needs.macos.result == 'success' && needs.formula.result == 'success' && needs.extras.result == 'success' && needs.build.outputs.tag != '' && inputs.dry_run != true && (needs.gpu-smoke.result == 'success' || needs.gpu-smoke.result == 'skipped') }}
+    # G13: a release goes out only with every component: every job green, or skipped because nothing it makes changed (build and the
+    # package script refuse a part that is neither built nor copied)
+    needs: [plan, build, together, gpu-smoke, linux, macos, formula, extras, vlc, vlc-extra, mpvnative, mpvnative-extra, mpvnative-arm64, kodi, kodi-extra]
+    if: ${{ !failure() && !cancelled() && needs.together.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success' && needs.formula.result == 'success' && needs.extras.result == 'success' && needs.build.outputs.tag != '' && inputs.dry_run != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -662,13 +734,13 @@ jobs:
           git clone -q --depth 1 --branch main "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" main-repo
           cd main-repo
           plex=""; [ ! -f "../release/pushmpc-plex-mac-$ver.tar.gz" ] || plex="../release/pushmpc-plex-mac-$ver.tar.gz"
-          kodi=""; [ ! -f "../release/pushmpc-kodi-macos-$ver.tar.gz" ] || kodi="../release/pushmpc-kodi-macos-$ver.tar.gz"
           python3 -I scripts/update-formula.py Formula/pushmpc.rb --version "$ver" \
             --src "../release/pushmpc-$ver-src.tar.gz" --src-url "$base/pushmpc-$ver-src.tar.gz" \
             --pmml "../release/pmml-graphs-$ver.tar.gz" --pmml-url "$base/pmml-graphs-$ver.tar.gz" \
-            ${plex:+--plex "$plex" --plex-url "$base/pushmpc-plex-mac-$ver.tar.gz"} \
-            ${kodi:+--kodi "$kodi" --kodi-url "$base/pushmpc-kodi-macos-$ver.tar.gz"}
+            ${plex:+--plex "$plex" --plex-url "$base/pushmpc-plex-mac-$ver.tar.gz"}
           git diff --quiet && { echo "the formula on main is already at $TAG"; exit 0; }
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -am "Homebrew formula: PushMPC $TAG"
+          # the project's own identity (the repository owner, as every commit of this repository), not the bot
+          git config user.name "${{ github.repository_owner }}"; git config user.email "${{ github.repository_owner }}@users.noreply.github.com"
+          git commit -q -am "Homebrew formula: PushMPC $TAG"
           git push -q origin HEAD:main
           echo "::notice title=Homebrew formula::Formula/pushmpc.rb on main points at $TAG"

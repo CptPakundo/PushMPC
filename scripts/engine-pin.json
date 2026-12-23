@@ -1,0 +1,39 @@
+{
+  "engine": {
+    "repository": "Likely7/Veyra-NRVideo",
+    "tag": "v2.2.6",
+    "commit": "c1f37dad1611def4bb9c6b5d4c31aa4727779ef7",
+    "tree": "0ad64deec09dc259fbe6eea871599439fd179b78",
+    "patch": "patches/engine/engine.patch",
+    "sources": "patches/engine/sources.json"
+  },
+  "pushfpsLayer": {
+    "repository": "DosukaSOL/PushFPS",
+    "tag": "v4.8.0",
+    "commit": "3da023f87ead10fddfabf63e2c5c2019b5f12430"
+  },
+  "displayVersion": "2.2.6-pushmpc",
+  "engineName": "Veyra 2.2.6 with PushMPC changes",
+  "sdk": {
+    "source": "engine:scripts/ci/fetch-sdks.ps1",
+    "overrides": {},
+    "extra": {
+      "CUDART_ZIP": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-13.5.76-archive.zip",
+      "FFX1_TAG": "v1.1.4",
+      "VCPKG_COMMIT": "30ef65cad98f08e7197c9a1656fbd871bcb72f2d"
+    }
+  },
+  "mpcvr": {
+    "repository": "Aleksoid1978/VideoRenderer",
+    "commit": "72cc5eb9c7cae60eb3442386e66733a90493bf54"
+  },
+  "note": "The engine pin: Veyra (engine.repository) at engine.tag, checked against engine.commit, then engine.patch: one combined patch (git diff --binary from the tag to the PushMPC engine line) that carries the PushFPS engine layer and PushMPC's changes; engine.tree is the git tree of the result (scripts/engine-tree.ps1 checks it). pushfpsLayer names where the PushFPS layer comes from (the PushFlow models are prepared from it; engine.sources is the table of which source each engine feature comes from; scripts/engine-watch.ps1 reads it on a Veyra or PushFPS release and marks the rows whose files changed). The SDK pins are read from the engine's own scripts/ci/fetch-sdks.ps1 at the tag (scripts/engine-sdks.ps1); sdk.overrides replaces single entries by repository (a commit with its version; empty: every SDK the engine pins is used as the engine pins it), sdk.extra adds what that file does not pin; scripts/engine-sdks.ps1 -FetchTo fetches them by commit for CI and local builds alike (scripts/build-pushmpc.cmd). engineName is how the about text and release notes name the engine.",
+  "upstream": [
+    {"name": "Veyra engine", "pinned": "/engine/tag", "feed": "https://api.github.com/repos/Likely7/Veyra-NRVideo/releases?per_page=30", "form": "releases", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+)"},
+    {"name": "PushFPS layer", "pinned": "/pushfpsLayer/tag", "feed": "https://api.github.com/repos/DosukaSOL/PushFPS/releases?per_page=30", "form": "releases", "pattern": "(?P<v>v\\d+(?:\\.\\d+)+(?:[-.\\w]*)?)"},
+    {"name": "FidelityFX SDK 1.x (FFX1)", "pinned": "/sdk/extra/FFX1_TAG", "feed": "https://api.github.com/repos/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases?per_page=30", "form": "releases", "pattern": "(?P<v>v1(?:\\.\\d+)+)", "note": "the 1.x line only"},
+    {"name": "CUDA runtime (cudart)", "pinned": "/sdk/extra/CUDART_ZIP", "pinnedPattern": "cuda_cudart-windows-x86_64-(?P<v>[\\d.]+)-archive", "feed": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/", "form": "text", "pattern": "cuda_cudart-windows-x86_64-(?P<v>\\d+(?:\\.\\d+)+)-archive\\.zip"},
+    {"name": "vcpkg", "pinned": "/sdk/extra/VCPKG_COMMIT", "feed": "https://api.github.com/repos/microsoft/vcpkg/commits/HEAD", "form": "commit", "hold": "follows the engine: the vcpkg.json of Veyra v2.2.6 and of PushFPS v4.8.0 names this commit as its baseline (FFmpeg 9.0.1) and the engine's package carries FFmpeg 9.0.2, so the core is built against the 9.0 line; vcpkg's head builds FFmpeg 9.1. Moves when the engine's baseline moves"},
+    {"name": "MPC Video Renderer", "pinned": "/mpcvr/commit", "feed": "https://api.github.com/repos/Aleksoid1978/VideoRenderer/commits/HEAD", "form": "commit"}
+  ]
+}
