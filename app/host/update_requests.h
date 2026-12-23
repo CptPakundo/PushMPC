@@ -1,0 +1,72 @@
+// The Updates card's requests (bridge.h). Windows: over the one owner of the update check (platform/os/updates.h).
+//   updates.read   {"here": an updater is installed, "running": the check this window started still runs, "on": automatic updates, "early": early
+//                  versions too, "installed": the release that lies here (release_list.h), "available": versions, "" = not known / none, "checked": UTC time of the last check, "says": the updater's own sentence}
+//   updates.check  looks now, hidden: {"started": true} or kNotStarted; it ends with the window
+//   updates.set    {"on", "early"}: the choice, answered as updates.read
+// Linux and macOS: the component engine's program is the updater (its "update", logic/components/own_parts.h). It runs only when asked, so
+// nothing is stored: updates.read has no "on", "early" and "checked", but "install": the newer version can be set up now, and "installing".
+//   updates.install  sets it up, hidden: {"started": true} or kNotStarted
+#pragma once
+#include "../../logic/components/release_list.h"   // InstalledRelease
+#include "component_requests.h"   // kNotStarted, Started, Read
+#ifdef _WIN32
+#include "../../platform/os/updates.h"
+#endif
+
+namespace pm { namespace app {
+
+inline constexpr const char* kOwnRun = "update";   // the run's id among the runs this window started
+// the state word of the run's last line, as the page's sentence; the engine's own reason where it gives one
+inline std::string OwnSays(const std::string& state, const std::string& version, std::string why)
+{
+    const std::string named = names::kProductNameA + (" " + version);
+    if (state == "uptodate") return named + " is up to date.";
+    if (state == "none") return kSayNoRelease;
+    if (state == "available") return named + " is out.";
+    if (state == "done") return named + " is installed. Open your players again to use it.";
+    if (why.empty()) return "That did not finish; try again.";
+    why[0] = char(std::toupper((unsigned char)why[0])); return why + ".";
+}
+template <class Host> Reply OwnUpdatesRead(const JValue&)
+{
+    const std::string installed = InstalledRelease(Host::Root()); std::error_code e;
+    std::string says, newer; bool running = false, installing = false;
+    for (const RunText& r : Host::Runs()) if (r.id == kOwnRun) {
+        JValue last; std::string err; JsonParse(Read(r).last, last, err); running = r.running; installing = running && r.op == "install"; if (running) continue;
+        const std::string state = last.str("update"); newer = state == "available" ? last.str("release") : "";
+        says = OwnSays(state, state == "uptodate" ? installed : last.str("release"), last.str("why"));
+    }
+    return { std::format("{{\"here\":{},\"running\":{},\"installing\":{},\"install\":{},\"installed\":{},\"available\":{},\"says\":{}}}", std::filesystem::exists(Host::Program(), e), running, installing, !newer.empty(), Text(installed), Text(newer), Text(says)) };
+}
+template <class Host, bool kLook> Reply OwnUpdatesRun(const JValue&)
+{
+    for (const RunText& r : Host::Runs()) if (r.id == kOwnRun && r.running) return { "{\"started\":true}" };   // one at a time
+    return Started<Host>(kLook ? std::vector<std::string>{ "update", "--look" } : std::vector<std::string>{ "update" }, kLook ? "look" : "install", kOwnRun);
+}
+
+#ifdef _WIN32
+inline HANDLE g_checking = nullptr;   // the check this window started, kept to see its end
+template <class Host> Reply UpdatesRead(const JValue&)
+{
+    const UpdateInfo u = ReadUpdateInfo();
+    const auto t = [](const std::wstring& s) { return Text(stored::Bytes(s)); };
+    return { std::format("{{\"here\":{},\"running\":{},\"on\":{},\"early\":{},\"installed\":{},\"available\":{},\"checked\":{},\"says\":{},\"waits\":{},\"waitsFor\":{},\"waitsSince\":{}}}", HaveUpdater(),
+        g_checking && WaitForSingleObject(g_checking, 0) == WAIT_TIMEOUT, u.enabled, u.channel != L"Stable", Text(InstalledRelease(Host::Root())), t(u.available), t(u.lastCheck), t(u.message), t(u.waits), t(u.waitsFor), t(u.waitsSince)) };
+}
+inline Reply UpdatesCheck(const JValue&)
+{
+    if (g_checking && WaitForSingleObject(g_checking, 0) == WAIT_TIMEOUT) return { "{\"started\":true}" };   // one at a time
+    if (g_checking) CloseHandle(g_checking);
+    g_checking = nullptr;
+    return LaunchUpdaterAt(UpdaterPath(), L"--check", &g_checking) ? Reply{ "{\"started\":true}" } : Reply{ {}, kNotStarted };
+}
+template <class Host> Reply UpdatesSet(const JValue& args)
+{
+    const JValue *on = args.get("on"), *early = args.get("early");
+    if (!on || !early || on->type != JValue::Bool || early->type != JValue::Bool) return { {}, kBadArgs };
+    WriteUpdatePrefs(args.boolean("on"), args.boolean("early") ? L"Beta" : L"Stable");
+    return UpdatesRead<Host>(args);
+}
+#endif
+
+} }  // namespace pm::app
