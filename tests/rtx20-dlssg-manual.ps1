@@ -4,7 +4,7 @@
   sdli1995/dlssg_for_sm86), for RTX 20 owners, and GTX 1650 / 1660 owners (unproven there: the self-test decides).
 
 .DESCRIPTION
-  Setup downloads the port on RTX 20 cards (scripts\dlssg-port-fetch.ps1). pushcore runs its self-test the first time
+  Setup downloads the port on RTX 20 cards (Get-RuntimeAddons in scripts/pm_install_runtime.ps1). pushcore runs its self-test the first time
   a video plays with DLSS-G on this card and driver: the port installs, DLSS-G starts and 240 generated frames come out
   valid = pass; anything else = fail, and PushMPC falls back to PushFlow / NVIDIA optical flow / FSR frame generation.
 
@@ -38,13 +38,19 @@ $backend = @(Get-ChildItem -LiteralPath $Root -Recurse -Filter 'sm86_backend.dll
 if (-not $backend.Count) { Write-Host "The port is not installed under $Root (Setup fetches it on RTX 20 cards; check Setup's output)." -ForegroundColor Red; exit 1 }
 $port = $backend[0].Directory.Parent.Parent.FullName
 Write-Host "Port folder: $port"
-$pins = @{ 'dlssg_sm86\runtime\nvngx_dlssg.dll' = 'CADEE1AA6DB3907BABDC3285DA2AEBC4553D92B89C38BA3EAE8ABD8BBA1BEA72'
-           'dlssg_sm86\backend\sm86_backend.dll' = '93A1B4AC1AE0DD0853C45B59B16C3698035CC8E3A749E34C232EB579E602B8E2'
-           'dlssg_sm86\kernels\fg_kernels.dll' = '9882A01F30DD65F36EA1FC6223827E6F86679B99EB09E108EACC51556EEA4E18' }
-foreach ($k in $pins.Keys) {
-    $p = Join-Path $port $k
-    $ok = (Test-Path -LiteralPath $p) -and (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash -eq $pins[$k]
-    Write-Host ("  {0} {1}" -f $(if ($ok) { 'ok  ' } else { 'BAD ' }), $k)
+# the pins, from Setup's copies in the filter folder (the repository's scripts folder second): the port's own files in
+# dlssg-port-pin.json; the DLSS-G runtime it runs on (the package's dlssg-lite copy) is its NVIDIA row in runtime-pins.json
+$pins = foreach ($n in 'dlssg-port-pin.json', 'runtime-pins.json') {
+    $p = @((Join-Path $Root "routes\dshow\$n"), (Join-Path $PSScriptRoot "..\scripts\$n")) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $p) { Write-Host "$n not found (filter folder or the repository's scripts folder)." -ForegroundColor Red; exit 1 }
+    Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
+}
+$pin = $pins[0]
+$rt = "$($pins[1].NVIDIA.('runtime/experimental/' + $pin.runtime.path))".Split(' ')[0]   # '<SHA-256> <size>'; no row = BAD below
+$exp = Split-Path -Parent (Split-Path -Parent $port)   # <runtime>\experimental: the port is in its community\dlssg-sm75
+foreach ($f in @(@{ P = Join-Path $exp $pin.runtime.path; Name = $pin.runtime.path; Sha = $rt }) + @($pin.zip.roles.PSObject.Properties.Value | ForEach-Object { @{ P = Join-Path $port $_; Name = $_; Sha = $pin.zip.files.$_[1].Split(' ')[0] } })) {
+    $ok = $f.Sha -and (Test-Path -LiteralPath $f.P) -and (Get-FileHash -LiteralPath $f.P -Algorithm SHA256).Hash -eq $f.Sha
+    Write-Host ("  {0} {1}" -f $(if ($ok) { 'ok  ' } else { 'BAD ' }), $f.Name)
 }
 
 $unlock = if ($rtx30) { 'AmpereDlssg' } else { 'TuringDlssg' }

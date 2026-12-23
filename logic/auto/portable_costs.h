@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A portable route's measured costs: one pair, one generated frame (portable_k.h PortableFactsFor; the engines' seeds hand them in)
+#pragma once
+namespace pm {
+// a value a route already holds, or (a callable returning one) its calibration
+// guess: nothing was measured on this PC; a first estimate that may be off so many times (pick.h Counts), or not even that (Unknown)
+struct PortableCosts {
+    double pairMs = 0, genMs = 0; bool guess = false; double off = 1;
+    static constexpr double kNeverFits = 3600e3;   // ms: no picture has an hour, so Auto makes none; 0 would let every count fit
+    static PortableCosts Unknown() { return { kNeverFits, kNeverFits, true }; }
+    PortableCosts operator()() const { return *this; }
+};
+}  // namespace pm

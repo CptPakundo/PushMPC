@@ -1,0 +1,135 @@
+// The PushMPC engine module (pmeng.h) inside: one Backend per open instance.
+//   CpuBackend    PushFPS's portable engine on the CPU (engines/portable), every OS; YUV 4:2:0 8 / 10 bit,
+//                 planar or NV12 / P010. Also the engine behind the filter's copy fallback for hardware frames.
+//   D3D11Backend  pushcore (Windows): the decoder's D3D11 texture goes straight into pushcore's ingress, the output is
+//                 copied (GPU) into the filter's own texture, so pushcore's leases return at once. One warm pushcore per
+//                 process (mpv rebuilds its filter graph on every seek).
+//   AppleBackend  (macOS, libpushmpc_engine_apple.dylib next to this module, an engine module of its own) VideoToolbox frame interpolation / frame-rate
+//                 conversion on software frames; Auto's first choice there.
+//   VulkanHostBackend the portable GPU engine on its own device for software frames (macOS: MoltenVK, bundled).
+//   NvlBackend    (Linux, libpushmpc_engine_nvl.so next to this module) NVIDIA's RTX VSR, RTX Video HDR and VFG (or
+//                 NVIDIA optical flow) through CUDA and the Video Effects runtime on frames in host memory; Auto's first
+//                 choice on an RTX card with NVIDIA's files installed.
+//   MlBackend     (Linux, libpushmpc_engine_ml.so) PushFlow (RIFE) through pmml on the GPU; Auto measures it against the
+//                 Vulkan engine and keeps the one that reaches the higher multiplier (RIFE on a tie).
+//   VulkanBackend the portable GPU engine (engines/gpu) on the decoder's own Vulkan device: FFmpeg's Vulkan
+//                 frames in and out with no copy through host memory (builds without its dependencies: open() fails
+//                 with the reason and the filter uses its copy fallback through the CPU engine).
+#pragma once
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include "pmeng.h"
+#include "../../../engines/grain/wish.h"
+#include "../../../logic/auto/portable_costs.h"
+#include "../../../logic/measure/trial.h"   // TrialFilm, CostKey
+#include "../../../logic/number.h"
+
+
+namespace pme {
+
+using Options = std::map<std::string, std::string>;   // lower-case keys
+Options ParseOptions(const char* text);
+std::string Opt(const Options& o, const char* key, const std::string& def = std::string());
+inline double OptNumber(const Options& o, const char* key) { return pm::ReadNumber(std::string_view(Opt(o, key))); }   // 0 = not given
+
+void Log(const std::string& line);   // PUSHMPC_ENGINE_LOG (a file) when set, else nothing
+
+class ContentTap;   // content_tap.h
+
+// an output for Peek: inside the module the structs of pmeng.h are whole, their size is set where they cross (pmeng_module.cpp)
+inline pmeng_out_info OutOf(uint64_t source, uint32_t subframe, int multiplier, uint32_t generated) { return { 0, subframe, uint32_t(multiplier), generated, source }; }
+
+class Backend {
+public:
+    virtual ~Backend() = default;
+    // ContentDetect (content_tap.h): set by the module before the first Submit (null: not measured). Backends with frames
+    // on the GPU record its cells themselves; frames in host memory are measured by the module. OnContent: the measured
+    // class changed (Submit's thread, before the next Submit).
+    ContentTap* content = nullptr;
+    virtual void OnContent(int cls, bool cg, float conf) { (void)cls; (void)cg; (void)conf; }
+    virtual int Submit(const pmeng_image& src, int64_t ptsUs, uint32_t flags) = 0;
+    virtual int Peek(pmeng_out_info& info, uint32_t timeoutMs) = 0;
+    virtual int Write(const pmeng_image& dst) = 0;
+    virtual int Skip() = 0;
+    virtual uint32_t Pending() = 0;
+    virtual int Flush() = 0;
+    virtual std::string Stats() = 0;
+    virtual int Finish() { return PMENG_OK; }   // end of stream (engines that hold outputs back)
+    virtual int Describe(pmeng_output& out) { (void)out; return 0; }   // pmeng.h describe: 0 = the open-time description stands
+    virtual int Set(const Options& o) { (void)o; return 0; }   // pmeng.h set: 0 = this engine has to be opened again
+    virtual int Route() const { return -1; }   // the engine's player route (pm::RouteId): the module names the stored settings it does not take; -1: named elsewhere (D3D11, a side engine's own module)
+    virtual bool TakesGrainOut() const { return false; }   // film grain removal is the engine's own (the Vulkan ones); else the module puts it in front (TakeGrainOut)
+    std::string err;
+};
+
+// An engine for frames in host memory that queues what it will make: Item = { info (Peek's answer), what Write needs }. name: as its errors say it
+template <class Item> class QueuedBackend : public Backend {
+public:
+    explicit QueuedBackend(const char* name) : m_name(name) {}
+    int Peek(pmeng_out_info& info, uint32_t) override { if (m_q.empty()) return 0; info = m_q.front().info; return 1; }
+    int Skip() override { if (!m_q.empty()) m_q.pop_front(); return PMENG_OK; }
+    uint32_t Pending() override { return uint32_t(m_q.size()); }
+
+protected:
+    bool Fits(const pmeng_image& i, const char* way)   // way: "input" / "output"
+    {
+        if (i.mem == PMENG_MEM_CPU && i.fmt == m_fmt) return true;
+        err = std::string(m_name) + ": unexpected " + way + " memory / format"; return false;
+    }
+    bool Take(const pmeng_image& dst, Item& it)   // Write's output, off the queue even when dst does not fit
+    {
+        if (m_q.empty()) { err = "write without an output"; return false; }
+        it = std::move(m_q.front()); m_q.pop_front();
+        return Fits(dst, "output");
+    }
+    std::deque<Item> m_q;
+    uint32_t m_fmt = 0;
+
+private:
+    const char* m_name;
+};
+
+// grain_backend.cpp: film grain removal in front of an engine whose route takes the setting and that has none of its own: the engine as it was where nothing is to do
+// or it cannot run (out.description and the log say why). nullptr + why: the filter has to come with frames in host memory
+Backend* TakeGrainOut(std::unique_ptr<Backend> engine, const pmeng_stream& st, const Options& o, pm::grain::Wish wish, pmeng_output& out, std::string& why);
+
+// nullptr + why on failure
+Backend* OpenCpu(const pmeng_stream& st, const Options& o, pmeng_output& out, std::string& why);
+#ifdef PME_VULKAN
+// software frames on the engine's own Vulkan device (MoltenVK on macOS): Auto's GPU choice for frames in host memory
+Backend* OpenVulkanHost(const pmeng_stream& st, const Options& o, pmeng_output& out, std::string& why);
+Backend* OpenVulkan(const pmeng_device& dev, const pmeng_stream& st, const Options& o, pmeng_output& out, std::string& why);
+#endif
+#ifdef PME_NVL
+// Windows on Arm (RTX Spark): the CUDA / Video Effects engine for frames in host memory (nvl_pme_backend.cpp);
+// explicitChoice = backend=nvidia (also upscaling alone), else Auto (only when it generates frames)
+Backend* OpenNvl(const pmeng_stream& st, const Options& o, pmeng_output& out, bool explicitChoice, std::string& why);
+#endif
+#ifdef PME_ML
+// PushFlow through pmml for frames in host memory (ml_pme_backend.cpp; Windows on Arm: the QNN EP on the Hexagon NPU or the
+// Adreno GPU)
+Backend* OpenMl(const pmeng_stream& st, const Options& o, pmeng_output& out, std::string& why);
+#endif
+#ifdef PME_SIDECAR
+// a sidecar module (libpushmpc_engine_nvl.so, libpushmpc_engine_ml.so, libpushmpc_engine_apple.dylib): its one engine for frames in host memory, and a
+// cheap check whether it would run here (pmeng_sidecar_probe)
+Backend* OpenSidecar(const pmeng_stream& st, const Options& o, pmeng_output& out, std::string& why);
+// hardware frames the sidecar takes itself (the NVIDIA engine: the decoder's CUDA frames, PMENG_MEM_CUDA)
+Backend* OpenSidecarDevice(const pmeng_device& dev, const pmeng_stream& st, const Options& o, pmeng_output& out, std::string& why);
+bool ProbeSidecar(const Options& o, std::string& why);
+const char* SideEngine();   // a side engine's name in the one store (logic/measure/cost_store.h CostKey::engine)
+// What the runner measures of a side engine at a film's size (side_trial.cpp), the most wanted first: the options that make it run that way, and the rows of the store such
+// a film writes (with the card's driver). known: these rows are measured
+struct TrialKey { std::string name, options, driver; std::function<std::vector<pm::measure::CostKey>()> rows; };
+using RowsKnown = std::function<bool(const std::vector<pm::measure::CostKey>&, const std::string& driver)>;
+std::vector<TrialKey> TrialsOf(const pm::measure::TrialFilm& f, const RowsKnown& known);
+#endif
+#ifdef _WIN32
+Backend* OpenD3D11(const pmeng_device& dev, const pmeng_stream& st, const Options& o, pmeng_output& out, std::string& why);
+#endif
+
+} // namespace pme

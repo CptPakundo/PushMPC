@@ -1,0 +1,937 @@
+# mpv.yml: the native mpv route, its Windows-on-Arm build and the NVIDIA kernels, one workflow (input only: '' = the native route as
+# below, arm64 = the Windows on Arm build, nvl = just the NVIDIA kernels; release.yml calls it with each). Header of each part:
+#
+# ==== native route (was mpv-native.yml)
+# The native mpv route: FFmpeg 9.1 + vf_pushmpc + mpv 0.42 built on the runners, the engine module
+# (pushmpc_engine), and headless checks (routes/mpv/tests/run-tests.sh):
+#   linux    ubuntu-24.04: Vulkan-Headers, libplacebo, FFmpeg (+ fruc_vulkan), mpv; engine_test; ffmpeg CPU / 10-bit /
+#            Vulkan (lavapipe, copy fallback) / pass-through; mpv encode mode, lavfi graph, display-resample on vo=null;
+#            the portable folder as an artifact
+#   windows  windows-2022: engine + stub pushcore with MSVC, engine_test (D3D11 on WARP); FFmpeg (D3D11VA, Vulkan) and
+#            mpv in MSYS2 UCRT64; the same checks plus D3D11 frames into the stub pushcore; the portable mpv folder
+#   macos    dispatch only (input macos=true): engine + FFmpeg + mpv, CPU checks
+# ccache and the prefixes are cached, so a run that only touches the filter rebuilds one object file.
+#
+# ==== arm64-* jobs (was mpv-native-arm64.yml)
+# PushMPC's own mpv for Windows on Arm (Snapdragon X with Adreno, NVIDIA N1X / RTX Spark), built and tested on the
+# hosted windows-11-arm runner:
+#   nvl-fatbin  ubuntu-24.04: the NVIDIA engine's CUDA kernels (nvcc, build time only) and the GPU cut guard (Slang, pinned)
+#               as fatbins; cached by their sources, so CUDA is installed only when the kernels change
+#   pmml-winarm64 ubuntu-24.04: pmml's graphs and ONNX Runtime's C API headers (pinned) for the ml engine (PushFlow through
+#               pmml: the QNN EP on Snapdragon's NPU / Adreno GPU)
+#   windows     windows-11-arm: the engine module with MSVC ARM64 (CPU engine, the portable GPU engine for Adreno's Vulkan
+#               driver, NVIDIA's engine for RTX Spark; no pushcore: x64 only), engine_test; FFmpeg 9.1 + vf_pushmpc and
+#               mpv 0.42 in MSYS2 CLANGARM64 (routes/mpv/ci/build-unix.sh msys2-arm64); the portable folder; the headless
+#               checks (run-tests.sh: CPU engine, and Vulkan frames on Mesa's lavapipe for arm64), the ARM64 engine routes
+#               (software and D3D11 frames into the portable GPU engine, NVIDIA's engine refusing cleanly without a GPU),
+#               every binary ARM64, Setup's entry point (install, playback through its config, uninstall) and its OS check
+# No hosted runner has Adreno or an NVIDIA GPU: tests/arm64-mpv-manual.ps1 is the tester's script for real hardware.
+# release.yml calls this workflow (artifact mpvnative-windows-arm64: the portable folder, a release asset).
+#
+# ==== nvl-kernels job (was nvl-kernels.yml)
+# The Linux NVIDIA engine's GPU code as prebuilt fatbins (architecture-neutral device code: SASS for SM 75 / 86 / 89 /
+# 120 + PTX): nvl_kernels.fatbin (the colour, warp and HUD Lock kernels), nvl_hudlock.fatbin (HUD Lock's kernels with
+# --fmad=false, the exact module the engine prefers) and nvl_guard_sc.fatbin / nvl_guard_fm.fatbin (the cut
+# guard's HLSL through Slang). Built once with the pinned CUDA toolkit's nvcc and Slang (build time only, never shipped
+# to users) and cached by their sources, so the release job (manylinux container, no nvcc) and the mpv-native checks
+# link the same kernels into the VapourSynth plugin, the hook's NVIDIA sidecar and pushmpc-nvvfx-selftest.
+# Artifact: nvl-kernels (the four fatbins).
+name: mpv
+
+on:
+  push:
+    paths: ['routes/mpv/**', 'tests/contract/**', 'tests/data/**', 'tests/*.h', 'tests/support/**', 'cmake/test_data.cmake', 'tests/e2e/**', 'tests/unit/**', 'engine/include/pushmpc/pm_names*', 'engine/include/pushmpc/pm_players.h', 'engine/include/pushmpc/pm_components.h', 'engine/include/pushmpc/pushcore_abi.h', 'engine/include/pushmpc/abi_rules.h', 'engine/include/pushmpc/hud_*.h', 'engines/**', 'routes/vapoursynth/src/**', 'routes/vapoursynth/stub/**', 'pmml/**', '.github/actions/test-clips/**', '.github/actions/apt/**', '.github/workflows/mpv.yml', 'scripts/ci/mpv/**', 'scripts/ml-runtime-pin.json', 'scripts/pushmpc-install.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/runtime-pins.json', 'scripts/nvidia-vfx-*', '.github/workflows/pmml.yml']
+    branches: ['**']
+  # release.yml builds the release's native hook, mpv and the Plex proxy through this workflow (artifacts
+  # mpvnative-hook-<runner>, mpvnative-windows, plexnative)
+  workflow_call:
+    inputs:
+      release:
+        description: 'a release build (release.yml): also the Plex for Mac bundle (artifact plexmac)'
+        type: boolean
+        default: true
+      tests:
+        description: 'run the test suites (release.yml: false, builds + one smoke test per artifact; push and dispatch always test)'
+        type: boolean
+        default: true
+      part:
+        description: 'release.yml: "release" = what its build and linux jobs take (Windows mpv, the hook, the Plex proxy); "extra" = what only its publish job takes (the AppImage, Plex for Mac); empty = everything'
+        type: string
+        default: ''
+      only:
+        description: "'' = the native route (part / tests / release apply); arm64 = the Windows on Arm build; nvl = just the NVIDIA kernels (release.yml)"
+        type: string
+        default: ''
+      fresh:
+        description: 'a tag build: no build output and no FFmpeg build tree from the cache, everything compiled fresh'
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "'' = the native route; arm64 = the Windows on Arm build; nvl = just the NVIDIA kernels"
+        default: ''
+      macos:
+        description: 'also run the macOS job'
+        type: boolean
+        default: false
+      plex_linux:
+        description: 'also run the Plex on Linux Flatpak job (Flathub installs; the tarball job runs on every push)'
+        type: boolean
+        default: false
+      plex_macos:
+        description: 'also run the Plex for Mac job (build, install into both apps, self-test, launch)'
+        type: boolean
+        default: false
+
+concurrency:
+  # never cancelled midway: its jobs fill the FFmpeg / mpv caches (a newer run waits, an older waiting one is dropped)
+  # (release.yml calls this workflow four times: part release, part extra, only arm64, only nvl: one group each)
+  group: mpv-${{ github.workflow }}-${{ github.ref }}-${{ inputs.part }}-${{ inputs.only }}
+  cancel-in-progress: false
+
+# Caches are keyed by what goes into them (pins, build scripts, our FFmpeg filter sources), not by run: a build with
+# the same inputs restores the previous output and skips the build; each cache is saved right after its build.
+
+env:
+  CUDA_PKG_VERSION: '12-8'
+
+jobs:
+  changes:   # which parts this event touches (schema/ci.json through schema/ci.js): each job below runs only when it would have as its own workflow
+    if: github.event_name == 'push' && github.workflow == 'mpv'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      native: ${{ steps.c.outputs.native }}
+      arm64: ${{ steps.c.outputs.arm64 }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: c
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: node schema/ci.js pick mpv
+
+  linux:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && inputs.only == '' && (inputs.part != 'release') }}   # release.yml: part extra (the AppImage is a release asset)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      PREFIX: /home/runner/pm-prefix
+      SRC: /home/runner/pm-src
+      CCACHE_DIR: /home/runner/pm-ccache
+      CCACHE_MAXSIZE: 2G
+    steps:
+      - uses: actions/checkout@v4
+      - { uses: ./.github/actions/toolchain, with: { tools: ubuntu } }
+      - { name: "Packages", uses: ./.github/actions/apt, with: { packages: build-essential nasm pkg-config meson ninja-build cmake ccache glslang-tools spirv-headers libvulkan-dev mesa-vulkan-drivers vulkan-tools libshaderc-dev glslang-dev libass-dev liblua5.2-dev libx11-dev libxext-dev libxrandr-dev libxpresent-dev libxss-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libdrm-dev zlib1g-dev python3-jinja2 bc squashfs-tools patchelf } }
+      - uses: actions/cache/restore@v4
+        id: build-cache
+        with:
+          path: &linux-path |
+            /home/runner/pm-ccache
+            /home/runner/pm-src
+            /home/runner/pm-prefix
+          key: mpvnative-linux-${{ hashFiles('routes/mpv/pins.json', 'routes/mpv/ci/build-unix.sh') }}-built
+          restore-keys: mpvnative-linux-${{ hashFiles('routes/mpv/pins.json', 'routes/mpv/ci/build-unix.sh') }}-
+      - name: Build Vulkan-Headers, libplacebo, FFmpeg + vf_pushmpc, mpv
+        timeout-minutes: 60
+        run: . ./scripts/ci/mpv/linux-build-vulkan-headers.sh
+      - uses: actions/cache/save@v4
+        if: steps.build-cache.outputs.cache-hit != 'true'
+        with:
+          path: *linux-path
+          key: mpvnative-linux-${{ hashFiles('routes/mpv/pins.json', 'routes/mpv/ci/build-unix.sh') }}-built
+      - name: Engine module and engine_test
+        run: . ./scripts/ci/mpv/linux-engine-module-test.sh
+      - name: Public clip (pinned)
+        run: . ./scripts/ci/mpv/linux-public-clip-pinned.sh
+      - id: clips
+        if: ${{ format('{0}', inputs.tests) != 'false' }}
+        timeout-minutes: 20
+        uses: ./.github/actions/test-clips
+      - name: Headless checks
+        if: ${{ format('{0}', inputs.tests) != 'false' }}   # release.yml: build + the AppImage smoke test
+        timeout-minutes: 15
+        env: { PM_TEST_CLIPS: '${{ steps.clips.outputs.dir }}' }
+        run: . ./scripts/ci/mpv/linux-headless-checks.sh
+      # HUD Lock's option on the Vulkan engine (vulkan_backend.cpp: key hud_lock, else the HudLock setting, Auto): the
+      # engine log's open line says what was asked ("HUD Lock: on" / "off"; "(not running: ...)" while this engine build
+      # has no HUD Lock SPIR-V checked in)
+      - name: HUD Lock option on the Vulkan engine (extra=hud_lock=1 / 0 on lavapipe)
+        if: ${{ format('{0}', inputs.tests) != 'false' }}
+        timeout-minutes: 5
+        run: . ./scripts/ci/mpv/linux-hud-lock-option.sh
+      - name: Portable folder (mpv + FFmpeg with vf_pushmpc + engine)
+        if: always()
+        run: . ./scripts/ci/mpv/linux-portable-folder-mpv.sh
+      - name: AppImage (and a check that it plays through vf_pushmpc)
+        timeout-minutes: 10
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: . ./scripts/ci/mpv/linux-appimage-check-plays.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mpvnative-linux
+          path: |
+            ${{ runner.temp }}/PushMPC-mpv-linux
+            ${{ runner.temp }}/appimage
+            ${{ runner.temp }}/t/*.log
+            ${{ runner.temp }}/t/*.txt
+            ${{ runner.temp }}/t/*.png
+          retention-days: 7
+      # the release asset (release.yml publishes it as PushMPC-mpv-linux-x86_64-<version>.AppImage)
+      - uses: actions/upload-artifact@v4
+        with: { name: mpvnative-appimage, path: '${{ runner.temp }}/appimage/*.AppImage', if-no-files-found: error, retention-days: 7 }
+
+  windows:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && inputs.only == '' && (inputs.part != 'extra') }}
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - { uses: ./.github/actions/toolchain, with: { tools: msvc2022, prompt: x64 } }
+      - name: Engine module, stub pushcore and engine_test (MSVC, D3D11 on WARP)
+        shell: pwsh
+        run: . ./scripts/ci/mpv/windows-engine-module-stub.ps1
+      - uses: ./.github/actions/msys2
+        with: { set: mpv }
+      - uses: actions/cache/restore@v4
+        id: build-cache
+        with:
+          path: &windows-path |
+            ${{ runner.temp }}/pm-ccache
+            ${{ runner.temp }}/pm-src
+            ${{ runner.temp }}/pm-prefix
+          key: mpvnative-win-${{ hashFiles('routes/mpv/pins.json', 'routes/mpv/ci/build-unix.sh') }}-built
+          restore-keys: mpvnative-win-${{ hashFiles('routes/mpv/pins.json', 'routes/mpv/ci/build-unix.sh') }}-
+      - name: Build FFmpeg + vf_pushmpc and mpv (MSYS2 UCRT64)
+        shell: msys2 {0}
+        timeout-minutes: 80
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/pm-ccache
+          CCACHE_MAXSIZE: 2G
+        run: . ./scripts/ci/mpv/windows-build-ffmpeg-vf.sh
+      # right after the build, so a later failure or a cancel does not lose it
+      - uses: actions/cache/save@v4
+        if: steps.build-cache.outputs.cache-hit != 'true'
+        with:
+          path: *windows-path
+          key: mpvnative-win-${{ hashFiles('routes/mpv/pins.json', 'routes/mpv/ci/build-unix.sh') }}-built
+      - name: Portable mpv folder (mpv + our FFmpeg + engine + MinGW runtime DLLs)
+        shell: msys2 {0}
+        run: . ./scripts/ci/mpv/windows-portable-mpv-folder.sh
+      - id: clips
+        if: ${{ format('{0}', inputs.tests) != 'false' }}
+        timeout-minutes: 20
+        uses: ./.github/actions/test-clips
+      - name: Headless checks
+        if: ${{ format('{0}', inputs.tests) != 'false' }}
+        shell: msys2 {0}
+        timeout-minutes: 20
+        env: { PM_TEST_CLIPS: '${{ steps.clips.outputs.dir }}' }
+        run: . ./scripts/ci/mpv/windows-headless-checks.sh
+      - name: D3D11 zero-copy filter path on WARP (harness, stub pushcore)
+        if: ${{ format('{0}', inputs.tests) != 'false' }}
+        shell: msys2 {0}
+        timeout-minutes: 5
+        run: . ./scripts/ci/mpv/windows-d3d11-zero-copy.sh
+      - name: Setup's entry point (pushmpc-native.ps1) into a temporary folder
+        shell: pwsh
+        timeout-minutes: 10
+        run: . ./scripts/ci/mpv/windows-setup-entry-point.ps1
+      - name: mpv on a window (d3d11 on WARP, hwupload -> pushmpc -> d3d11 interop), best effort
+        if: ${{ format('{0}', inputs.tests) != 'false' }}
+        shell: msys2 {0}
+        continue-on-error: true
+        timeout-minutes: 5
+        run: . ./scripts/ci/mpv/windows-mpv-window-d3d11.sh
+      # pushmpc.lua's player-start re-check (Windows): with a route installed (the three marker files) and Setup's script
+      # in place, opening a player starts `pushmpc-install.ps1 recheck -InstallDir <base>` hidden. A stand-in script in a
+      # temporary LOCALAPPDATA writes a sentinel; the log must say "route re-check started".
+      - name: pushmpc.lua starts the route re-check when a player opens
+        if: ${{ format('{0}', inputs.tests) != 'false' }}
+        shell: pwsh
+        timeout-minutes: 5
+        run: . ./scripts/ci/mpv/windows-pushmpc-lua-starts.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mpvnative-windows
+          path: |
+            ${{ runner.temp }}/PushMPC-mpv-windows
+            ${{ runner.temp }}/t/*.log
+            ${{ runner.temp }}/t/*.txt
+          retention-days: 7
+
+  macos:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && inputs.only == '' && (github.event_name == 'workflow_dispatch' && inputs.macos) }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      PREFIX: /Users/runner/pm-prefix
+      SRC: /Users/runner/pm-src
+      CCACHE_DIR: /Users/runner/pm-ccache
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: brew install nasm pkgconf meson ninja ccache glslang shaderc spirv-headers molten-vk vulkan-loader libass luajit || true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /Users/runner/pm-ccache
+            /Users/runner/pm-src
+            /Users/runner/pm-prefix
+          key: mpvnative-mac-${{ hashFiles('routes/mpv/pins.json', 'routes/mpv/ci/build-unix.sh') }}-${{ github.run_id }}
+          restore-keys: mpvnative-mac-${{ hashFiles('routes/mpv/pins.json', 'routes/mpv/ci/build-unix.sh') }}-
+      - name: Build
+        timeout-minutes: 60
+        run: bash routes/mpv/ci/build-unix.sh "$PREFIX" "$SRC" macos
+      - id: clips
+        timeout-minutes: 20
+        uses: ./.github/actions/test-clips
+      - name: Engine and checks
+        timeout-minutes: 15
+        env: { PM_TEST_CLIPS: '${{ steps.clips.outputs.dir }}' }
+        run: . ./scripts/ci/mpv/macos-engine-checks.sh
+
+  # (b) the runtime hook into an EXISTING mpv: one private libavfilter per FFmpeg branch (6.0 .. 9.1) and architecture,
+  # picked at run time by the system's avfilter_version(); then the distros' own mpv: Ubuntu 24.04 (FFmpeg 6.1),
+  # Debian 13 (7.1), Arch (current).
+  #
+  # The builds below depend only on the pins and the filter sources: hook-cache looks their output up first (one
+  # entry per architecture) and when both are there the builds are skipped and the hook job restores them instead.
+  # A tag build (fresh) always builds them.
+  hook-cache:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && inputs.only == '' && (inputs.part != 'extra') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      # plex-linux (dispatch only) takes the build artifacts themselves
+      hit: ${{ steps.x64.outputs.cache-hit == 'true' && steps.arm64.outputs.cache-hit == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.plex_linux) && inputs.fresh != true }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            mpvnative
+            routes/mpv
+            engines/gpu
+            engine/include
+            base
+      - name: Key (the pins, the build scripts, the filter sources, the branch list)
+        id: key
+        run: echo "key=mpvnative-hooklibs-out-v2-${{ hashFiles('routes/mpv/pins.json', 'engines/gpu/gpu-pins.json', 'routes/mpv/ci/fetch-commit.sh', 'routes/mpv/ci/ffbuild-cache.sh', 'routes/mpv/hook/build-hook-branch.sh', 'routes/mpv/hook/build-hook.sh', 'routes/mpv/hook/pushmpc_hook_glue.c', 'routes/mpv/ffmpeg/**', 'routes/mpv/ffmpeg/**', 'routes/mpv/include/**', 'routes/mpv/include/**', 'engine/include/pushmpc/pm_names_c.h', 'engine/include/pushmpc/abi_rules.h', 'base/decimal.h', 'base/env.h') }}-n50-n51-snap-n60-n61-n70-n71-n80-n81-n90-n91" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: x64
+        with: { path: '${{ runner.temp }}/hooklibs', key: '${{ steps.key.outputs.key }}-x64', lookup-only: true }
+      - uses: actions/cache/restore@v4
+        id: arm64
+        with: { path: '${{ runner.temp }}/hooklibs', key: '${{ steps.key.outputs.key }}-arm64', lookup-only: true }
+
+  hook-libs:
+    needs: hook-cache
+    # !cancelled() here and in every job below a skipped one (changes runs on a push only): without it GitHub skips the job too
+    if: ${{ !cancelled() && needs.hook-cache.result == 'success' && inputs.only == '' && (needs.hook-cache.outputs.hit != 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        # every pinned tag of each branch (point releases can bump the micro version: 7.1 is 10.4.100, 7.1.5 is
+        # 10.5.100), three groups per architecture: 6 jobs, not 22 (each tag's built tree is cached, so a filter change
+        # only recompiles vf_pushmpc.o and relinks). A branch added here goes into the hook-cache key's list too.
+        group: ['n5.0 n5.1 snapshots n6.0', 'n6.1 n7.0 n7.1', 'n8.0 n8.1 n9.0 n9.1']
+    runs-on: ${{ matrix.runner }}
+    # 60: a build-hook.sh change rebuilds every tag cold (and a timed-out job saves no tree cache, so the next run is cold too)
+    timeout-minutes: 60
+    env:
+      ARCH: ${{ matrix.runner == 'ubuntu-24.04-arm' && 'arm64' || 'x64' }}
+    steps:
+      - uses: actions/checkout@v4
+      - { uses: ./.github/actions/toolchain, with: { tools: ubuntu } }
+      - { name: "Packages", uses: ./.github/actions/apt, with: { packages: build-essential pkg-config patchelf } }
+      - name: Group name and tree cache key
+        id: g
+        run: |
+          g=$(echo "${{ matrix.group }}" | tr -d '.' | tr ' ' '-')
+          echo "name=$g" >> "$GITHUB_OUTPUT"
+          echo "key=mpvnative-ffbuild-hook-$ARCH-$g-${{ hashFiles('routes/mpv/pins.json', 'engines/gpu/gpu-pins.json', 'routes/mpv/hook/build-hook.sh', 'routes/mpv/ci/ffbuild-cache.sh', 'routes/mpv/ffmpeg/**', 'routes/mpv/ffmpeg/**', 'routes/mpv/include/**', 'routes/mpv/include/**', 'engine/include/pushmpc/pm_names_c.h', 'engine/include/pushmpc/abi_rules.h', 'base/decimal.h', 'base/env.h', 'routes/mpv/hook/pushmpc_hook_glue.c') }}" >> "$GITHUB_OUTPUT"
+      # every tag's configured and built tree (ffbuild-cache.sh): the newest entry of this group, whatever changed since
+      - uses: actions/cache/restore@v4
+        if: ${{ !inputs.fresh }}
+        id: trees
+        with:
+          path: ${{ runner.temp }}/ffb
+          key: ${{ steps.g.outputs.key }}
+          restore-keys: mpvnative-ffbuild-hook-${{ env.ARCH }}-${{ steps.g.outputs.name }}-
+      - name: Vulkan-Headers (pinned in gpu-pins.json; Vulkan frames into the engine for FFmpeg 7.1 and newer)
+        run: . ./scripts/ci/mpv/hook-libs-vulkan-headers-pinned.sh
+      - name: Every tag of FFmpeg ${{ matrix.group }} (pinned) and its private libavfilter
+        id: build
+        run: |
+          [ "${{ inputs.fresh }}" = true ] || export FFB_CACHE="$RUNNER_TEMP/ffb"
+          for b in ${{ matrix.group }}; do bash routes/mpv/hook/build-hook-branch.sh "$b" "$RUNNER_TEMP/ffmpeg" "$RUNNER_TEMP/hooklib"; done
+      - uses: actions/cache/save@v4
+        if: ${{ !inputs.fresh && steps.trees.outputs.cache-hit != 'true' && steps.build.outcome == 'success' }}
+        with: { path: '${{ runner.temp }}/ffb', key: '${{ steps.g.outputs.key }}' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hooklib-${{ env.ARCH }}-${{ steps.g.outputs.name }}
+          path: ${{ runner.temp }}/hooklib/*.so
+          retention-days: 7
+
+  hook:
+    needs: [hook-cache, hook-libs]
+    if: ${{ inputs.only == '' && (!cancelled() && needs.hook-cache.result == 'success' && (needs.hook-libs.result == 'success' || (needs.hook-libs.result == 'skipped' && needs.hook-cache.outputs.hit == 'true'))) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    # 60: every distro step is judged even after a red one, and the FFmpeg 7.1.5 leg installs from snapshot.debian.org
+    timeout-minutes: 60
+    env:
+      HOOKLIBS_KEY: ${{ needs.hook-cache.outputs.key }}-${{ matrix.runner == 'ubuntu-24.04-arm' && 'arm64' || 'x64' }}
+    steps:
+      - uses: actions/checkout@v4
+      - { uses: ./.github/actions/apt, with: { packages: mpv libmpv-dev ffmpeg build-essential cmake patchelf glslang-tools pkg-config gdb mesa-vulkan-drivers vulkan-tools } }
+      - name: Packages (the distro mpv and FFmpeg)
+        run: . ./scripts/ci/mpv/hook-packages-distro-mpv.sh
+      - uses: actions/download-artifact@v4
+        if: needs.hook-libs.result == 'success'
+        with:
+          pattern: hooklib-${{ matrix.runner == 'ubuntu-24.04-arm' && 'arm64' || 'x64' }}-*
+          path: ${{ runner.temp }}/hooklibs
+      - uses: actions/cache/save@v4
+        if: needs.hook-libs.result == 'success'
+        with: { path: '${{ runner.temp }}/hooklibs', key: '${{ env.HOOKLIBS_KEY }}' }
+      - uses: actions/cache/restore@v4
+        if: needs.hook-libs.result != 'success'
+        with: { path: '${{ runner.temp }}/hooklibs', key: '${{ env.HOOKLIBS_KEY }}', fail-on-cache-miss: true }
+      - name: The hook and the engine module
+        id: hookdir
+        run: . ./scripts/ci/mpv/hook-engine-module.sh
+      - name: Ubuntu 24.04's mpv (FFmpeg 6.1)
+        run: . ./scripts/ci/mpv/hook-ubuntu-24-04.sh
+      - name: The engines Auto picks in the hook (software frames; the Vulkan engine on lavapipe)
+        if: ${{ !inputs.release }}
+        run: sh routes/mpv/hook/test-hook-engines.sh "$RUNNER_TEMP/hook" "$RUNNER_TEMP/t-engines"
+      - name: Setup's entry point (pushmpc-native.sh) in a fake HOME
+        run: sh routes/mpv/install/test-install.sh "$RUNNER_TEMP/hook" "$RUNNER_TEMP/t-install"
+      # the distro steps below are judged each on its own (!cancelled(): one red step does not skip the others), but
+      # only when the hook folder above was made. Each checks which libavfilter build the hook kept (test-hook-layout.sh).
+      - name: Debian 13's mpv (FFmpeg 7.1.6 or newer; the link layout with the cfg fields)
+        if: ${{ !cancelled() && steps.hookdir.outcome == 'success' && format('{0}', inputs.tests) != 'false' }}
+        timeout-minutes: 15
+        run: . ./scripts/ci/mpv/hook-debian-13-mpv.sh
+      - name: Debian 13 at FFmpeg 7.1.5 (snapshot.debian.org; the link layout without the cfg fields)
+        if: ${{ !cancelled() && steps.hookdir.outcome == 'success' && format('{0}', inputs.tests) != 'false' }}
+        # a release build never waits on snapshot.debian.org: there (if run with tests on) the leg cannot fail the job;
+        # push and dispatch (inputs.release unset) keep it blocking
+        continue-on-error: ${{ inputs.release == true }}
+        timeout-minutes: 20
+        run: . ./scripts/ci/mpv/hook-debian-13-ffmpeg.sh
+      - name: Debian 12's mpv (FFmpeg 5.1, libavfilter 8)
+        if: ${{ !cancelled() && steps.hookdir.outcome == 'success' && format('{0}', inputs.tests) != 'false' }}
+        timeout-minutes: 15
+        run: . ./scripts/ci/mpv/hook-debian-12-mpv.sh
+      - name: Arch's mpv (current FFmpeg)
+        if: ${{ !cancelled() && steps.hookdir.outcome == 'success' && matrix.runner == 'ubuntu-24.04' && format('{0}', inputs.tests) != 'false' }}
+        timeout-minutes: 15
+        run: . ./scripts/ci/mpv/hook-arch-mpv-current.sh
+      - name: Arch's mpv with Vulkan frames (FFV1 Vulkan decoding on lavapipe, gpu-next under Xvfb) into the zero-copy engine
+        if: ${{ !cancelled() && steps.hookdir.outcome == 'success' && matrix.runner == 'ubuntu-24.04' && !inputs.release }}
+        timeout-minutes: 15
+        run: . ./scripts/ci/mpv/hook-arch-mpv-vulkan.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mpvnative-hook-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/hook
+            ${{ runner.temp }}/t-*/*.log
+          retention-days: 7
+
+  # the Linux NVIDIA engine's kernels (was nvl-kernels.yml: nvcc + Slang, cached by source, artifact nvl-kernels); only = nvl is release.yml's call
+  nvl-kernels:
+    needs: changes
+    if: ${{ !cancelled() && (inputs.only == 'nvl' || (needs.changes.outputs.native != 'false' && inputs.only == '' && (!inputs.release && inputs.part != 'extra' && format('{0}', inputs.tests) != 'false'))) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: nvl-kernels
+          key: nvl-kernels-${{ env.CUDA_PKG_VERSION }}-${{ hashFiles('engines/nvidia-linux/nvl_kernels.cu', 'engines/nvidia-linux/nvl_colour.h', 'logic/picture/out_yuv.h', 'engines/nvidia-linux/nvl_hudlock.cu', 'engines/nvidia-linux/nvl_hudlock.h', 'engines/nvidia-linux/nvl_hudlock_kernels.cuh', 'engine/include/pushmpc/hud_lock.h', 'engines/nvidia-linux/shaders/**', 'engines/nvidia-linux/shaders/**', 'engines/nvidia-linux/nvl.cmake', 'scripts/slang-pin.json') }}
+      - name: CUDA toolkit (nvcc, NVIDIA's apt repository) and Slang (pinned)
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 15
+        run: . ./scripts/ci/mpv/nvl-kernels-cuda-toolkit-nvcc.sh
+      - name: The fatbins (vsplugin's nvl.cmake rules)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: . ./scripts/ci/mpv/nvl-kernels-fatbins-vsplugin-cmake.sh
+      - name: Check
+        run: ls -la nvl-kernels && test -s nvl-kernels/nvl_kernels.fatbin && test -s nvl-kernels/nvl_hudlock.fatbin && test -s nvl-kernels/nvl_guard_sc.fatbin && test -s nvl-kernels/nvl_guard_fm.fatbin
+      - uses: actions/upload-artifact@v4
+        with: { name: nvl-kernels, path: nvl-kernels/, if-no-files-found: error, retention-days: 7 }
+
+  # the hook's sidecar engines on the runner: libpushmpc_engine_nvl.so (no NVIDIA GPU here: it must load, refuse with
+  # the reason and leave the next engine to run; the self-test helper refuses too) and libpushmpc_engine_ml.so (PushFlow
+  # through pmml: ncnn on lavapipe and ONNX Runtime's WebGPU EP, the runtime installed by setup.sh's own pmml step), each
+  # in Ubuntu's mpv through the hook; Auto's ml-versus-Vulkan choice. A real NVIDIA GPU: not on hosted runners.
+  hook-sidecars:
+    if: ${{ inputs.only == '' && (!cancelled() && needs.nvl-kernels.result == 'success' && !inputs.release && inputs.part != 'extra' && format('{0}', inputs.tests) != 'false' && needs.hook-cache.result == 'success' && (needs.hook-libs.result == 'success' || (needs.hook-libs.result == 'skipped' && needs.hook-cache.outputs.hit == 'true'))) }}
+    needs: [hook-cache, hook-libs, nvl-kernels]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      MESA_SHADER_CACHE_DISABLE: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - { uses: ./.github/actions/apt, with: { packages: mpv libmpv-dev ffmpeg build-essential cmake glslang-tools pkg-config mesa-vulkan-drivers vulkan-tools python3-venv } }
+      - name: Packages
+        run: . ./scripts/ci/mpv/hook-sidecars-packages.sh
+      - uses: actions/download-artifact@v4
+        if: needs.hook-libs.result == 'success'
+        with: { pattern: hooklib-x64-*, path: '${{ runner.temp }}/hooklibs' }
+      - uses: actions/cache/restore@v4   # hook-libs skipped (its output cached): the libraries the hook job took
+        if: needs.hook-libs.result != 'success'
+        with: { path: '${{ runner.temp }}/hooklibs', key: '${{ needs.hook-cache.outputs.key }}-x64', fail-on-cache-miss: true }
+      - uses: actions/download-artifact@v4
+        with: { name: nvl-kernels, path: nvl-kernels }
+      - uses: actions/cache@v4
+        with:
+          path: ~/pmml-dl
+          key: hook-sidecars-pmml-${{ hashFiles('scripts/ml-runtime-pin.json', 'integrations/linux/setup.sh') }}
+      - name: The pmml runtime's headers, ncnn (prebuilt, Vulkan) and pmml's graphs
+        run: . ./scripts/ci/mpv/hook-sidecars-pmml-runtime-headers.sh
+      - name: The engine and its sidecars (NVIDIA with the prebuilt kernels, PushFlow with pmml + ncnn)
+        run: . ./scripts/ci/mpv/hook-sidecars-engine-nvidia-prebuilt.sh
+      - name: "PushFlow runtime through setup.sh (a Radeon without ROCm: ONNX Runtime + WebGPU EP, ncnn, models)"
+        env:
+          PUSHMPC_TEST_GPU: '1002:744c:AMD Radeon RX 7900 XTX'
+          PUSHMPC_TEST_UNAME: Linux
+          PUSHMPC_NO_AUTOBENCH: '1'
+        run: . ./scripts/ci/mpv/hook-sidecars-pushflow-runtime-setup.sh
+      - name: The sidecars in Ubuntu's mpv through the hook
+        env:
+          PUSHMPC_NO_AUTOBENCH: '1'
+        run: sh routes/mpv/hook/test-hook-engines.sh "$RUNNER_TEMP/hook" "$RUNNER_TEMP/t-sidecars" --sidecars "$PMML_RT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hook-sidecars-logs
+          path: |
+            ${{ runner.temp }}/t-sidecars
+            /tmp/*.txt
+            /tmp/cfg.log
+          retention-days: 7
+
+  # Plex HTPC / Plex for Windows: their libmpv-2.dll imports FFmpeg 5.x DLLs (avfilter-8.dll ...). A proxy avfilter-8.dll
+  # (exports forwarded to the renamed original) adds vf_pushmpc from a matching FFmpeg 5.x build; no libmpv swap.
+  # One job: the FFmpeg 5.x builds (output cached by its inputs; a hit skips MSYS2 and the build), the engine, the
+  # component and its tests.
+  plex:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && inputs.only == '' && (inputs.part != 'extra') }}
+    runs-on: windows-2025
+    # 150 / 120 (step): a build-plex-libs.sh change re-keys every tree (cfgv), so each tag configures again under MSYS2
+    timeout-minutes: 150
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@v4
+      - { uses: ./.github/actions/toolchain, with: { tools: msvc } }
+      # the builds' output depends only on these (every FFmpeg tree is pinned by commit)
+      - name: Output key
+        shell: bash
+        run: echo "PLEXLIBS_KEY=mpvnative-plexlibs-out-v2-${{ hashFiles('routes/mpv/pins.json', 'routes/mpv/ci/fetch-commit.sh', 'routes/mpv/ci/ffbuild-cache.sh', 'routes/mpv/plex/**', 'routes/mpv/plex/**', 'routes/mpv/ffmpeg/**', 'routes/mpv/ffmpeg/**', 'routes/mpv/include/**', 'routes/mpv/include/**', 'engine/include/pushmpc/pm_names_c.h', 'engine/include/pushmpc/abi_rules.h', 'base/decimal.h', 'base/env.h') }}" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v4
+        if: ${{ !inputs.fresh }}
+        id: out-cache
+        with: { path: '${{ runner.temp }}/plexlibs', key: '${{ env.PLEXLIBS_KEY }}' }
+      - uses: ./.github/actions/msys2
+        if: steps.out-cache.outputs.cache-hit != 'true'
+        with: { set: plex }
+      # every tag's configured and built tree (ffbuild-cache.sh): the newest entry, whatever changed since; a filter
+      # change then recompiles vf_pushmpc.o and relinks per tag instead of configuring and building each tag
+      - uses: actions/cache/restore@v4
+        if: ${{ steps.out-cache.outputs.cache-hit != 'true' && !inputs.fresh }}
+        id: trees
+        with:
+          path: ${{ runner.temp }}/ffb
+          key: mpvnative-ffbuild-plex-${{ hashFiles('routes/mpv/pins.json', 'routes/mpv/ci/ffbuild-cache.sh', 'routes/mpv/plex/**', 'routes/mpv/plex/**', 'routes/mpv/ffmpeg/**', 'routes/mpv/ffmpeg/**', 'routes/mpv/include/**', 'routes/mpv/include/**', 'engine/include/pushmpc/pm_names_c.h', 'engine/include/pushmpc/abi_rules.h', 'base/decimal.h', 'base/env.h') }}
+          restore-keys: mpvnative-ffbuild-plex-
+      - name: FFmpeg 5.0 / 5.1 builds (every pinned tag) and the proxy avfilter-8.dll
+        id: plexbuild
+        if: steps.out-cache.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        timeout-minutes: 120
+        run: |
+          R=$(cygpath -u "$RUNNER_TEMP")
+          [ "${{ inputs.fresh }}" = true ] || export FFB_CACHE="$R/ffb"
+          bash routes/mpv/plex/build-plex-libs.sh "$R/ffmpeg5" "$R/plexlibs"
+      # right after the build: a later cancel keeps them
+      - uses: actions/cache/save@v4
+        if: ${{ steps.plexbuild.outcome == 'success' && !inputs.fresh }}
+        with: { path: '${{ runner.temp }}/plexlibs', key: '${{ env.PLEXLIBS_KEY }}' }
+      - uses: actions/cache/save@v4
+        if: ${{ steps.plexbuild.outcome == 'success' && steps.trees.outputs.cache-hit != 'true' && !inputs.fresh }}
+        with:
+          path: ${{ runner.temp }}/ffb
+          key: mpvnative-ffbuild-plex-${{ hashFiles('routes/mpv/pins.json', 'routes/mpv/ci/ffbuild-cache.sh', 'routes/mpv/plex/**', 'routes/mpv/plex/**', 'routes/mpv/ffmpeg/**', 'routes/mpv/ffmpeg/**', 'routes/mpv/include/**', 'routes/mpv/include/**', 'engine/include/pushmpc/pm_names_c.h', 'engine/include/pushmpc/abi_rules.h', 'base/decimal.h', 'base/env.h') }}
+      - name: Engine module (MSVC) next to the proxy
+        run: . ./scripts/ci/mpv/plex-engine-module-msvc.ps1
+      # what release.yml stages as Setup's plexnative component (Setup self-tests it on the user's Plex)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plexnative
+          path: ${{ runner.temp }}/plexlibs/
+          retention-days: 7
+      - name: Plex HTPC and Plex for Windows (winget)
+        if: ${{ format('{0}', inputs.tests) != 'false' }}
+        timeout-minutes: 20
+        run: . ./scripts/ci/mpv/plex-htpc-windows-winget.ps1
+      - name: Proxy install, self-test through Plex's own libmpv, uninstall bit-exact (Windows PowerShell 5.1 and PowerShell 7)
+        if: ${{ format('{0}', inputs.tests) != 'false' }}
+        timeout-minutes: 20
+        run: . ./scripts/ci/mpv/plex-proxy-install-self.ps1
+
+  # Plex desktop / HTPC on Linux (Flathub): Plex bundles libmpv + FFmpeg 5.x (libavfilter.so.8); pushmpc_preload.so via
+  # `flatpak override --env=LD_PRELOAD` adds vf_pushmpc. Self-test inside the sandbox with Plex's own libmpv.
+  plex-linux:
+    if: ${{ !cancelled() && needs.hook-libs.result == 'success' && inputs.only == '' && (github.event_name == 'workflow_dispatch' && inputs.plex_linux) }}
+    needs: hook-libs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hooklib-x64-*
+          path: ${{ runner.temp }}/hooklibs
+      - { uses: ./.github/actions/apt, with: { packages: libmpv-dev } }
+      - name: The preload, the engine (Debian 12 build), the self-test host
+        run: . ./scripts/ci/mpv/plex-linux-preload-engine-debian.sh
+      - { uses: ./.github/actions/apt, timeout-minutes: 25, with: { packages: flatpak xvfb xauth } }
+      - name: Flathub Plex (tv.plex.PlexDesktop, tv.plex.PlexHTPC)
+        timeout-minutes: 25
+        run: . ./scripts/ci/mpv/plex-linux-flathub-tv-plexdesktop.sh
+      - name: Install (self-test through Plex's libmpv in its sandbox), status, uninstall bit-exact
+        timeout-minutes: 15
+        run: . ./scripts/ci/mpv/plex-linux-install-self-test.sh
+
+  # Plex HTPC / Plex desktop as plain files (the tarball target): Plex ships no Linux tarball any more (its downloads
+  # list Windows and macOS only), so the distros' packages (the AUR's) unpack Plex's own Snap into a folder. The same
+  # here: `snap download` + unsquashfs, a Plex.sh where the Snap has none, then pushmpc-plex-linux.sh --target tarball:
+  # the self-test through Plex's libmpv with the preload (x2), status, uninstall bit-exact (folder and fake HOME).
+  plex-linux-tarball:
+    if: ${{ inputs.only == '' && (!cancelled() && !inputs.release && inputs.part != 'extra' && format('{0}', inputs.tests) != 'false' && needs.hook-cache.result == 'success' && (needs.hook-libs.result == 'success' || (needs.hook-libs.result == 'skipped' && needs.hook-cache.outputs.hit == 'true'))) }}
+    needs: [hook-cache, hook-libs]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        if: needs.hook-libs.result == 'success'
+        with:
+          pattern: hooklib-x64-*
+          path: ${{ runner.temp }}/hooklibs
+      - uses: actions/cache/restore@v4   # hook-libs skipped (its output cached): the libraries the hook job took
+        if: needs.hook-libs.result != 'success'
+        with: { path: '${{ runner.temp }}/hooklibs', key: '${{ needs.hook-cache.outputs.key }}-x64', fail-on-cache-miss: true }
+      - { uses: ./.github/actions/apt, with: { packages: libmpv-dev } }
+      - name: The preload, the engine (Debian 12 build), the self-test host
+        run: . ./scripts/ci/mpv/plex-linux-preload-engine-debian.sh
+      - name: Plex's Snaps unpacked into folders (the AUR's route)
+        timeout-minutes: 10
+        run: . ./scripts/ci/mpv/plex-linux-tarball-snaps-unpacked-folders.sh
+      - name: Install (self-test through Plex's libmpv with the preload), status, uninstall bit-exact
+        timeout-minutes: 10
+        run: . ./scripts/ci/mpv/plex-linux-tarball-install-self-test.sh
+
+  # Plex for Mac / Plex HTPC for Mac: hardened runtime with disable-library-validation, FFmpeg 5.x as separate universal
+  # dylibs (libavfilter.8.dylib = 8.29.100). Proxy libavfilter.8.dylib in Contents/Frameworks; self-test through Plex's
+  # libmpv, a real launch of the modified app, uninstall bit-exact. Dispatch only (plex_macos input).
+  #
+  # release.yml (tests off): the bundle is cached under a hash of everything it is built from. plexmac-cache looks it up
+  # on Linux and, on a hit, hands it on as the plexmac artifact: no macOS runner at all. On a miss plex-macos builds it
+  # (the FFmpeg build folders cached per snapshot, ffbuild-cache.sh) and saves it. A tag build (fresh) always builds it.
+  plexmac-cache:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && inputs.only == '' && (inputs.part != 'release' && (inputs.release || (github.event_name == 'workflow_dispatch' && inputs.plex_macos))) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      hit: ${{ steps.lookup.outputs.cache-hit == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            mpvnative
+            routes/mpv
+            vsplugin
+            routes/vapoursynth
+            engines
+            engine/include
+            engine/include
+            routes/dshow/src
+            routes/dshow/src
+            logic
+            base
+            schema
+            platform
+            cmake
+            vlcplugin
+            routes/vlc
+            app/components
+            integrations/iina
+          persist-credentials: false
+      - name: Key (everything the bundle is built from)
+        id: key
+        run: echo "key=mpvnative-plexmac-out-v2-${{ hashFiles('routes/mpv/pins.json', 'routes/mpv/ci/fetch-commit.sh', 'routes/mpv/ci/ffbuild-cache.sh', 'routes/mpv/ci/SOURCES.txt', 'app/components/**', 'routes/mpv/plex-mac/**', 'routes/mpv/plex-mac/**', 'routes/mpv/ffmpeg/**', 'routes/mpv/ffmpeg/**', 'routes/mpv/include/**', 'routes/mpv/include/**', 'routes/mpv/engine/**', 'routes/mpv/engine/**', 'routes/mpv/hook/libmpv_host.c', 'routes/mpv/install/pushmpc-plex-mac.sh', 'engines/**', 'engines/**', 'routes/vapoursynth/third_party/pushfps-portable/**', 'routes/vapoursynth/third_party/pushfps-portable/**', 'routes/vapoursynth/third_party/nis/**', 'routes/vapoursynth/third_party/nis/**', 'routes/vapoursynth/src/**', 'routes/vapoursynth/src/**', 'routes/vapoursynth/stub/**', 'routes/vapoursynth/stub/**', 'engine/include/**', 'engine/include/**', 'routes/dshow/src/*.h', 'routes/dshow/src/*.h', 'logic/**', 'base/**', 'schema/**', 'platform/**', 'cmake/**', 'routes/vlc/**', 'routes/vlc/**', 'integrations/iina/**', 'routes/mpv/install/pushmpc-mac-players.sh') }}" >> "$GITHUB_OUTPUT"
+      # only with tests off (a test run always builds and tests on macOS) and never for a tag build
+      - uses: actions/cache/restore@v4
+        if: ${{ format('{0}', inputs.tests) == 'false' && !inputs.fresh }}
+        id: lookup
+        with: { path: plexmac-out, key: '${{ steps.key.outputs.key }}', enableCrossOsArchive: true }
+      - uses: actions/upload-artifact@v4
+        if: steps.lookup.outputs.cache-hit == 'true'
+        with: { name: plexmac, path: plexmac-out/, if-no-files-found: error, retention-days: 7 }
+
+  plex-macos:
+    needs: plexmac-cache
+    if: ${{ !cancelled() && inputs.only == '' && (needs.plexmac-cache.result == 'success' && needs.plexmac-cache.outputs.hit != 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # release.yml: macOS 15 only (its bundle is the release's); Intel: MoltenVK on an Intel Mac
+        runner: ${{ fromJSON(format('{0}', inputs.tests) != 'false' && '["macos-15", "macos-26", "macos-15-intel"]' || '["macos-15"]') }}   # macOS 15: no VideoToolbox interpolator in the VM; macOS 26: low-latency interpolation
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - { uses: ./.github/actions/toolchain, if: "matrix.runner == 'macos-15'", with: { tools: xcode } }   # the bundle's runner
+      - uses: actions/cache/restore@v4
+        if: ${{ !inputs.fresh }}
+        id: trees
+        with:
+          path: ${{ runner.temp }}/ffb
+          key: mpvnative-ffbuild-mac-${{ hashFiles('routes/mpv/pins.json', 'routes/mpv/ci/ffbuild-cache.sh', 'routes/mpv/plex-mac/**', 'routes/mpv/plex-mac/**', 'routes/mpv/ffmpeg/**', 'routes/mpv/ffmpeg/**', 'routes/mpv/include/**', 'routes/mpv/include/**', 'engine/include/pushmpc/pm_names_c.h', 'engine/include/pushmpc/abi_rules.h', 'base/decimal.h', 'base/env.h') }}
+          restore-keys: mpvnative-ffbuild-mac-
+      - name: Build the Mac pieces (8.29.100 filter build, proxy, engine, self-test host)
+        id: build
+        run: |
+          [ "${{ inputs.fresh }}" = true ] || export FFB_CACHE="$RUNNER_TEMP/ffb"
+          # ONNX Runtime's headers first: the engine's ml engine (VFG-EMA ahead of VideoToolbox, P830) and the VLC content library
+          python3 -I pmml/scripts/fetch_runtime.py --pin scripts/ml-runtime-pin.json --platform osx-arm64 --out "$RUNNER_TEMP/ortpin" --cache "$RUNNER_TEMP/ort-dl" --flavors core --headers >/dev/null 2>&1 && [ -f "$RUNNER_TEMP/ortpin/ort/core/include/onnxruntime_c_api.h" ] && export PUSHMPC_ORT_INCLUDE="$RUNNER_TEMP/ortpin/ort/core/include" || echo "::warning::ONNX Runtime headers not fetched: the engine builds without the ml engine and the VLC content library without the image model"
+          bash routes/mpv/plex-mac/build-plex-mac.sh "$RUNNER_TEMP/ffmpeg5" "$RUNNER_TEMP/plexmac"
+          # IINA and VLC (the plugin, the VLC module with FSR) into the same Mac bundle: the release's copy comes from macos-15
+          if [ "${{ matrix.runner }}" = macos-15 ]; then
+            bash routes/mpv/plex-mac/build-mac-extras.sh "$RUNNER_TEMP/plexmac"
+          fi
+          rm -rf plexmac-out && cp -R "$RUNNER_TEMP/plexmac" plexmac-out
+      - uses: actions/cache/save@v4
+        if: ${{ !inputs.fresh && steps.trees.outputs.cache-hit != 'true' && matrix.runner == 'macos-15' }}
+        with:
+          path: ${{ runner.temp }}/ffb
+          key: mpvnative-ffbuild-mac-${{ hashFiles('routes/mpv/pins.json', 'routes/mpv/ci/ffbuild-cache.sh', 'routes/mpv/plex-mac/**', 'routes/mpv/plex-mac/**', 'routes/mpv/ffmpeg/**', 'routes/mpv/ffmpeg/**', 'routes/mpv/include/**', 'routes/mpv/include/**', 'engine/include/pushmpc/pm_names_c.h', 'engine/include/pushmpc/abi_rules.h', 'base/decimal.h', 'base/env.h') }}
+      # the bundle for plexmac-cache (Linux restores it; the path is relative so it is the same on both OSes)
+      - uses: actions/cache/save@v4
+        if: ${{ !inputs.fresh && matrix.runner == 'macos-15' }}
+        with: { path: plexmac-out, key: '${{ needs.plexmac-cache.outputs.key }}', enableCrossOsArchive: true }
+      - name: Plex for Mac and Plex HTPC for Mac (plex.tv downloads)
+        if: ${{ format('{0}', inputs.tests) != 'false' }}   # release.yml: build only (the tests run on push and dispatch)
+        run: . ./scripts/ci/mpv/plex-macos-mac-htpc-tv.sh
+      - name: Install, self-test, launch the modified app, uninstall bit-exact
+        if: ${{ format('{0}', inputs.tests) != 'false' }}
+        timeout-minutes: 20
+        run: . ./scripts/ci/mpv/plex-macos-install-self-test.sh
+      # the release's Plex for Mac bundle (release.yml: pushmpc-plex-mac-<version>.tar.gz; the Homebrew formula's
+      # plex-mac resource): what was just tested on this runner
+      - uses: actions/upload-artifact@v4
+        if: matrix.runner == 'macos-15'
+        with: { name: plexmac, path: '${{ runner.temp }}/plexmac/', if-no-files-found: error, retention-days: 7 }
+
+  # Players with their own libmpv (mpv.net, MPC-QT, Jellyfin Desktop, Stremio): scripts/pushmpc-libmpv.ps1 swaps in
+  # PushMPC's libmpv (the forwarder in the player's folder, PushMPC's mpv build behind it), self-tests it there, and
+  # restores each player bit-exact. Each player's own release; mpv.net is started for real on WARP, the others (OpenGL
+  # players: no OpenGL on hosted runners) through their own folder's libmpv in a host.
+  libmpv-players:
+    needs: windows
+    if: ${{ !cancelled() && needs.windows.result == 'success' && inputs.only == '' && (inputs.part != 'extra' && format('{0}', inputs.tests) != 'false') }}
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults: { run: { shell: pwsh } }
+    env: { GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: mpvnative-windows, path: '${{ runner.temp }}/mpvwin' }
+      - name: PushMPC's mpv where Setup puts it, and the players (their own releases)
+        timeout-minutes: 15
+        run: . ./scripts/ci/mpv/libmpv-players-pushmpc-mpv-where.ps1
+      - name: Swap (self-test in each player's folder), play through it, restore bit-exact (Windows PowerShell 5.1 and PowerShell 7)
+        timeout-minutes: 20
+        run: . ./scripts/ci/mpv/libmpv-players-swap-self-test.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: libmpv-players-logs, path: "${{ runner.temp }}/*.log\n${{ runner.temp }}/players.txt", retention-days: 7 }
+
+  # ---- Windows on Arm (was mpv-native-arm64.yml; artifact mpvnative-windows-arm64) ----
+  arm64-nvl-fatbin:
+    needs: changes
+    if: ${{ !cancelled() && (inputs.only == 'arm64' || needs.changes.outputs.arm64 == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CUDA_PKG_VERSION: '12-8'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: fatbin
+          key: nvl-fatbin-${{ hashFiles('engines/nvidia-linux/nvl_kernels.cu', 'engines/nvidia-linux/nvl_colour.h', 'logic/picture/out_yuv.h', 'engines/nvidia-linux/nvl_hudlock.cu', 'engines/nvidia-linux/nvl_hudlock.h', 'engines/nvidia-linux/nvl_hudlock_kernels.cuh', 'engine/include/pushmpc/hud_lock.h', 'engines/nvidia-linux/shaders/**', 'engines/nvidia-linux/shaders/**', 'engines/nvidia-linux/nvl.cmake', 'scripts/slang-pin.json') }}
+      - name: CUDA toolkit (nvcc, NVIDIA's apt repository; build time only) and Slang (pinned)
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 12
+        run: . ./scripts/ci/mpv/arm64-nvl-fatbin-cuda-toolkit-nvcc.sh
+      - name: Kernels and cut guard fatbins (the -gencode list of nvl.cmake)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: . ./scripts/ci/mpv/arm64-nvl-fatbin-kernels-cut-guard.sh
+      - run: ls -la fatbin
+      - uses: actions/upload-artifact@v4
+        with: { name: nvl-fatbin-winarm64, path: fatbin, retention-days: 7, if-no-files-found: error }
+
+  # G15: PushFlow through pmml in the ARM64 engine (the QNN EP on Snapdragon): pmml's graphs (make_graphs.py, plain ONNX,
+  # the same on every platform) for the portable folder, and ONNX Runtime's C API headers by their pin for the build
+  arm64-pmml:
+    needs: changes
+    if: ${{ !cancelled() && (inputs.only == 'arm64' || needs.changes.outputs.arm64 == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Graphs and ONNX Runtime headers (pinned)
+        run: . ./scripts/ci/mpv/arm64-pmml-graphs-onnx-runtime.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: pmml-winarm64, path: out, retention-days: 7, if-no-files-found: error }
+
+  # O4: PushFlow's network as int8 for the Hexagon NPU, quantised and accuracy-gated on x86_64 (pmml.yml, part qdq); the passing
+  # networks go into the portable folder (pmml-qdq/). A failure there leaves them out (the fp16 NPU path stays)
+  arm64-qdq:
+    needs: changes
+    if: ${{ !cancelled() && (inputs.only == 'arm64' || needs.changes.outputs.arm64 == 'true') }}
+    uses: ./.github/workflows/pmml.yml
+    with: { part: qdq }
+
+  arm64-windows:
+    needs: [changes, arm64-nvl-fatbin, arm64-pmml, arm64-qdq]
+    if: ${{ !cancelled() && (inputs.only == 'arm64' || needs.changes.outputs.arm64 == 'true') && needs.arm64-nvl-fatbin.result == 'success' && needs.arm64-pmml.result == 'success' }}
+    runs-on: windows-11-arm
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - { uses: ./.github/actions/toolchain, with: { tools: msvc } }
+      - uses: actions/download-artifact@v4
+        with: { name: nvl-fatbin-winarm64, path: '${{ runner.temp }}/fatbin' }
+      - uses: actions/download-artifact@v4
+        with: { name: pmml-winarm64, path: '${{ runner.temp }}/pmml' }
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { name: pmml-qdq, path: '${{ runner.temp }}/pmml-qdq' }
+      - name: Engine module, stub pushcore and engine_test (MSVC ARM64, D3D11 on WARP)
+        shell: pwsh
+        run: . ./scripts/ci/mpv/arm64-windows-engine-module-stub.ps1
+      - uses: ./.github/actions/msys2
+        with: { set: mpv-arm64 }
+      - name: ccache, and Mesa's lavapipe for arm64 (pinned package; test driver only)
+        shell: msys2 {0}
+        run: . ./scripts/ci/mpv/arm64-windows-ccache-mesa-lavapipe.sh
+      # the Vulkan loader ignores VK_DRIVER_FILES / VK_ICD_FILENAMES in an elevated process (a hosted runner is one), so
+      # the exports below alone left it with no driver (VK_ERROR_INCOMPATIBLE_DRIVER in run 45934374176 although
+      # lvp_icd.aarch64.json was there): register lavapipe in this ephemeral VM's HKLM as vsplugin.yml (gpu-* jobs) does on x64
+      - name: Register lavapipe with the Vulkan loader (runner VM only)
+        shell: pwsh
+        run: . ./scripts/ci/mpv/arm64-windows-register-lavapipe-vulkan.ps1
+      # as mpv-native.yml's x64 job: one entry per pins / build script (was one per run, about 150 MB each, which
+      # pushed the 10 GB repository cache into evicting other entries); an older run's entry is the fallback
+      - uses: actions/cache/restore@v4
+        id: build-cache
+        with:
+          path: &arm64-windows-path |
+            ${{ runner.temp }}/pm-ccache
+            ${{ runner.temp }}/pm-src
+            ${{ runner.temp }}/pm-prefix
+          key: mpvnative-winarm64-${{ hashFiles('routes/mpv/pins.json', 'routes/mpv/ci/build-unix.sh') }}-built
+          restore-keys: mpvnative-winarm64-${{ hashFiles('routes/mpv/pins.json', 'routes/mpv/ci/build-unix.sh') }}-
+      - name: Build FFmpeg + vf_pushmpc and mpv (MSYS2 CLANGARM64)
+        shell: msys2 {0}
+        timeout-minutes: 100
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/pm-ccache
+          CCACHE_MAXSIZE: 2G
+        run: . ./scripts/ci/mpv/arm64-windows-build-ffmpeg-vf.sh
+      - uses: actions/cache/save@v4
+        if: steps.build-cache.outputs.cache-hit != 'true'
+        with:
+          path: *arm64-windows-path
+          key: mpvnative-winarm64-${{ hashFiles('routes/mpv/pins.json', 'routes/mpv/ci/build-unix.sh') }}-built
+      - name: Portable mpv folder (mpv + our FFmpeg + engine + the CLANGARM64 runtime DLLs they import)
+        shell: msys2 {0}
+        run: . ./scripts/ci/mpv/arm64-windows-portable-mpv-folder.sh
+      - name: Every binary is ARM64 (no emulated x64 piece)
+        shell: pwsh
+        run: . ./scripts/ci/mpv/arm64-windows-binary-no-emulated.ps1
+      - id: clips
+        timeout-minutes: 20
+        uses: ./.github/actions/test-clips
+      - name: Headless checks (CPU engine; Vulkan frames on lavapipe)
+        shell: msys2 {0}
+        timeout-minutes: 30
+        env: { PM_TEST_CLIPS: '${{ steps.clips.outputs.dir }}' }
+        run: . ./scripts/ci/mpv/arm64-windows-headless-checks-cpu.sh
+      - name: The ARM64 engine routes (Auto; portable GPU engine on software and D3D11 frames; NVIDIA's engine without a GPU)
+        if: success() || failure()
+        shell: msys2 {0}
+        timeout-minutes: 15
+        run: . ./scripts/ci/mpv/arm64-windows-engine-routes-auto.sh
+      # G15: PushFlow through pmml on Windows on Arm: Setup's pinned fetch of ONNX Runtime + the QNN EP for win-arm64, the
+      # QNN EP registering with ONNX Runtime in an ARM64 process (pmml_cli list; no Hexagon / Adreno on the runner, so it
+      # reports no NPU / GPU device), and the ml engine's refusals: Auto without a measurement goes on to the next engine,
+      # backend=ml without the PushFlow models refuses with the reason (the video passes through)
+      - name: PushFlow through pmml (QNN EP registration on ARM64, the ml engine's refusals)
+        if: success() || failure()
+        shell: pwsh
+        timeout-minutes: 15
+        run: . ./scripts/ci/mpv/arm64-windows-pushflow-pmml-qnn.ps1
+      - name: Setup's entry point (pushmpc-native.ps1) into a temporary folder; Setup's OS check; the NVIDIA runtime pin
+        if: success() || failure()
+        shell: pwsh
+        timeout-minutes: 10
+        run: . ./scripts/ci/mpv/arm64-windows-setup-entry-point.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mpvnative-windows-arm64
+          path: ${{ runner.temp }}/PushMPC-mpv-windows-arm64/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mpvnative-windows-arm64-logs
+          path: |
+            ${{ runner.temp }}/t/*.log
+            ${{ runner.temp }}/t/*.txt
+          retention-days: 7

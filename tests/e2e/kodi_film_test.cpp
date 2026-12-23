@@ -1,0 +1,151 @@
+// kodi_film_test (Windows): a film through the Kodi add-on's own sources (routes/kodi/src) on the stand-in of Kodi's API (tests/kodistub) and the Vulkan engine: decoded
+// pictures go in as FFmpeg's decoder hands them over, and what Kodi would show is read out of its frame buffers, with its time.
+//   Film grain removal: the same film with it and without gives the same pictures at the same times, byte for byte while the film is clean (start, a seek, a gap, a pause,
+// a cut, held drawings, the end); the drawn truth set (tests/support/grain_scene.h) through the decoder, also where nothing else is asked of the engine; an engine
+// that cannot says so.
+//   --tool: kodi_film_test <width> <height> <bits> <grain> <x>: the truth set in another size; kodi_film_test hash: the outputs' hashes without removal, to hold two builds side by side
+#include "../../routes/kodi/src/adapter.h"
+#include "../../platform/store/setting_seed.h"
+#include "../support/grain_film.h"
+#include "../support/grain_scene.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <algorithm>
+#include <tuple>
+
+using namespace pmkodi; namespace gs = grain_scene;
+
+static int fails = 0, checks = 0;
+#define CHECK(c, ...) do { ++checks; if (!(c)) { std::printf("FAIL: " __VA_ARGS__); std::printf("\n"); fails++; } } while (0)
+
+namespace {
+constexpr double kFps = 1;   // slow enough that no PC is late for it, whatever else it does: a late film gives made pictures up
+constexpr int64_t kStep = int64_t(1e6 / kFps);
+
+struct Shown { int64_t pts; bool real; std::vector<uint8_t> luma, colour; uint64_t hash; bool operator==(const Shown& o) const { return pts == o.pts && real == o.real && hash == o.hash; } };
+uint64_t Hash(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) { uint64_t h = 14695981039346656037ull; for (const auto* v : { &a, &b }) for (const uint8_t x : *v) h = (h ^ x) * 1099511628211ull; return h; }
+
+std::vector<uint8_t> given;   // Kodi's frame buffer
+bool Give(VIDEOCODEC_PICTURE& p) { given.assign(p.decodedDataSize, 0); p.decodedData = given.data(); return true; }
+
+bool Set(bool on) { return pm::test::SeedSetting(ks::kRow_grainRemoval, on ? L"On" : L"Off"); }
+
+// the add-on with one film open, as Kodi has it: the plan at its open, then a decoder that takes its engine. x: the multiplier (1: nothing is added)
+struct Film {
+    int w, h, bits; InputSys in; CodecSys sys; kodi::addon::CInstanceVideoCodec kodi{ {} }; AVFormatContext* fmt = avformat_alloc_context(); AVFrame *frame = av_frame_alloc(), *sw = av_frame_alloc(); std::vector<Shown> out; int refused = 0;
+    Film(int W, int H, int bits_, int x, const char* engine = "GPU") : w(W), h(H), bits(bits_)
+    {
+        kodi::addon::CInstanceVideoCodec::give = Give;
+        AVStream* st = avformat_new_stream(fmt, nullptr); AVCodecParameters* p = st->codecpar;
+        p->codec_type = AVMEDIA_TYPE_VIDEO; p->codec_id = AV_CODEC_ID_H264; p->format = bits > 8 ? AV_PIX_FMT_YUV420P10LE : AV_PIX_FMT_YUV420P; p->width = w; p->height = h; p->color_range = AVCOL_RANGE_MPEG;
+        st->avg_frame_rate = { int(kFps), 1 };
+        in.settings.saved[ks::kKodi_kodiEngine.row] = engine[0] == 'G' ? Value(ks::kKodi_kodiEngine, "GPU") : Value(ks::kKodi_kodiEngine, "CPU");
+        in.settings.saved[ks::kKodi_smoother.row] = x > 1 ? x : Value(ks::kKodi_smoother, "Off");
+        in.settings.saved[ks::kKodi_hudLock.row] = Value(ks::kKodi_hudLock, "Off");   // it counts on the card without a wait, so its pictures would not be the same in two runs
+        in.file.fmt = fmt; in.file.videoIndex = 0; in.plan.decode = true; in.plan.fps = kFps; in.plan.bits = bits; PlanScreen(&in, w, h);
+        PlanPrepare(&in); sys.in = &in; sys.kodi = &kodi; if (in.plan.engine) EngineOpen(&sys);
+    }
+    ~Film() { PicsClose(&sys); IoClose(&sys); in.file.fmt = nullptr; av_frame_free(&frame); av_frame_free(&sw); avformat_free_context(fmt); }
+    size_t bytes() const { return bits > 8 ? 2 : 1; }
+    // the truth set's strengths in the place of measured ones: the stage opened as the decoder opens it (frames.cpp GrainOn)
+    void Pin(const gs::Scene& scene)
+    {
+        pm::grain::Wish wish = Eng(&sys)->Grain(); if (!wish.on) return;
+        sys.frames.grainFor = { true, wish.strength, w, h, bits }; wish.levels.emplace(); gs::Scene::levels(scene.grain(), wish.levels->data()); const pmk::VkPick on = pmk::VkOf();
+        pmvs::gpu::OpenGrainStage(sys.frames.grain, uint32_t(w), uint32_t(h), pm::grain::StorageOf(uint32_t(bits)), wish, on.device, on.allowCpu);
+    }
+    void Take()
+    {
+        for (Out o; QueueTake(&sys, o);) {
+            VIDEOCODEC_PICTURE p; if (Emit(&sys, p, o) != VC_PICTURE) { ++refused; continue; }
+            Shown s{ p.pts, o.slot.real, {}, {}, 0 };
+            if (p.videoFormat == VIDEOCODEC_FORMAT_P010) {   // Kodi 22's 10 bits: the high ones, the colour's two in turn
+                for (int i = 0; i < kPlanes; ++i) for (int y = 0; y < (i ? h / 2 : h); ++y) for (int x = 0; x < (i ? w / 2 : w); ++x) {
+                    const uint16_t v = uint16_t(reinterpret_cast<const uint16_t*>(p.decodedData + p.planeOffsets[i ? 1 : 0] + size_t(y) * p.stride[i ? 1 : 0])[i ? 2 * x + i - 1 : x] >> 6);
+                    auto& to = i ? s.colour : s.luma; to.push_back(uint8_t(v)); to.push_back(uint8_t(v >> 8)); }
+            } else for (int i = 0; i < kPlanes; ++i) { const size_t row = size_t(i ? w / 2 : w) * bytes(); auto& to = i ? s.colour : s.luma;
+                for (int y = 0; y < (i ? h / 2 : h); ++y) { const uint8_t* from = p.decodedData + p.planeOffsets[i] + size_t(y) * p.stride[i]; to.insert(to.end(), from, from + row); } }
+            s.hash = Hash(s.luma, s.colour); out.push_back(std::move(s)); }
+    }
+    // luma: rows as long as the picture is wide; the colour is its own in every picture
+    void Next(const uint8_t* luma, int colour, int64_t pts)
+    {
+        av_frame_unref(frame); frame->format = bits > 8 ? AV_PIX_FMT_YUV420P10LE : AV_PIX_FMT_YUV420P; frame->width = w; frame->height = h; av_frame_get_buffer(frame, 0);
+        for (int y = 0; y < h; ++y) std::memcpy(frame->data[0] + ptrdiff_t(y) * frame->linesize[0], luma + size_t(y) * size_t(w) * bytes(), size_t(w) * bytes());
+        for (int i = 1; i < 3; ++i) for (int y = 0; y < h / 2; ++y) { uint8_t* row = frame->data[i] + ptrdiff_t(y) * frame->linesize[i];
+            for (int x = 0; x < w / 2; ++x) { const int v = 100 + (x / 8 + y / 8 + colour * 3 + i) % 50; if (bits > 8) reinterpret_cast<uint16_t*>(row)[x] = uint16_t(v * 4); else row[x] = uint8_t(v); } }
+        frame->pts = frame->best_effort_timestamp = pts; OnFrame(&sys, frame, sw); Take();
+    }
+    void End() { while (LastFrame(&sys)) Take(); Take(); }
+};
+
+std::vector<uint8_t> Clean(int drawn, int w, int h, bool other) { std::vector<uint8_t> v(size_t(w) * h); for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) { const double l = grain_film::Luma(drawn, x, y); v[size_t(y) * w + x] = uint8_t((other ? 250 - l : l) + 0.5); } return v; }
+
+// one clean film with everything in it that breaks its run; each picture is told by its time. A seek drops the pictures that wait: one, and with removal two
+constexpr int64_t kSought = 40 * kStep;
+std::vector<Shown> Play(bool on, int x, int& refused, std::string& said)
+{
+    constexpr int W = 640, H = 368; CHECK(Set(on), "store GrainRemoval"); Film f(W, H, 8, x); if (!Eng(&f.sys) || !Eng(&f.sys)->IsGpu()) { said = "no Vulkan engine"; return {}; }
+    int64_t t = 0; const auto run = [&](int from, int n, bool other = false, int held = 1) { for (int i = 0; i < n; ++i, t += kStep) f.Next(Clean((from + i / held) % grain_film::kDrawn, W, H, other).data(), i / held, t); };
+    run(0, 6);                                   // the start
+    run(6, 4, true);                             // a cut
+    Flush(&f.sys); t = kSought; run(20, 5);      // a seek
+    t += 20 * kStep; run(3, 4);                  // a gap in the times, nobody sought
+    PlanSpeed(&f.in, 0); Sleep(300); PlanSpeed(&f.in, 1000); run(7, 4);   // a pause
+    run(12, 9, false, 3);                        // drawings held for three pictures
+    f.End(); refused += f.refused; said = f.sys.frames.grain.front.line(); return std::move(f.out);
+}
+void SameFilm()
+{
+    for (const int x : { 1, 2, 4 }) {
+        // without removal, with it, and once more without: on a full PC the engine's made pictures may change over in the middle of a process, removal or not (as in vlc_film_test.cpp)
+        int refused = 0; std::string off, on, again; auto a = Play(false, x, refused, off); if (a.empty()) { std::printf("skipped: %s\n", off.c_str()); CHECK(!pm_env("PM_REQUIRE_GPU"), "a Vulkan engine is required here"); return; }
+        auto b = Play(true, x, refused, on); bool steady = a == Play(false, x, refused, again);
+        for (int n = 0; n < 3 && !steady; ++n) { a = Play(false, x, refused, off); b = Play(true, x, refused, on); steady = a == Play(false, x, refused, again); }
+        if (!steady) { std::printf("  the engine's own pictures did not stay the same: the made ones are compared by their times\n"); for (auto* v : { &a, &b }) for (Shown& s : *v) if (!s.real) s.hash = 0; }
+        const auto sought = [](const std::vector<Shown>& v) { return std::find_if(v.begin(), v.end(), [](const Shown& s) { return s.pts >= kSought; }); }; const auto as = sought(a), bs = sought(b);
+        const bool head = as - a.cbegin() == bs - b.cbegin() + x && std::equal(b.cbegin(), bs, a.cbegin()), tail = std::equal(as, a.cend(), bs, b.cend()); const int real = int(std::count_if(b.begin(), b.end(), [](const Shown& s) { return s.real; }));
+        std::printf("  x%d: %zu pictures without removal, %zu with it (%s); up to the seek %s, behind it %s\n", x, a.size(), b.size(), on.c_str(), head ? "the same" : "NOT the same", tail ? "the same" : "NOT the same");
+        CHECK(off == "grain removal: off" && on == "grain removal: on, strength 0.50", "x%d: the setting reaches the decoder: '%s', '%s'", x, off.c_str(), on.c_str());
+        CHECK(head && tail && !refused, "x%d: a clean film keeps its pictures, times and bytes: %zu and %zu pictures, %d refused", x, a.size(), b.size(), refused);
+        CHECK(x > 1 || (real == 30 && b.size() == 30), "x1: %d of 32 pictures, the two before the seek dropped", real);
+    }
+}
+
+gs::Judge Truth(const gs::Scene& scene, int x, int threads, std::string& said)
+{
+    Set(true); _putenv_s("PUSHMPC_DEDUP", "0");   // each picture for itself: the set's first shot stands still, and its pictures would count as one drawing
+    const int bits = pm::grain::SampleBytes(scene.store()) == 2 ? 10 : 8; Film f(scene.width(), scene.height(), bits, x); gs::Judge judge(scene, threads);
+    if (!Eng(&f.sys) || !Eng(&f.sys)->IsGpu()) { said = "no Vulkan engine"; return judge; }
+    for (int i = 0; i < gs::Scene::pictures(); ++i) { if (!i) f.Pin(scene); f.Next(static_cast<const uint8_t*>(scene.drawn(i)), i, i * kStep); if (!i) CHECK(f.sys.frames.grain.later() == 1, "the stage stays as it was pinned: %s", f.sys.frames.grain.front.line().c_str()); }
+    f.End(); int made = 0, late = 0; int64_t before = -1;
+    for (const Shown& s : f.out) { late += s.pts <= before; before = s.pts; if (s.real) judge.take(int(s.pts / kStep), s.luma.data(), size_t(f.w) * f.bytes()); else ++made; }
+    if (late || f.refused || made != (gs::Scene::pictures() - 1) * (x - 1)) said = std::to_string(late) + " out of order, " + std::to_string(f.refused) + " refused, " + std::to_string(made) + " made";
+    return judge;
+}
+void TruthSet()
+{
+    for (const auto& [bits, grain, x, threads] : { std::tuple{ 10u, 5.0, 2, 4 }, std::tuple{ 8u, 5.0, 1, 4 }, std::tuple{ 10u, 0.0, 1, 0 }, std::tuple{ 8u, 0.0, 2, 0 } }) {
+        const gs::Scene scene(768, 512, pm::grain::StorageOf(bits), grain); std::string said; const auto j = Truth(scene, x, threads, said); if (said == "no Vulkan engine") return;
+        std::printf("  through Kodi's decoder, x%d: %s", x, j.text().c_str()); CHECK(j.ok() && said.empty(), "the truth set, %u bit, grain %g, x%d: %s", bits, grain, x, said.c_str()); }
+}
+void Cannot()   // the processor's engine: off, and why
+{
+    Set(true); Film f(320, 192, 8, 2, "CPU"); std::string lines; pmk::TellRoute(*Eng(&f.sys), [&](const std::string& l) { lines += l + "\n"; });
+    CHECK(!Eng(&f.sys)->IsGpu() && !Eng(&f.sys)->Grain().on && lines.find("grain removal: off, the CPU engine has none") != lines.npos, "the CPU engine says that it takes no grain out: %s", lines.c_str());
+}
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc == 6) {
+        const gs::Scene scene(std::atoi(argv[1]), std::atoi(argv[2]), pm::grain::StorageOf(uint32_t(std::atoi(argv[3]))), std::atof(argv[4])); std::string said; const auto j = Truth(scene, std::atoi(argv[5]), 8, said);
+        std::printf("%s%s\n", j.text().c_str(), said.c_str()); return j.ok() && said.empty() ? 0 : 1; }
+    if (argc == 2) { for (const int x : { 1, 2, 4 }) { int refused = 0; std::string said; uint64_t all = 0; const auto a = Play(false, x, refused, said); for (const Shown& s : a) all = (all ^ s.hash ^ uint64_t(s.pts)) * 1099511628211ull; std::printf("HASH kodi x%d %zu pictures %016llx\n", x, a.size(), (unsigned long long)all); } return 0; }
+    SameFilm();
+    TruthSet();
+    Cannot();
+    if (fails) std::printf("kodi_film_test: %d of %d checks FAILED\n", fails, checks); else std::printf("kodi_film_test: all %d checks passed\n", checks);
+    return fails ? 1 : 0;
+}

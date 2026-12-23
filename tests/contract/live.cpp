@@ -1,0 +1,139 @@
+// Module "live": what plays, as the app reads it (logic/status/live.h, platform/os/live_table.h, live_watch.h). The words against the on-screen
+// status's own; then real processes: this program again as a player (--tool live_player), in a data folder of the run's own.
+#include "logic_test.h"
+#include "logic/status/live.h"
+#include "platform/os/live_show.h"
+#include "platform/os/live_watch.h"
+#include "platform/store/own_root.h"
+#include <atomic>
+#include <thread>
+
+using namespace pm;
+namespace {
+int64_t g_now = 1000;
+live::Facts Playing(int mult, int vsr)
+{
+    live::Facts f;
+    f.gpu.family = kRtx50; f.w = 1920; f.h = 1080; f.outW = 3840; f.outH = 2160; f.fps = 23.976; f.outFps = 23.976 * mult;
+    f.st.fg = mult > 1; f.st.fgMethod = FgMethod::Dlssg; f.st.multiplier = mult; f.st.sr = vsr > 0; f.st.srMethod = Upscaler::Rtx; f.st.srLevel = vsr;
+    return f;
+}
+std::string Join(const std::vector<std::string>& v) { std::string s; for (const auto& x : v) s += (s.empty() ? "" : " | ") + x; return s; }
+#define ROW(ok, name, got) CHECK_MSG(ok, "live: %s: %s", name, std::string(got).c_str())
+}
+
+LOGIC_MODULE(live)
+{
+    std::vector<std::string> put; std::optional<live::Record> r;
+    live::Teller t("mpc-hc64", [&](const std::string& s) { put.push_back(s); r = live::Read(s); }, [] { return g_now; }, [] { return g_now * 1000.0; });
+    t.Say(Playing(3, 4));
+    ROW(r && Join(r->runs) == "3x DLSS Frame Generation | RTX Video Super Resolution level 4 | 24 \u2192 72 fps" && r->video == "1920x1080 \u2192 3840x2160"
+        && r->player == "mpc-hc64", "what runs, in the status's words", r ? Join(r->runs) + " / " + r->video : "none");
+    {   // the same words as the box's headline, part for part
+        OsdHeadIn h; h.st = Playing(3, 4).st; h.srcFps = 23.976; h.outFps = 72;
+        std::string box; for (const auto& s : OsdHeadlineSegments(h, Playing(3, 4).gpu)) box += (box.empty() ? "" : " | ") + live::Plain(OsdSegText(s, false));
+        ROW(r && box == Join(r->runs), "the box's headline says the same", box);
+    }
+    for (int i = 0; i < 1000; ++i) t.Say(Playing(3, 4), OsdWhy::GpuOver);
+    ROW(put.size() == 1 && t.Written() == 1, "the same facts are written once", std::to_string(put.size()));
+    g_now = 2000; t.Say(Playing(2, 4), OsdWhy::GpuOver);
+    ROW(r && r->change == "3x \u2192 2x DLSS Frame Generation" && r->why == "the GPU could not keep up" && r->changed == 2000, "the last change and its reason", r ? r->change + " / " + r->why : "none");
+    g_now = 3000; t.Say(Playing(2, 4));
+    ROW(r && r->changed == 2000 && put.size() == 2, "a change stays until the next one", std::to_string(put.size()));
+    t.Say(Playing(2, 3));
+    ROW(r && r->why.empty() && r->changed == 3000, "a change nobody gave a reason for has none", r ? r->change + " / " + r->why : "none");
+    { live::Facts f; f.off = L"this video is interlaced"; t.Say(f); }
+    ROW(r && r->runs.empty() && r->off == "this video is interlaced", "nothing runs: why", r ? r->off : "none");
+    { const std::string was = put.back(), half = std::string(was).replace(was.find("interlaced"), 10, "interwoven");
+      ROW(!live::Read(half) && !live::Read(was.substr(0, was.size() / 2)) && live::Read(was + "     "), "half a record is none", half); }
+    {   // the facts a pushcore host and an engine without pushcore hand in
+        PushCoreStats run{}; run.fgBackend = PUSHCORE_FG_DLSSG; run.srMethod = PUSHCORE_SR_METHOD_RTX; run.animeSrModel = ~0u;
+        PushCoreOutputInfo out{}; out.width = 3840; out.height = 2160; out.hdrOutput = 1;
+        PushCoreSettings set{}; set.srQuality = 3; run.outputs = 1;
+        t.New(); t.Say(live::CoreFacts(run, out, set, 2, 1920, 1080, 24, false, Playing(2, 0).gpu));
+        ROW(r && Join(r->runs) == "2x DLSS Frame Generation | RTX Video Super Resolution level 3 | 24 \u2192 48 fps | SDR\u2192HDR" && r->change.empty(), "a graph's facts", r ? Join(r->runs) + " / " + r->change : "none");
+        PushCoreStats first = run; first.outputs = 0; first.srMethod = PUSHCORE_SR_METHOD_NONE;   // opened again at 3x, no picture yet
+        const auto say = [&](const PushCoreStats& x, OsdWhy why) { t.Say(live::CoreFacts(x, out, set, 3, 1920, 1080, 24, false, Playing(2, 0).gpu), why); };
+        say(first, OsdWhy::SourceRate);
+        ROW(r && r->change.empty() && r->runs.size() == 3, "a graph before its first picture is no change", r ? Join(r->runs) + " / " + r->change : "none");
+        say(run, OsdWhy::None);
+        ROW(r && r->change == "2x \u2192 3x DLSS Frame Generation" && !r->why.empty(), "its first picture names the change and the reason given before it", r ? r->change + " / " + r->why : "none");
+        t.New(); t.Say(live::EngineFacts("portable-cpu", 1280, 720, 1280, 720, 25, 2));
+        ROW(r && Join(r->runs) == "2x CPU engine | 25 \u2192 50 fps" && r->video == "1280x720", "an engine's facts", r ? Join(r->runs) : "none");
+        const size_t n = put.size(); t.Again(); t.Say(live::EngineFacts("portable-cpu", 1280, 720, 1280, 720, 25, 2));
+        ROW(put.size() == n + 1, "after a stop it is told again", std::to_string(put.size() - n));
+    }
+#ifdef _WIN32
+    const std::wstring was = pm_env_wstr(L"" PM_DATA_DIR_ENV);
+    const std::filesystem::path dir = std::filesystem::path(pm_env_wstr(L"" PM_DATA_DIR_ENV)) / "live_rows";
+    SetEnvironmentVariableW(L"" PM_DATA_DIR_ENV, dir.c_str());
+    wchar_t self[MAX_PATH] = {}; GetModuleFileNameW(nullptr, self, MAX_PATH);
+    struct Player { HANDLE h = nullptr; uint32_t pid = 0; };
+    const auto start = [&](const wchar_t* how) {   // a player that shows one record, then waits; "quit": it ends at once after it, nothing closed
+        Player p; StartHidden(self, std::wstring(L"\"") + self + L"\" --tool live_player " + how, CREATE_NO_WINDOW, true, nullptr, &p.h); p.pid = GetProcessId(p.h); return p; };
+    const auto until = [](auto&& ok) { for (int i = 0; i < 12000 && !ok(); ++i) Sleep(5); return ok(); };
+    const auto files = [&] { int n = 0; std::error_code e; for (std::filesystem::directory_iterator i(live::Folder(), e), end; !e && i != end; ++i) ++n; return n; };
+    std::atomic<int> woken{ 0 };
+    {
+        live::Watch watch([&] { ++woken; });
+        const Player a = start(L"stay"), b = start(L"stay");
+        ROW(until([] { return live::List().size() == 2; }), "two players at once", std::to_string(live::List().size()));
+        const auto l = live::List();
+        ROW(l.size() == 2 && live::Read(l[0].text) && live::Read(l[1].text) && l[0].file == (std::min)(std::to_string(a.pid), std::to_string(b.pid)) + "-0", "each under its process", l.empty() ? "none" : l[0].text);
+        Sleep(100); const int quiet = woken; Sleep(300);
+        ROW(quiet > 0 && woken == quiet, "no signal while nothing changes", std::to_string(quiet) + " then " + std::to_string(woken));
+        TerminateProcess(a.h, 1); WaitForSingleObject(a.h, 5000);
+        ROW(until([&] { return woken > quiet; }) && live::List().size() == 1 && files() == 1, "a killed player's entry goes", std::to_string(live::List().size()) + " listed, " + std::to_string(files()) + " files");
+        {   // a write into a file that stays open wakes the watch too
+            live::Slot s; s.Put("one"); Sleep(200); const int before = woken; s.Put("two");
+            ROW(until([&] { return woken > before; }), "a write wakes the app", std::to_string(woken - before));
+        }
+        TerminateProcess(b.h, 1); WaitForSingleObject(b.h, 5000);
+        const Player q = start(L"quit"); WaitForSingleObject(q.h, 5000);
+        ROW(until([] { return live::List().empty(); }) && files() == 0, "a quick quit leaves nothing", std::to_string(files()));
+        { std::filesystem::create_directories(live::Folder()); if (FILE* f = _wfopen((live::Folder() / "77-0").c_str(), L"wb")) { fputs(put[0].c_str(), f); fclose(f); } }   // a power cut
+        ROW(live::List().empty() && files() == 0, "a file nobody holds is no player", std::to_string(files()));
+        for (const Player& p : { a, b, q }) CloseHandle(p.h);
+    }
+    {   // a reader beside a writer: whole records only
+        live::Slot s; std::atomic<bool> end{ false }; int whole = 0, none = 0, mixed = 0;
+        const auto text = [](int i) { live::Record x; x.player = x.off = x.change = std::string(size_t(50 + 400 * (i % 2)), char('a' + i % 2)); return live::Text(x); };
+        s.Put(text(0));
+        std::thread w([&] { for (int i = 1; !end; ++i) s.Put(text(i)); });
+        for (int i = 0; i < 6000; ++i) for (const auto& x : live::List()) { const auto y = live::Read(x.text); !y ? ++none : y->player == y->change && y->player == y->off ? ++whole : ++mixed; }
+        end = true; w.join();
+        ROW(whole > 3000 && mixed == 0, "a reader beside a writer sees whole records", std::to_string(whole) + " whole, " + std::to_string(none) + " none, " + std::to_string(mixed) + " mixed");
+        printf("live: %d whole, %d none, %d mixed\n", whole, none, mixed);
+    }
+    SetEnvironmentVariableW(L"" PM_DATA_DIR_ENV, was.c_str());
+    std::error_code e; std::filesystem::remove_all(dir, e);
+    {   // a video's start asks for the update check under the one rule; the updater here is a program that ends at once
+        const test::OwnRoot own(L"live");
+        const auto last = [] { return UpdateAsks().last ? std::to_string(UpdateAsks().last) : std::string(); };
+        live::Showing s; const auto video = [&] { s.Stop(); s.Say(Playing(2, 0)); };
+        video(); Sleep(200); ROW(last().empty(), "no updater here: nothing is asked", last());
+        wchar_t sys[MAX_PATH] = {}; GetSystemDirectoryW(sys, MAX_PATH); std::filesystem::copy_file(std::filesystem::path(sys) / "where.exe", UpdaterPath(), e);
+        WriteUpdatePrefs(false, L"Stable"); video(); Sleep(200); ROW(HaveUpdater() && last().empty(), "automatic updates off: nothing is asked", last());
+        WriteUpdatePrefs(true, L"Stable"); video(); ROW(until([&] { return !last().empty(); }), "a video's start asks for the update check", last());
+        const std::string first = last(); video(); Sleep(200); ROW(last() == first, "the same player's next video asks nothing", last());
+    }
+#endif
+}
+
+#ifdef _WIN32
+LOGIC_TOOL(live_player)
+{
+    live::Showing s;
+    s.Say(Playing(2, 0));
+    if (argc > 0 && std::string(argv[argc - 1]) == "quit") TerminateProcess(GetCurrentProcess(), 0);
+    Sleep(20000);   // no row waits longer
+    return 0;
+}
+#endif
+// what plays now, as the app reads it: one line per video
+LOGIC_TOOL(live)
+{
+    (void)argc; (void)argv;
+    for (const auto& x : live::List()) printf("%s %s\n", x.file.c_str(), x.text.substr(0, x.text.find_last_of('}') + 1).c_str());
+    return 0;
+}

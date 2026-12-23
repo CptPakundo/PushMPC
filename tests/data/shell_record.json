@@ -1,0 +1,3 @@
+{"now": 3, "oldest": 1, "records": {
+  "kodi-addon": {"status": "installed", "by": "auto", "why": "", "files": [{"path": "addon.xml", "size": 9, "sha256": "D25DD15FFA051C1232B31A47DAEA9D6A13232BDAF283AF3387AAF2002E6F2430"}, {"path": "conf.json", "size": 13, "sha256": "0E6D51C215EB5D500DD05B4E418B28DD0827D3ABC90D1ACBE4F5808FB93B5A01"}, {"path": "lib/ours.so", "size": 10, "sha256": "3F147B76963E319F4636504CDB13CA918D47020EF9474AF44C40E6C4EB11ED41"}, {"path": "old.txt", "size": 10, "sha256": "2A870438A526EF042277B4D02120982FFA885DBD7D37EBBFD25048AFE174075E"}]}
+}}

@@ -1,0 +1,269 @@
+// pushmpc.Enhance, backend "apple" (macOS on Apple silicon): VideoToolbox frame interpolation and super resolution
+// (engines/apple) behind the same Pipeline as the other backends (schedule.h). Output: the source's format (YUV 4:2:0,
+// same bits, same colour) at k x the rate, at 2x (or 4x) the size with super resolution. Real frames without super
+// resolution are copied unchanged. When this Mac cannot run the configuration, the portable backend takes over.
+// Settings: platform.h (~/.config/pushmpc/settings.ini: Smoother, AppleSuperResolution = auto|off|2|4|editing|artcnn|
+// artcnn32|artcnn16|lowlatency, AppleInterpolation, Content = live|anime (Auto's upscaler order), AppleSrModelDownload =
+// auto|never, AppleTenBit = auto|off, NoiseFilter = off|on with NoiseFilterStrength = subtle|balanced|strong|0..1: VideoToolbox's
+// temporal noise filter), then the plugin arguments (smoother, apple_sr, apple_fi, noise_filter, noise_filter_strength).
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <format>
+#include <map>
+#include <mutex>
+#include <string>
+#include <vector>
+#include "hud_planes.h"   // HUD Lock's setting names (first path to the rule)
+#include "VapourSynth4.h"
+#include "apple_engine.h"
+#include "backend.h"
+#include "platform.h"
+#include "schedule.h"
+#include "vs_content.h"   // Shown
+#include "vslog.h"
+#include "vs_host.h"   // what every host shares
+
+namespace pmvs {
+
+namespace {
+
+// the backend for the Pipeline: Submit runs the engine for one source frame and queues its outputs in order
+struct AppleBackendImpl : Backend<void*> {
+    apple::Engine engine;
+    const Grid* grid = nullptr;   // the pipeline's numbers (Pipeline::GridOf())
+    std::function<const VSFrame*(int64_t s, apple::PlanarView& v)> source;   // its planes in v
+    std::function<void*(int64_t s)> alloc;                 // an output frame (VSFrame*), props copied from source s
+    std::function<apple::PlanarOut(void* f)> planes;
+    std::function<void(void* f)> release;
+    std::function<void(int64_t pts, bool generated, void* f)> tag;
+    const VSAPI* api = nullptr;
+    // the stream's colour from the arguments (pushmpc.lua's user-data, or pushmpc.MpvColour's frame-0 read): mpv's
+    // frames carry no _Transfer / _Primaries / _Matrix, so a frame's own properties only refine it
+    apple::Colour base;
+    int64_t last = -1000000;
+    std::vector<Out<void*>> queue;
+
+    bool CanSubmit() override { return true; }
+    bool Submit(int64_t s, int64_t pts, bool discontinuity, std::string& err) override
+    {
+        apple::PlanarView v;
+        const VSFrame* f = source(s, v);
+        if (!f) { err = "apple: source frame " + std::to_string(s) + " is not available"; return false; }
+        apple::Colour c = base;
+        const FrameCodes own = CodesOf(f, api);
+        if (own.matrix >= 0) c.matrix = own.matrix;
+        if (own.full >= 0) c.fullRange = own.full == 1;
+        const VSMap* p = api->getFramePropertiesRO(f);
+        if (const int64_t x = ArgI(p, api, "_Transfer", kUnspecified); x != kUnspecified) c.transfer = int(x);
+        if (const int64_t x = ArgI(p, api, "_Primaries", kUnspecified); x != kUnspecified) c.primaries = int(x);
+        const bool contiguous = !discontinuity && last == s - 1;
+        const int k = s > 0 ? grid->K(s - 1) : 1;   // the count of the pair ending here
+        std::vector<void*> genFrames;
+        std::vector<apple::PlanarOut> gen;
+        for (int j = 1; j < k; ++j) { void* g = alloc(s); if (!g) { for (void* q : genFrames) release(q); err = "apple: could not allocate an output frame"; return false; } genFrames.push_back(g); gen.push_back(planes(g)); }
+        void* curF = alloc(s);
+        if (!curF) { for (void* q : genFrames) release(q); err = "apple: could not allocate an output frame"; return false; }
+        bool havePair = false;
+        if (!engine.Process(v, c, pts, contiguous, gen, planes(curF), havePair, err)) {
+            for (void* q : genFrames) release(q);
+            release(curF);
+            err = "apple: " + err;
+            return false;
+        }
+        last = s;
+        if (havePair)
+            for (int j = 1; j < k; ++j) {
+                const int64_t gp = grid->Pts(s - 1, j);
+                tag(gp, true, genFrames[size_t(j - 1)]);
+                queue.push_back({ gp, true, genFrames[size_t(j - 1)] });
+            }
+        else for (void* q : genFrames) release(q);
+        tag(pts, false, curF);
+        queue.push_back({ pts, false, curF });
+        return true;
+    }
+    bool Poll(uint32_t, std::vector<Out<void*>>& out, std::string&) override { for (auto& q : queue) out.push_back(q); queue.clear(); return true; }
+    bool Flush(std::string&) override { for (auto& q : queue) Release(q.frame); queue.clear(); engine.Forget(); last = -1000000; return true; }
+    void Release(void* f) override { if (release) release(f); }
+};
+
+struct AInst {
+    pmvs::Shown live;
+    VSNode* node = nullptr;
+    VSVideoInfo vi{}, inVi{};
+    int k = 1;
+    std::mutex lock;
+    Pipeline<void*> pipe;
+    AppleBackendImpl be;
+    Cleaned<void*, apple::PlanarView> clean;   // in front of it: film grain removal
+    std::map<int64_t, SrcMeta> meta;
+    SourceFrames held;
+    uint64_t produced = 0, lastLogged = 0, srcErrors = 0;
+    VSCore* core = nullptr;
+    const VSAPI* api = nullptr;
+    VSFrameContext* fc = nullptr;
+};
+
+void ASetProps(AInst* d, VSFrame* f, int64_t n, int kind) { SetTiming(d->api, d->api->getFramePropertiesRW(f), n, d->pipe.GridOf(), d->meta, d->inVi, kind); }
+
+void ABind(AInst* d)
+{
+    d->clean.source = [d](int64_t s, apple::PlanarView& v) -> bool {
+        const VSFrame* f = Hold(d->held, s, d->api->getFrameFilter(int(s), d->node, d->fc), d->api);
+        if (!f) return false;
+        KeepMeta(d->meta, s, f, d->api);
+        ReadPlanes(f, d->api, v);
+        return true;
+    };
+    d->be.source = [d](int64_t s, apple::PlanarView& v) -> const VSFrame* { return d->clean.Picture(s, v) ? d->held.at(s) : nullptr; };
+    d->be.alloc = [d](int64_t s) -> void* {
+        auto it = d->held.find(s);
+        // props (mpv's _MP_IMAGE and the colour) come from the source frame; the size is the output's
+        return d->api->newVideoFrame(&d->vi.format, d->vi.width, d->vi.height, it != d->held.end() ? it->second : nullptr, d->core);
+    };
+    d->be.planes = [d](void* h) {
+        apple::PlanarOut o;
+        WritePlanes(static_cast<VSFrame*>(h), d->api, o);
+        return o;
+    };
+    d->be.release = [d](void* f) { d->api->freeFrame(static_cast<const VSFrame*>(f)); };
+    d->be.tag = [d](int64_t pts, bool generated, void* f) { ASetProps(d, static_cast<VSFrame*>(f), d->pipe.GridOf().Index(pts), generated ? 1 : 0); };
+}
+
+const VSFrame* VS_CC AGetFrame(int n, int reason, void* inst, void** frameData, VSFrameContext* fc, VSCore* core, const VSAPI* a)
+{
+    auto* d = static_cast<AInst*>(inst);
+    if (reason == arInitial) { RequestFrames(d, d->lock, n, frameData, fc, a); return nullptr; }
+    if (reason == arError) { SourceFailed(d, d->lock, "apple", n, frameData[0]); return nullptr; }
+    if (reason != arAllFramesReady) return nullptr;
+    int64_t requestedFrom, requestedTo; UnpackRange(frameData[0], requestedFrom, requestedTo);
+    std::lock_guard<std::mutex> lk(d->lock);
+    d->core = core; d->api = a; d->fc = fc; d->be.api = a;
+    // the end of an unknown-length stream (mpv), found while playing (eof_guard.h): a clip of that many frames from
+    // here, so the Pipeline clamps to its last frame and its K - 1 generated slots repeat it (K x N outputs); the engine
+    // works pair by pair in Submit and holds nothing back; what waits in front of it for its grain to go is told
+    if (const int64_t end = ScanEnd(a, d->node, fc, requestedFrom, requestedTo); end >= 0 && end < d->pipe.SrcFrames()) {
+        d->pipe.SetEnd(end);
+        if (std::string e; !d->clean.End(end, e)) Log("apple: " + e);
+        Log(std::format("apple: the stream ends after source frame {} ({} outputs)", end - 1, d->pipe.End()));
+    }
+    if (n >= d->pipe.End()) {   // past it: fails, as the source's request did (mpv ends there)
+        d->fc = nullptr;
+        a->setFilterError(PastEnd(n).c_str(), fc);
+        return nullptr;
+    }
+    auto r = d->pipe.Produce(n, requestedFrom, d->clean, 10000);
+    FreeHeld(d->held, a, d->clean.Oldest());
+    d->fc = nullptr;
+    const VSFrame* const out = Answer(r, n, "apple", "apple", fc, core, a, [&](VSFrame* c) { ASetProps(d, c, n, 2); });
+    if (!r.ok) return nullptr;
+    if (++d->produced - d->lastLogged >= 2400) {
+        d->lastLogged = d->produced;
+        const auto& c = d->pipe.Count();
+        const auto& st = d->be.engine.Stat();
+        Log(std::format("apple: {} frames out: {} submitted, {} generated, {} repeated, {} resets; {} pairs, {} scene cuts, {} VideoToolbox calls ({} failed); pair {:.1f} ms; {}",
+            d->produced, c.submitted, c.generated, c.repeats, c.discontinuities, st.pairs, st.cuts, st.vtCalls, st.vtErrors, st.pairMs, d->be.engine.Describe()));
+    }
+    return out;
+}
+
+void VS_CC AFree(void* inst, VSCore*, const VSAPI* a)
+{
+    auto* d = static_cast<AInst*>(inst);
+    {
+        std::lock_guard<std::mutex> lk(d->lock);
+        d->pipe.ClearWith([a](void* f) { a->freeFrame(static_cast<const VSFrame*>(f)); });
+        FreeHeld(d->held, a);
+        const auto& st = d->be.engine.Stat();
+        Log(std::format("apple: instance closed after {} frames ({} pairs, {} scene cuts, {} VideoToolbox calls, {} failed; denoised {}, not denoised {} (no reference) + {} (failed); {})", d->produced, st.pairs, st.cuts, st.vtCalls, st.vtErrors, st.tnfFrames, st.tnfPassed, st.tnfErrors,
+            d->be.engine.Describe()) + "; " + pm::PacingText(d->pipe.Count().pacing));
+    }
+    a->freeNode(d->node);
+    delete d;
+}
+
+} // namespace
+
+// what Auto needs: does this Mac offer a VideoToolbox interpolator (once per process; the log line says what exists)
+bool AppleAvailable(std::string& why)
+{
+    const apple::Caps& c = apple::Probe();
+    static std::once_flag once;
+    std::call_once(once, [&] { Log("apple probe: " + c.detail); });
+    why = c.AnyInterpolation() ? (c.lowLatencyFI ? "VideoToolbox low-latency frame interpolation" : "VideoToolbox frame-rate conversion") : c.detail;
+    return c.AnyInterpolation();
+}
+
+// node: the validated YUV 4:2:0 clip (owned from here on); why: how the backend was chosen
+void AppleCreate(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* a, VSNode* node, const std::string& why)
+{
+    const VSVideoInfo* vi = a->getVideoInfo(node);
+    std::string overrides;
+    const PortableSettings s = PortableSettingsWith([&](const char* n) { return ArgS(in, a, n); }, pm::kRouteCount, &overrides);
+    std::string sr = ReadSetting("AppleSuperResolution"), fi = ReadSetting("AppleInterpolation");
+    if (const std::string v = ArgS(in, a, "apple_sr"); !v.empty()) { sr = v; overrides += " apple_sr=" + v; }
+    if (const std::string v = ArgS(in, a, "apple_fi"); !v.empty()) { fi = v; overrides += " apple_fi=" + v; }
+    if (sr.empty()) sr = "auto";
+    if (fi.empty()) fi = "auto";
+    Log("backend: " + why);   // Enable: EnhanceCreate's gate (off never reaches a backend)
+    int err0 = 0;
+    const double displayHz = a->mapGetFloat(in, "display_fps", 0, &err0);
+    const double srcFps = vi->fpsNum > 0 && vi->fpsDen > 0 ? double(vi->fpsNum) / double(vi->fpsDen) : 23.976;
+    const apple::AppleK ak = apple::DecideAppleK(s.smoother, srcFps, err0 ? 0.0 : displayHz);
+    Log(std::format("apple: {}x{} {}-bit, {}/{} fps, {} frames; display {:.3f} Hz; {}; super resolution {}, interpolator {}{}", vi->width, vi->height, vi->format.bitsPerSample,
+        vi->fpsNum, vi->fpsDen, vi->numFrames, err0 ? 0.0 : displayHz, ak.why, sr, fi, overrides.empty() ? std::string() : "; overridden:" + overrides));
+
+    auto* d = new AInst();
+    d->node = node;
+    d->inVi = *vi;
+    apple::Config c;
+    c.width = vi->width; c.height = vi->height; c.bits = vi->format.bitsPerSample; c.k = ak.k; c.sr = sr; c.fi = fi; c.srcFps = srcFps; c.preset = s.preset;
+    c.colour.fullRange = false;
+    c.hudLock = hudlock::FromTri(s.hudLock);
+    apple::Colour base;   // the arguments (pushmpc.vpy passes mpv's colour), else BT.709 limited until the frames say otherwise
+    {
+        const int64_t am = ArgI(in, a, "matrix", -1), at = ArgI(in, a, "transfer", -1), ap = ArgI(in, a, "primaries", -1), ar = ArgI(in, a, "range", -1);
+        if (am >= 0 && am != 2) base.matrix = int(am);
+        if (at >= 0 && at != 2) base.transfer = int(at);
+        if (ap >= 0 && ap != 2) base.primaries = int(ap);
+        if (ar >= 0) base.fullRange = ar == 0;   // the arguments' range: 0 full, 1 limited
+        c.colour = base;
+        Log(std::format("apple: colour matrix {} transfer {} primaries {} {} range ({})", base.matrix, base.transfer, base.primaries, base.fullRange ? "full" : "limited",
+                        at >= 0 ? "from the arguments" : "no transfer argument: BT.1886 until a frame says otherwise"));
+    }
+    {
+        std::string content = ReadSetting("Content");
+        for (auto& ch : content) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        c.anime = content == "anime";
+        if (const std::string md = ReadSetting("AppleSrModelDownload"); !md.empty()) c.modelDownload = md;
+        if (const std::string tb = ReadSetting("AppleTenBit"); !tb.empty()) c.tenBit = tb;
+        c.denoise = s.noiseFilter; c.denoiseStrength = s.noiseStrength;   // the temporal noise filter
+    }
+    d->be.engine.log = [](const std::string& m) { Log(m); };
+    std::string err, info;
+    if (!d->be.engine.Configure(c, err, info)) {
+        delete d;
+        Log("apple: " + err);
+        if (ak.k <= 1) return PassOn(s, "apple", in, out, core, a, node);
+        return PortableCreate(in, out, core, a, node, why + "; the apple backend cannot run this (" + err + "): portable");
+    }
+    Log("apple: " + info);
+    Log(std::format("HUD Lock: {}", hudlock::ModeName(c.hudLock)));
+    d->node = node = GuardUnknownLength(node, core, a);   // mpv's unknown-length source (eof_guard.h); not on the fallbacks above
+    d->k = std::max(1, ak.k);
+    d->vi = *vi;
+    d->vi.width = d->be.engine.OutWidth(); d->vi.height = d->be.engine.OutHeight();
+    const Rational outFps = SetRate(d->vi, *vi, d->k, d->k);
+    d->pipe.Init(d->k, vi->numFrames, SrcDur100ns(vi->fpsNum, vi->fpsDen));
+    d->pipe.Reset();
+    d->be.grid = &d->pipe.GridOf();   // one count: the engine's phases are set up for it, so a file that changes its rate changes the on-screen rate too
+    d->be.api = a;
+    d->be.base = base;
+    ABind(d);
+    OpenCleaned(d, s, *vi, "apple");
+    Log(std::format("apple: output YUV 4:2:0 {}-bit {}x{} at {}/{} fps (x{})", vi->format.bitsPerSample, d->vi.width, d->vi.height, outFps.num, outFps.den, d->k));
+    Publish(d, "apple", out, AGetFrame, AFree, core, a);
+}
+
+} // namespace pmvs
