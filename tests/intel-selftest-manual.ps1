@@ -4,7 +4,7 @@
   Resolution, Intel VPL frame interpolation and the D3D11 bridge.
 
 .DESCRIPTION
-  Runs pushcore_selftest.exe (from the intel-video CI artifact, next to a pushcore.dll of the same build) against the
+  Runs pushcore_selftest.exe (from the vendor workflow's CI artifact, next to a pushcore.dll of the same build) against the
   installed PushMPC runtime folder and prints one line per check with PASS / FAIL and its numbers. With -Record the
   results are stored in HKCU\Software\PushMPC\SelfTest (as PushMPC itself does once per driver), so the installed
   PushMPC uses them right away. Nothing else on the PC is changed.

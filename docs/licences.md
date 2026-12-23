@@ -9,11 +9,19 @@ them.
 - **[PushFPS](https://github.com/DosukaSOL/PushFPS)** (DosukaSOL and contributors) and
   **[Veyra](https://github.com/Likely7/Veyra-NRVideo)** (Likely7): GPL-3.0-or-later. pushcore is built from PushFPS's
   source with the small patch set in `patches/`; the portable engine uses files of PushFPS's portable core
-  (`vsplugin/third_party/pushfps-portable/`).
+  (`routes/vapoursynth/third_party/pushfps-portable/`).
 - **MPC Video Renderer**'s DirectShow base classes and interface headers: GPL.
-- **VapourSynth** SDK headers: LGPL-2.1 (`vsplugin/third_party/vapoursynth/`).
-- **NVIDIA Image Scaling** 1.0.3: MIT (`vsplugin/third_party/nis/`).
-- **AMD FidelityFX Super Resolution 1** (FidelityFX SDK 1.1.4): MIT (`vsplugin/third_party/fidelityfx-fsr1/`).
+- **YADIF** ("yet another deinterlacing filter", Michael Niedermayer, the original in FFmpeg's `vf_yadif`, LGPL): VLC's
+  module deinterlaces with the YADIF algorithm, written anew for PushMPC from the algorithm (`routes/vlc/src/pm_deint.cpp`,
+  GPL-3.0-or-later); no FFmpeg code is copied. VLC's 2:3 pulldown removal (`routes/vlc/src/pm_ivtc.cpp`) is PushMPC's own. In mpv, the deinterlacing and field matching are
+  mpv's and FFmpeg's own.
+- **[LAV Filters](https://github.com/Nevcairiel/LAVFilters)** (Hendrik Leppkes): the settings interface of LAV Video
+  (`LAVVideoSettings.h`, GPL-2.0-or-later), at the tag `scripts/lav-pin.json` pins. Only this header is used: the
+  DirectShow filter turns on LAV's double-rate deinterlacer for files measured interlaced. The build fetches it and
+  checks its SHA-256.
+- **VapourSynth** SDK headers: LGPL-2.1 (`routes/vapoursynth/third_party/vapoursynth/`).
+- **NVIDIA Image Scaling** 1.0.3: MIT (`routes/vapoursynth/third_party/nis/`).
+- **AMD FidelityFX Super Resolution 1** (FidelityFX SDK 1.1.4): MIT (`routes/vapoursynth/third_party/fidelityfx-fsr1/`).
 - **ncnn** (Tencent), in the Linux builds of the PushFlow route: BSD-3-Clause.
 - **Intel VPL dispatcher** (libvpl 2.17.0, Intel): MIT, linked into pushcore.dll for Intel's AI frame interpolation.
 - **Intel XeSS SDK** 3.0.2 headers (Intel): Intel Simplified Software License, with Intel's third-party notices.
@@ -30,7 +38,8 @@ The licence texts of these two are installed with pushcore in `core\licenses\` (
 
 ## Downloaded by Setup, never shipped by PushMPC
 
-- **Veyra's runtime package** (from Veyra's GitHub release, SHA-256 checked): FFmpeg (LGPL/GPL) and the NVIDIA and AMD
+- **The parts pushcore loads** (FFmpeg and community builds from Veyra's release, NVIDIA's, AMD's and Intel's files from their
+  makers' own addresses or Veyra's release; every file's SHA-256 is checked): FFmpeg (LGPL/GPL) and the NVIDIA and AMD
   components. NVIDIA's parts (RTX Video Super Resolution, RTX Video HDR, the Video Effects frame generation, the DLSS 5
   Neural Rendering runtime, the CUDA runtime) are under NVIDIA's licences, AMD's under AMD's. The package's `LICENSE`,
   `THIRD_PARTY_NOTICES.md` and `licenses\` are installed with them. The community unlocks and ports in the package are
@@ -41,12 +50,12 @@ The licence texts of these two are installed with pushcore in `core\licenses\` (
 - **AMD FidelityFX SDK** runtime (FSR 4.1 on Radeon RX 6000-9000), from AMD's GitHub release, under AMD's licence.
 - **Intel XeSS** 3.0.2 runtime (XeSS super resolution, XeSS frame generation, XeLL), from Intel's GitHub repository, on
   Intel graphics cards: Intel Simplified Software License. Intel's licence and third-party notices are installed with
-  the files in `runtime\licenses\intel-xess\`.
-- **DLSS frame generation on older GeForce cards** (RTX 20, GTX 16 and RTX 30 only): the community port sdli1995/dlssg_for_sm86 0.4.2
-  from its GitHub release, checked against fixed hashes. Its code is MIT; it carries NVIDIA's unmodified DLSS frame
-  generation runtime (under NVIDIA's terms) and its own RTX 30 and Turing kernels (the Turing ones from Coldwood1026/dlssg_for_sm75; binary only).
+  the files in `runtime\runtime_local\intel\experimental\`.
+- **DLSS frame generation on older GeForce cards** (RTX 20, GTX 16 and RTX 30 only): the community port sdli1995/dlssg_for_sm86 0.4.3-bugfix2
+  from its GitHub release, checked against fixed hashes. Its code is MIT; it runs on NVIDIA's unmodified DLSS frame
+  generation runtime (under NVIDIA's terms; the copy that comes with the DLSS Frame Generation part) and its own RTX 30 and Turing kernels (the Turing ones from Coldwood1026/dlssg_for_sm75; binary only).
   Its `LICENSE.md` and `THIRD_PARTY_NOTICES.txt` are installed with it.
-- **HelixSR** 3.4.1 (on GTX, Radeon and Intel cards): frame generation and, on RX 5000 and GTX cards, HLX FSR 4 upscaling,
+- **HelixSR** 3.4.1 (on GTX, Radeon and Intel cards): frame generation and, on RX 5000, older Radeon and GTX cards, HLX FSR 4 upscaling,
   from HelixSR's GitHub release, checked against fixed hashes, unmodified. HelixSR is free to use under the HelixSR Freeware
   License (its source is not published); it contains AMD FidelityFX code and AMD's FSR 4 network under AMD's MIT licence.
   Its `LICENSE`, `THIRD_PARTY_NOTICES.md` and `SOURCE.md` are installed with it. PushMPC does not use its DLSS part.
@@ -57,7 +66,8 @@ The licence texts of these two are installed with pushcore in `core\licenses\` (
   release, CuNNy (LGPL-3.0) from its authors' repository and AnimeSR v2 (Apache-2.0) from its authors' Google Drive.
   Each file is checked against its pinned SHA-256 before it is used, and each project's licence text is installed next
   to its files. CuNNy stays a separate, replaceable component: PushMPC reads its weights straight from CuNNy's own file,
-  so you can swap in your own CuNNy weights and remake the graph with `pmml/scripts/anime_sr_graphs.py`.
+  so you can swap in your own CuNNy weights and remake the graph with `pmml/scripts/anime_sr_graphs.py`
+  (on Windows the graphs lie in the core's folder, `core\anime-sr-graphs`).
   For the mpv-based players Setup also fetches ArtCNN's and CuNNy's own mpv shaders (same licences, the licence text is
   in each file's header); each one stays its own file you can replace.
 

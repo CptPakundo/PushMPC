@@ -1,0 +1,16 @@
+# The one way a job gets the compiler it builds a part with: the version stands in scripts/toolchain-pin.json only
+# (scripts/ci/shared/toolchain.js). Expects the repository's checkout this action is in.
+name: toolchain
+description: The pinned compiler for this job
+inputs:
+  tools: { description: 'names from scripts/toolchain-pin.json, separated by spaces', required: true }
+  prompt: { description: "Visual C++: also open the toolset's command prompt for this processor (x64), for Ninja and cl; empty = CMake's Visual Studio generator finds it", default: '' }
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      run: node "$GITHUB_ACTION_PATH/../../../scripts/ci/shared/toolchain.js" ${{ inputs.tools }}
+    - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756   # v1, pinned by commit
+      if: inputs.prompt != ''
+      with: { arch: '${{ inputs.prompt }}', toolset: '${{ steps.pin.outputs.toolset }}', sdk: '${{ steps.pin.outputs.sdk }}' }

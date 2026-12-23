@@ -16,15 +16,16 @@ endif()
 
 enable_testing()
 # the model-free parts (protocol, integrator, cut meter, status): no pmml, no runtime
+include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here
 add_executable(content_helper_test content_helper_test.cpp)
-target_include_directories(content_helper_test PRIVATE "${PM_ROOT}/pushmpc/include")
+target_include_directories(content_helper_test PRIVATE "${PM_ROOT}/engine/include")
 add_test(NAME content_helper_test COMMAND content_helper_test)
 
 set(PMML_ORT_INCLUDE "" CACHE STRING "ONNX Runtime C API headers for pmml")
 if(PMML_ORT_INCLUDE)
   add_subdirectory("${PM_ROOT}/pmml" pmml EXCLUDE_FROM_ALL)
   add_executable(pushmpc-content main.cpp)
-  target_include_directories(pushmpc-content PRIVATE "${PM_ROOT}/pushmpc/include")
+  target_include_directories(pushmpc-content PRIVATE "${PM_ROOT}/engine/include")
   target_compile_definitions(pushmpc-content PRIVATE PUSHMPC_CONTENT_MODEL=1)
   target_link_libraries(pushmpc-content PRIVATE pmml)
   # the helper without a model or runtime: it must say so in its status and exit (the lua then falls back)

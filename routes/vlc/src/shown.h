@@ -1,0 +1,30 @@
+/* shown.h: what plays in this VLC when the module's own engines make the pictures (Vulkan, processor, Apple): told to PushMPC's window and
+ * shown as the status text. One per engine; the newest that said something is the one VLC shows. pushcore has its own (pm_pushcore.dll). */
+#ifndef PUSHMPC_VLC_SHOWN_H
+#define PUSHMPC_VLC_SHOWN_H
+#include "../../../platform/store/stored_c.h"
+#include "../pushcore_bridge/pm_status.h"
+#ifdef __cplusplus
+#include "../../../platform/os/live_show.h"
+namespace pm {
+class Shown {
+public:
+    ~Shown();   // off VLC's picture before it goes
+    void Say(const char* engine, int w, int h, double fps, int k);   // the engine at the film's own size, k pictures per picture of the film
+    live::Showing live;
+};
+}
+extern "C" {
+#endif
+/* an engine that is not pm_engine (pm_engine has one of its own): told once at its open, gone at its close */
+typedef struct pm_shown pm_shown;
+pm_shown *pm_shown_open(const char *engine, int w, int h, double fps, int k);
+void pm_shown_close(pm_shown *s);
+/* the user's settings of the status text, as the store's watch has them; with every picture of the film */
+void pm_shown_look(const pm_store_watch *w);
+/* pm_status.h pm_status_fn */
+int pm_shown_status(const pm_status_ask *ask, pm_status_put_fn put, void *user);
+#ifdef __cplusplus
+}
+#endif
+#endif
