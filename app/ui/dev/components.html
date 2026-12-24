@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<!-- Dev only (not shipped): the app's own page (app.js) on the page with the Components (or window.tab) over a made-up host (fake-components.js, fake-players.js, fake-policy.js). Needs http, for
+     the catalogue. window.over, window.overPlayers = {id: fields of its list row} and window.os, set before the page loads, name the states. -->
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'">
+<title>Components</title>
+<link rel="stylesheet" href="../style.css">
+<script src="../pm_names.js"></script><script src="../pm_settings.js"></script><script src="../dom.js"></script><script src="../says.js"></script><script src="../nav.js"></script><script src="../bridge.js"></script><script src="../live.js"></script><script src="../updates.js"></script><script src="../help.js"></script><script src="../tip.js"></script><script src="../hdrpin.js"></script><script src="../pm_components.js"></script><script src="../components.js"></script><script src="../pm_players.js"></script><script src="../players.js"></script><script src="../rows.js"></script><script src="../now.js"></script><script src="../values.js"></script><script src="../page.js"></script><script src="fake-policy.js"></script><script src="fake-components.js"></script><script src="fake-players.js"></script></head>
+<body><div id="page" class="pg"></div><script src="components-fixture.js"></script></body></html>

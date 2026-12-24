@@ -1,0 +1,61 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PushMPC portable GPU engine: HUD Lock's compose weight per pixel after an update (hud_lock.h Lock::BuildWeights,
+// PushHudLockCompose.hlsl): weight = stillOf(here) x the largest edgeOf(q) x stillOf(q) of the 3 x 3 neighbourhood
+// (edge-clamped), 0 where stillOf(here) is 0. stillOf and edgeOf (hud_lock.h StillOf / EdgeOf, a smoothstep with a
+// division) come from a table the host fills with hud_lock.h's own functions, indexed by the half bits the state holds
+// (min(x, w) for stillOf, y for edgeOf): exact whatever the GPU's division. With count = 1 also PushMpcHudCount.hlsl:
+// the pixels with weight > 1/2 and the pixels that changed in this pair (x <= 0), summed into cnt[0], cnt[1].
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(binding = 0, rgba16ui) uniform readonly uimage2D state;
+layout(binding = 1, r32f) uniform writeonly image2D weight;
+layout(binding = 2, std430) readonly buffer Lut { float lut[]; };   // [h] stillOf, [32768 + h] edgeOf
+layout(binding = 3, std430) buffer Count { uint cnt[]; };
+layout(push_constant) uniform PC { int W, H, count, pad; } pc;
+
+#include "hud.glsl"
+
+shared uint lockedCount, movingCount;
+
+// stillOf(s) = Smooth(0.80, 0.95, min(x, w)): hud_lock.h StillOf's `x < w ? x : w`
+float stillOf(uvec4 s) { return lut[(pmHudValue(s.x) < pmHudValue(s.w) ? s.x : s.w) & 0x7FFFu]; }
+float edgeStillOf(uvec4 s)
+{
+    precise float v = lut[32768u + (s.y & 0x7FFFu)] * stillOf(s);   // EdgeOf(s) * StillOf(s)
+    return v;
+}
+
+void main()
+{
+    const uint index = gl_LocalInvocationIndex;
+    if (index == 0u) { lockedCount = 0u; movingCount = 0u; }
+    barrier();
+    const int x = int(gl_GlobalInvocationID.x), y = int(gl_GlobalInvocationID.y);
+    const bool inside = x < pc.W && y < pc.H;
+    if (inside) {
+        const uvec4 here = imageLoad(state, ivec2(x, y));
+        const float still = stillOf(here);
+        float outW = 0.0;
+        if (still > 0.0) {
+            float edge = 0.0;
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const ivec2 q = clamp(ivec2(x + dx, y + dy), ivec2(0), ivec2(pc.W - 1, pc.H - 1));
+                    edge = max(edge, edgeStillOf(imageLoad(state, q)));
+                }
+            precise float w = still * edge;
+            outW = w;
+        }
+        imageStore(weight, ivec2(x, y), vec4(outW, 0.0, 0.0, 0.0));
+        if (pc.count != 0) {
+            if (outW > 0.5) atomicAdd(lockedCount, 1u);
+            if (pmHudValue(here.x) <= 0.0) atomicAdd(movingCount, 1u);
+        }
+    }
+    barrier();
+    if (pc.count != 0 && index == 0u) {
+        if (lockedCount != 0u) atomicAdd(cnt[0], lockedCount);
+        if (movingCount != 0u) atomicAdd(cnt[1], movingCount);
+    }
+}

@@ -4,6 +4,7 @@
 # Auto starts with (the same rules as the plugin's Auto: vsplugin backend.h), and runs the per-player installers:
 #   install.sh        mpv, Flathub mpv, Celluloid, Haruna, SMPlayer, MPC-QT, the Jellyfin / Plex MPV shims,
 #                     Jellyfin Desktop, Kodi (mpv as its external player), NVIDIA's Video Effects (Linux, licence step)
+#   The folders named here lie in parts/, each with its manifest.txt: a part's files as a release has them (packaging/parts.py).
 #   mpvnative/        PushMPC's native hook for the distro mpv (no VapourSynth; the same engines, Vulkan frames with no
 #                     copy), when it activates in that mpv and carries this GPU's engine; else the VapourSynth route
 #                     (never both)
@@ -18,53 +19,75 @@
 #                     PushFPS's release (pinned), pmml's graphs from this download, into .../pushmpc/pmml (default on;
 #                     --no-pmml declines it; needs python3)
 #   macOS             Homebrew's pushmpc-setup (mpv, IINA) and the VLC module; the content model for IINA's bridge with
-#                     its ONNX Runtime (Apple silicon or Intel, pinned), into ~/Library/Application Support/PushMPC/pmml
+#                     its ONNX Runtime (pinned), into ~/Library/Application Support/PushMPC/pmml. Apple's chips only: an Intel
+#                     Mac is told so at once, before anything is fetched
 #   capture/          capture mode (pushmpc-capture) for players with no other route here: Flathub Celluloid, Stremio,
 #                     Totem, Clapper, Dragon, Snap Plex (menu entries "<Player> with PushMPC"); browsers on request
 #                     (sh ~/.local/share/pushmpc/capture/pushmpc-capture.sh enable firefox)
+#   app/               the settings app: a menu entry on Linux, ~/Applications on a Mac. It uses the system's web view; when that
+#                     is not there, setup prints the one command that installs it, and everything else works without
 #
-#   sh setup.sh [install]  [--yes] [--dry-run] [--flatpak ask|yes|no] [--nvidia-vfx ask|yes|no] [--no-pmml]
-#   sh setup.sh uninstall  [--keep-flatpak-mpv]
+#   sh setup.sh [install]  [--yes] [--dry-run] [--flatpak ask|yes|no] [--nvidia-vfx ask|yes|no] [--no-pmml|--pmml]
+#   sh setup.sh uninstall  [--keep-flatpak-mpv | --pmml | --only <ids>]   --pmml: only what the pmml action put in; --only: only these parts
+#   sh setup.sh only <ids>   only these parts (a,b), as install sets them up (Homebrew's pushmpc-setup: Kodi)
 #   sh setup.sh plan       the engine Auto starts with, per player route (no change)
 #   sh setup.sh status
+#   sh setup.sh update [--look]   the newest release: only the parts that changed are fetched; a part that does not work goes back (--look: only say what is new)
+#   sh setup.sh repair|reinstall|remove|add <id>   one part alone (the ids: sh setup.sh status)
 #   sh setup.sh pmml       only the PushFlow runtime (the same step as in install; uninstall removes it); on macOS the
 #                          content model with its ONNX Runtime
+#   sh setup.sh part install|uninstall <id>   one part's work, called by the component engine (parts.sh)
 # Nothing is asked unless a download needs your yes: the Flathub mpv (Ubuntu / Debian mpv cannot run VapourSynth) and
 # NVIDIA's Video Effects (NVIDIA's licence). Both are offered once in a terminal; --yes accepts both ahead, --flatpak /
-# --nvidia-vfx answer each one. Without a terminal neither is downloaded.
-# What it changes is recorded in ${XDG_DATA_HOME:-~/.local/share}/pushmpc (setup-state, auto-plan.txt) and undone by
-# uninstall. Tests: PUSHMPC_TEST_GPU="<vendor hex>:<device hex>:<name>" stands in for the graphics card, PUSHMPC_TEST_VULKAN
+# --nvidia-vfx answer each one. Without a terminal neither is downloaded. PUSHMPC_NO_VFG_WEIGHTS=1 skips the VFG-EMA
+# weight table (about 450 MB download on AMD / Intel; Experimental), also under --yes.
+# Every part, and every No (--no-pmml, --flatpak no, --nvidia-vfx no, or at a question), is recorded in
+# ${XDG_DATA_HOME:-~/.local/share}/pushmpc/components-state.json: a part you said no to stays away at the next run, until
+# you ask for it (--pmml, --flatpak yes, --nvidia-vfx yes). uninstall undoes it all. Tests: PUSHMPC_TEST_GPU="<vendor hex>:<device hex>:<name>" stands in for the graphics card, PUSHMPC_TEST_VULKAN
 # for the Vulkan device name (empty: none), PUSHMPC_TEST_NVIDIA_DRIVER=1 for the proprietary driver;
 # PUSHMPC_TEST_UNAME=Darwin|Linux for the OS, PUSHMPC_TEST_MAC_ARCH=arm64|x86_64 for the Mac's architecture.
 set -u
 
-action=install
-case ${1:-} in install|uninstall|status|plan|pmml) action=$1; shift ;; esac
-pass=''; yes=0; dry=0; nopmml=0
+action=install; verb=''; id=''; only=''; look=''
+case ${1:-} in
+    install|uninstall|status|plan|pmml) action=$1; shift ;;
+    update) action=update; shift; [ "${1:-}" != --look ] || { look=--look; shift; } ;;
+    repair|reinstall|remove|add) action=one; verb=$1; id=${2:?which part}; shift 2 ;;
+    only) action=only; only=${2:?which parts}; shift 2 ;; part) action=part; verb=${2:-}; id=${3:-}; set -- ${PUSHMPC_PART_OPTS:-} ;;
+esac
+opts=''; choices=''; keep=''; yes=0; dry=0; nopmml=0
 while [ $# -gt 0 ]; do
     case $1 in
-        --flatpak|--nvidia-vfx) pass="$pass $1 $2"; shift 2 ;;
-        --yes|-y) yes=1; pass="$pass --yes"; shift ;;
-        --dry-run) dry=1; pass="$pass --dry-run"; shift ;;
-        --keep-flatpak-mpv) pass="$pass $1"; shift ;;
-        --no-pmml) nopmml=1; shift ;;
+        --flatpak|--nvidia-vfx)
+            opts="$opts $1 $2"; p=flatpak-mpv; [ "$1" = --nvidia-vfx ] && p=nvidia-vfx
+            case $2 in no) choices="$choices,$p=removed" ;; yes) choices="$choices,$p=wanted" ;; esac; shift 2 ;;
+        --yes|-y) yes=1; opts="$opts --yes"; shift ;;
+        --dry-run) dry=1; opts="$opts --dry-run"; shift ;;
+        --keep-flatpak-mpv) keep=flatpak-mpv; shift ;;
+        --only) only=$2; shift 2 ;;
+        --no-pmml) nopmml=1; choices="$choices,pmml=removed"; shift ;;
+        --pmml) choices="$choices,pmml=wanted"; shift ;;
         -h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d'; exit 0 ;;
-        *) echo "setup.sh: unknown option $1" >&2; exit 2 ;;
+        *) [ $action = part ] || { echo "setup.sh: unknown option $1" >&2; exit 2; }; shift ;;   # a part gets the options of the script that started the run: one of install.sh's is not for it
     esac
 done
 
 here=$(cd "$(dirname "$0")" && pwd)
 os=${PUSHMPC_TEST_UNAME:-$(uname -s)}
+# an Intel Mac (not an Apple chip whose shell is translated): nothing is set up there, what an older version put in still comes out. The formula says the same words
+if [ "$os" = Darwin ] && [ "${PUSHMPC_TEST_MAC_ARCH:-$(uname -m)}" = x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" != 1 ]; then
+    case $action.$verb in uninstall.*|status.*|one.remove|part.uninstall) ;; *) echo "PushMPC needs a Mac with one of Apple's chips (M1 or newer); for an Intel Mac there is its upscaling plug-in for IINA, the .iinaplgz file at https://github.com/CptPakundo/PushMPC/releases/latest" >&2; exit 3 ;; esac
+fi
+models=pmml; [ "$os" = Darwin ] && models=content-model,mac-ml   # what the pmml action and uninstall --pmml are about
+# started from inside a part (Homebrew's pushmpc-setup, the brew-setup part): the engine that runs it holds the store and has its own row
+case $action in pmml|only|uninstall) [ -z "${PUSHMPC_PART_OPTS+x}" ] || exit 0 ;; esac
 data=${XDG_DATA_HOME:-}; case $data in /*) ;; *) data=$HOME/.local/share ;; esac
 [ "$os" = Darwin ] && [ -z "${XDG_DATA_HOME:-}" ] && data=$HOME/.local/share
 pm=$data/pushmpc
-sstate=$pm/setup-state
 plan=$pm/auto-plan.txt
 
 say() { printf '%s\n' "$*"; }
 have() { command -v "$1" >/dev/null 2>&1; }
-record() { [ "$dry" = 1 ] && return 0; mkdir -p "$pm"; grep -q -F -x "$*" "$sstate" 2>/dev/null || printf '%s\n' "$*" >> "$sstate"; }
-recorded() { [ -f "$sstate" ] && grep -q -F -x "$*" "$sstate"; }
 
 # ------------------------------------------------------------------------------------------------ the graphics card
 # gpu_vendor (hex, lower case), gpu_device, gpu_name; the one pushcore / the GPU engine would take: NVIDIA, AMD, Intel
@@ -95,20 +118,40 @@ detect_gpu() {
     [ -n "$gpu_name" ] || { have lspci && gpu_name=$(lspci -mm -d "$gpu_vendor:$gpu_device" 2>/dev/null | head -n 1 | awk -F'"' '{ print $6 }'); }
     [ -n "$gpu_name" ] || gpu_name="PCI $gpu_vendor:$gpu_device"
 }
-# pushcore's familyOf rules (PushCoreGpu.cpp), so the names match the Windows plan
-gpu_family() {
-    n=$gpu_name
+# GENERATED by schema/gen.js from schema/auto/types.json, schema/auto/needs.json, schema/gpu.json - do not edit; edit the JSON and regenerate.
+gpu_family() {   # of $gpu_vendor and $gpu_name
+    n=$(printf '%s' "$gpu_name" | tr 'a-z' 'A-Z')
     case $gpu_vendor in
-        10de) case $n in *"RTX 50"*|*Blackwell*|*"RTX PRO"*) echo 'RTX 50' ;; *"RTX 40"*|*Ada*) echo 'RTX 40' ;; *"RTX 30"*|*"RTX A"*) echo 'RTX 30' ;;
-                         *"RTX 20"*|*"TITAN RTX"*|*"Quadro RTX"*) echo 'RTX 20' ;; *RTX*) echo 'RTX 40' ;; *) echo GTX ;; esac ;;
-        1002) d=$(printf '%s' "$n" | tr 'a-z' 'A-Z' | sed -n 's/.*RX *\([0-9]\).*/\1/p' | head -c 1)
-              case $d in 9) echo 'RX 9000' ;; 7) echo 'RX 7000' ;; 6) echo 'RX 6000' ;; 5) echo 'RX 5000' ;; *) echo Radeon ;; esac ;;
-        8086) echo Intel ;;
-        106b) echo Apple ;;
-        '') echo none ;;
-        *) echo other ;;
+        ''|0000|1414) echo none; return ;;
+        10de) case $n in
+            *"RTX 50"*|*"BLACKWELL"*|*"RTX PRO"*) echo 'RTX 50'; return ;;
+            *"RTX 40"*|*"ADA"*) echo 'RTX 40'; return ;;
+            *"RTX 30"*|*"RTX A"*) echo 'RTX 30'; return ;;
+            *"RTX 20"*|*"TITAN RTX"*|*"QUADRO RTX"*) echo 'RTX 20'; return ;;
+            *"RTX"*) echo 'RTX 40'; return ;;
+        esac ;;
+        1002) case $(printf '%s' "$n" | sed -n 's/.*RX *\([0-9]*\).*/\1/p') in
+            5[0-9][0-9][0-9]) echo 'RX 5000'; return ;;
+            6[0-9][0-9][0-9]) echo 'RX 6000'; return ;;
+            7[0-9][0-9][0-9]) echo 'RX 7000'; return ;;
+            9[0-9][0-9][0-9]) echo 'RX 9000'; return ;;
+        esac ;;
+    esac
+    case $gpu_vendor in
+        10de) echo 'GTX' ;;
+        1002) echo 'Radeon' ;;
+        8086) echo 'Intel' ;;
+        *) echo 'other GPU' ;;
     esac
 }
+nvidia_fg() {   # of a family: what NVIDIA's engine makes frames with, as Auto picks it; nothing: that engine is not for this card
+    case $1 in
+        'RTX 50'|'RTX 40') echo 'NVIDIA VFG' ;;
+        'RTX 30') echo 'NVIDIA VFG* (* once it has passed its test on this card)' ;;
+        'RTX 20') echo 'NVOF FG* (* once it has passed its test on this card)' ;;
+    esac
+}
+# end of the generated tables
 vulkan_device() {
     if [ -n "${PUSHMPC_TEST_VULKAN+x}" ]; then echo "$PUSHMPC_TEST_VULKAN"; return; fi
     have vulkaninfo || { echo ''; return; }
@@ -121,7 +164,7 @@ vulkan_device() {
 # runtime is installed, else portable (the GPU engine on a Vulkan device, else the CPU)
 make_plan() {
     detect_gpu
-    fam=$(gpu_family)
+    fam=Apple; [ "$gpu_vendor" = 106b ] || fam=$(gpu_family)
     vk=$(vulkan_device)
     nvprop=0; [ -e /proc/driver/nvidia/version ] && nvprop=1
     [ -n "${PUSHMPC_TEST_NVIDIA_DRIVER:-}" ] && nvprop=$PUSHMPC_TEST_NVIDIA_DRIVER
@@ -135,19 +178,13 @@ make_plan() {
         else mpv="portable: the GPU engine on Metal (MoltenVK), else the CPU engine"; fi
         nv='not on macOS'
     else
-        case $fam in
-            'RTX 50'|'RTX 40') fg=vfg ;; 'RTX 30') fg=ampere ;; 'RTX 20') fg=none ;; *) fg=x ;;
-        esac
-        if [ "$fg" != x ] && [ "$nvprop" = 1 ]; then
+        fg=$(nvidia_fg "$fam")
+        if [ -n "$fg" ] && [ "$nvprop" = 1 ]; then
             nv="offered: NVIDIA's Video Effects (RTX VSR, RTX Video HDR, frame generation) after you accept NVIDIA's licence"
             [ "$vfx" = 1 ] && nv='installed'
-            case $fg in
-                vfg) mpv="nvidia: RTX Video Super Resolution + NVIDIA VFG frame generation (NVIDIA's Video Effects runtime; until it is installed: $interp)" ;;
-                ampere) mpv="nvidia: RTX Video Super Resolution; NVIDIA VFG through the RTX 30 port once its self-test passes (until then frame generation by $interp)" ;;
-                none) mpv="nvidia: RTX Video Super Resolution; frame generation by $interp" ;;
-            esac
+            mpv="nvidia: RTX Video Super Resolution, frame generation by $fg (NVIDIA's Video Effects runtime; until it is installed, and where that cannot run: $interp)"
         else
-            if [ "$fg" != x ]; then nv="needs NVIDIA's proprietary driver (nouveau / NVK: the Vulkan path)"; else nv='not for this GPU'; fi
+            if [ -n "$fg" ]; then nv="needs NVIDIA's proprietary driver (nouveau / NVK: the Vulkan path)"; else nv='not for this GPU'; fi
             if [ -n "$pmml" ]; then mpv="ml: PushFlow (RIFE) through pmml on ${vk:-the GPU}"
             elif [ -n "$vk" ]; then mpv="portable: the GPU engine on $vk (motion-compensated frame generation, NIS upscaling, scene-cut guard)"
             else mpv="portable: the CPU engine (about 2x at 1080p; no Vulkan device found)"; fi
@@ -156,7 +193,7 @@ make_plan() {
     if [ "$os" = Darwin ]; then
         if have pushmpc-capture; then capture="available: pushmpc-capture for QuickTime Player, Infuse, browsers and other apps (pushmpc-capture --player <app>; macOS asks for the Screen Recording permission once)"
         else capture="comes with Homebrew's pushmpc (brew install pushmpc), for QuickTime Player, Infuse, browsers and other apps"; fi
-    elif [ -x "$here/capture/pushmpc-capture" ] || [ -x "$pm/capture/pushmpc-capture" ]; then
+    elif [ -x "$here/parts/capture/pushmpc-capture" ] || [ -x "$pm/capture/pushmpc-capture" ]; then
         capture="available for players with no other route (menu entries \"<Player> with PushMPC\"; X11, or your desktop's screen-capture portal on Wayland)"
     else
         capture="not in this download (capture/pushmpc-capture is missing)"
@@ -202,22 +239,29 @@ list_players() {
 }
 
 # ------------------------------------------------------------------------------------------------ the per-player installers
-vlc_plugin() { for f in "$here/vlc/libpushmpc_plugin.so" "$here/vlc/libpushmpc_plugin.dylib"; do [ -f "$f" ] && { echo "$f"; return; }; done; echo ''; }
+vlc_plugin() { for f in "$here/parts/vlc/libpushmpc_plugin.so" "$here/parts/vlc/libpushmpc_plugin.dylib"; do [ -f "$f" ] && { echo "$f"; return; }; done; echo ''; }
 vlc_found() { have vlc || [ -d /Applications/VLC.app ] || { have flatpak && flatpak info org.videolan.VLC >/dev/null 2>&1; } || { have snap && snap list vlc >/dev/null 2>&1; }; }
+# the scripts themselves: what starts them is a link at the top of the install folder, so an exchange of parts/setup is all an update needs
+do_setup() {
+    [ -f "$here/parts/setup/setup.sh" ] || return 3
+    [ "$dry" = 1 ] && return 0
+    for f in "$pm/parts/setup/"*; do case $f in */manifest.txt) ;; *) ln -sfn "parts/setup/${f##*/}" "$pm/${f##*/}" || return 1 ;; esac; done
+}
+do_mpv_engine() { [ -f "$here/parts/mpvnative/pushmpc_hook.so" ] || return 3; }   # files only: native, plex and apps set players up with them
 do_vlc() {
-    vlc_found || return 0
+    vlc_found || return 3
     p=$(vlc_plugin)
-    if [ -z "$p" ] || [ ! -f "$here/vlc/pushmpc-vlc.sh" ]; then say "VLC: this download has no VLC module (vlc/): not changed"; return 0; fi
+    if [ -z "$p" ] || [ ! -f "$here/parts/vlc/pushmpc-vlc.sh" ]; then say "VLC: this download has no VLC module (vlc/): not changed"; return 3; fi
     say "VLC:"
     if [ "$dry" = 1 ]; then say "  would: sh pushmpc-vlc.sh install --plugin $p"; return 0; fi
-    mkdir -p "$pm"; cp "$here/vlc/pushmpc-vlc.sh" "$pm/pushmpc-vlc.sh"
+    mkdir -p "$pm"; cp "$here/parts/vlc/pushmpc-vlc.sh" "$pm/pushmpc-vlc.sh"
     # the installer's hardware-decoding self-test (on by default) plays pushmpc-selftest.mkv from its own folder;
     # without the clip it skips the test and VLC keeps software decoding
-    if [ -f "$here/vlc/pushmpc-selftest.mkv" ]; then cp "$here/vlc/pushmpc-selftest.mkv" "$pm/pushmpc-selftest.mkv"
+    if [ -f "$here/parts/vlc/pushmpc-selftest.mkv" ]; then cp "$here/parts/vlc/pushmpc-selftest.mkv" "$pm/pushmpc-selftest.mkv"
     else say "  (no pushmpc-selftest.mkv in this download: the hardware-decoding self-test is skipped)"; fi
     out=$(sh "$pm/pushmpc-vlc.sh" install --plugin "$p" 2>&1); rc=$?
     printf '%s\n' "$out" | sed 's/^/  /'
-    if [ "$rc" = 0 ]; then record vlc; else say "  VLC's installer failed (exit $rc): VLC not changed"; fi
+    [ "$rc" = 0 ] || { say "  VLC's installer failed (exit $rc): VLC not changed"; return 1; }
 }
 # The distro mpv: PushMPC's native hook (mpvnative/: no VapourSynth needed) when it activates in this mpv, else the
 # VapourSynth route (install.sh); never both in one mpv. The hook carries the same engines as the VapourSynth route
@@ -228,44 +272,39 @@ do_vlc() {
 # NVDEC (hwdec=nvdec: CUDA frames into NVIDIA's engine, device to device) when NVIDIA's engine runs.
 # The hook's own installer decides "installed" (active) or "installed-inactive" (exit 3: no build for this mpv's
 # FFmpeg), which is undone again.
-hookon=0
 native_engine() {   # the engine Auto will run in the hook: nvidia, ml, vulkan, cpu
     case $fam in 'RTX 50'|'RTX 40'|'RTX 30'|'RTX 20') [ "$nvprop" = 1 ] && [ "$(uname -m)" = x86_64 ] && { echo nvidia; return; } ;; esac
-    if [ -f "$pm/pmml/graphs/synth-yuv.onnx" ] || { [ "$nopmml" = 0 ] && [ -n "$(pmml_eps)" ] && have python3 && [ -f "$here/pmml/fetch_runtime.py" ]; }; then echo ml; return; fi
+    if [ -f "$pm/pmml/graphs/synth-yuv.onnx" ] || { [ "$nopmml" = 0 ] && [ -n "$(pmml_eps)" ] && have python3 && [ -f "$here/parts/pmml/fetch_runtime.py" ]; }; then echo ml; return; fi
     if [ -n "$vk" ]; then echo vulkan; else echo cpu; fi
 }
 do_native() {
-    hookon=0
-    [ "$os" = Darwin ] && return 0
-    ni=$here/mpvnative/pushmpc-native.sh
-    [ -f "$ni" ] && have mpv || return 0
+    ni=$here/parts/mpvnative/pushmpc-native.sh; miss=3
+    [ -f "$pm/mpvnative-installer/pushmpc-native.sh" ] && miss=1   # it ran here before: failing now is a failure, not "nothing for it here"
+    [ -f "$ni" ] && have mpv || return $miss
+    make_plan
     eng=$(native_engine); hw=auto-safe; need=''
     case $eng in
         nvidia) need=libpushmpc_engine_nvl.so; hw=nvdec ;;   # NVDEC's CUDA frames into NVIDIA's engine, device to device
         ml) need=libpushmpc_engine_ml.so ;;
         vulkan) hw=vulkan ;;
     esac
-    if [ -n "$need" ] && [ ! -f "$here/mpvnative/$need" ]; then
-        say "mpv (native hook): this download's hook has no $need (the $eng engine): the VapourSynth route instead"; return 0
+    if [ -n "$need" ] && [ ! -f "$here/parts/mpvnative/$need" ]; then
+        say "mpv (native hook): this download's hook has no $need (the $eng engine): the VapourSynth route instead"; return $miss
     fi
     if [ "$dry" = 1 ]; then say "mpv (native hook): would try sh mpvnative/pushmpc-native.sh install --target native --hwdec $hw (engine: $eng)"; return 0; fi
     say "mpv (native hook):"
     mkdir -p "$pm/mpvnative-installer"; cp "$ni" "$pm/mpvnative-installer/pushmpc-native.sh"
-    out=$(sh "$ni" install --from "$here/mpvnative" --target native --hwdec "$hw" --json 2>"$pm/mpvnative-installer/install.log"); rc=$?
+    out=$(sh "$ni" install --from "$here/parts/mpvnative" --target native --hwdec "$hw" --json 2>"$pm/mpvnative-installer/install.log"); rc=$?
     sed 's/^/  /' "$pm/mpvnative-installer/install.log" | tail -n 5
     state=$(printf '%s\n' "$out" | sed -n 's/.*"target":"native".*"state":"\([^"]*\)".*/\1/p' | head -n 1)
     detail=$(printf '%s\n' "$out" | sed -n 's/.*"target":"native".*"detail":"\([^"]*\)".*/\1/p' | head -n 1)
     if [ "$rc" = 0 ] && [ "$state" = installed ]; then
-        hookon=1; record native
         say "  the native hook is active in this mpv${detail:+ ($detail)}, engine: $eng${hw:+, hwdec $hw}: the VapourSynth route is not added to it"
     else
         say "  the native hook does not run in this mpv (${state:-exit $rc}${detail:+: $detail}): the VapourSynth route instead"
-        sh "$ni" uninstall --target native >/dev/null 2>&1
+        sh "$ni" uninstall --target native >/dev/null 2>&1; rm -rf "$pm/mpvnative-installer"; return $miss
     fi
 }
-# PushFlow's models: from PushFPS's release zip (the same files and pins as the Windows Setup takes)
-PF_ZIP_URL=https://github.com/DosukaSOL/PushFPS/releases/download/v4.5.8/PushFPS-4.5.8-win64.zip
-PF_ZIP_SHA=7f0cbf48ac92bab7ea4569a2f628a447df3092562dedaa0fc597974bd0f27f13
 # the runtime candidates for this GPU, "<ONNX Runtime flavors> <EPs> <ncnn: 1/0>" ('-' = none), or nothing; Auto
 # (pmml_cli auto, every candidate measured in its own process) then picks the one that does the most here
 pmml_eps() {
@@ -278,80 +317,10 @@ pmml_eps() {
         *) echo "core webgpu 1" ;;
     esac
 }
-# the anime upscalers (ArtCNN MIT, CuNNy LGPL-3.0, AnimeSR Apache-2.0): their files from the authors' own release places,
-# each checked against its pinned size and SHA-256 (pmml/anime-models-pin.json; a mismatch is refused), and the model
-# graphs from this download, into .../pushmpc/pmml/graphs/anime-sr; the mpv route's anime shaders come from there too
-do_anime() {
-    [ "$os" = Darwin ] && return 0
-    [ -f "$here/pmml/anime-models-pin.json" ] || return 0
-    py=$(command -v python3 || true)
-    if [ -z "$py" ]; then say "anime upscalers: need python3 for the checked fetch (not found): not installed"; return 0; fi
-    dest=$pm/pmml/graphs/anime-sr
-    if [ "$dry" = 1 ]; then say "  would: fetch the pinned anime upscaler files into $dest"; return 0; fi
-    mkdir -p "$dest"
-    [ -d "$here/pmml/graphs/anime-sr" ] && cp "$here/pmml/graphs/anime-sr/"*.onnx "$dest/" 2>/dev/null
-    for g in "$here/pmml/graphs/"sr_*.onnx; do [ -f "$g" ] && cp "$g" "$pm/pmml/graphs/"; done
-    "$py" -I - "$here/pmml/anime-models-pin.json" "$dest" <<'PY' | sed 's/^/  /'
-import hashlib, json, os, sys, urllib.request
-pin, dest = sys.argv[1], sys.argv[2]
-bad = 0
-for f in json.load(open(pin, encoding="utf-8"))["files"]:
-    out = os.path.join(dest, f["name"])
-    ok = lambda b: len(b) == f["size"] and hashlib.sha256(b).hexdigest() == f["sha256"]
-    if os.path.exists(out) and ok(open(out, "rb").read()):
-        continue
-    try:
-        data = urllib.request.urlopen(urllib.request.Request(f["url"], headers={"User-Agent": "PushMPC-Setup"}), timeout=120).read()
-    except Exception as e:
-        print(f"{f['name']}: download failed ({e})"); bad += 1; continue
-    if not ok(data):
-        print(f"{f['name']}: refused (size / SHA-256 differ from the pin)"); bad += 1; continue
-    open(out, "wb").write(data)
-    print(f"ok {f['name']} ({f['licence']})")
-sys.exit(1 if bad else 0)
-PY
-    say "anime upscalers: files in $dest"
-}
-# ContentDetect's image model (CLIP ViT-B/32 image encoder, MIT, pinned): reliable animation detection; without it the
-# hand-built cues decide alone
-do_content_model() {
-    [ "$os" = Darwin ] && return 0
-    [ -f "$here/pmml/content-model-pin.json" ] || return 0
-    py=$(command -v python3 || true)
-    if [ -z "$py" ]; then say "content model: need python3 for the checked fetch (not found): not installed"; return 0; fi
-    dest=$pm/pmml/content-model
-    if [ "$dry" = 1 ]; then say "  would: fetch the pinned content model (CLIP image encoder, MIT) into $dest"; return 0; fi
-    mkdir -p "$dest"
-    fetch_content_model "$py" "$dest"
-    say "content model (animation detection): files in $dest"
-}
-# the content model's files by content-model-pin.json into $2 (python3 $1), each checked by size and SHA-256; a file
-# already there with the right hash is kept
-fetch_content_model() {
-    "$1" -I - "$here/pmml/content-model-pin.json" "$2" <<'PY' | sed 's/^/  /'
-import hashlib, json, os, sys, urllib.request
-pin, dest = sys.argv[1], sys.argv[2]
-bad = 0
-for f in json.load(open(pin, encoding="utf-8"))["files"]:
-    out = os.path.join(dest, f["name"])
-    ok = lambda b: len(b) == f["size"] and hashlib.sha256(b).hexdigest() == f["sha256"]
-    if os.path.exists(out) and ok(open(out, "rb").read()):
-        continue
-    try:
-        data = urllib.request.urlopen(urllib.request.Request(f["url"], headers={"User-Agent": "PushMPC-Setup"}), timeout=120).read()
-    except Exception as e:
-        print(f"{f['name']}: download failed ({e})"); bad += 1; continue
-    if not ok(data):
-        print(f"{f['name']}: refused (size / SHA-256 differ from the pin)"); bad += 1; continue
-    open(out, "wb").write(data)
-    print(f"ok {f['name']} ({f['licence']})")
-sys.exit(1 if bad else 0)
-PY
-}
 # macOS: the content model for IINA and the other in-process routes (pushmpc/content_model.h: CoreML, then the CPU),
-# with the ONNX Runtime pmml loads it through (ml-runtime-pin.json: osx-arm64 on Apple silicon, osx-x64 on Intel), into
+# with the ONNX Runtime pmml loads it through (ml-runtime-pin.json: osx-arm64), into
 # ~/Library/Application Support/PushMPC/pmml: ort/core/libonnxruntime.dylib and content-model/. Without them the
-# hand-built cues decide alone. The download carries fetch_runtime.py and both pins in pmml/.
+# hand-built cues decide alone. The content model is the engine's own part (a link to it here); the download carries fetch_runtime.py and its pin in pmml/.
 macrt="$HOME/Library/Application Support/PushMPC/pmml"
 mac_python() {   # a python3 that runs without asking: /usr/bin/python3 is only a stub until the Command Line Tools are in
     for p in /opt/homebrew/bin/python3 /usr/local/bin/python3 python3; do
@@ -361,51 +330,94 @@ mac_python() {   # a python3 that runs without asking: /usr/bin/python3 is only 
     done
     return 1
 }
-do_mac_ml() {
-    [ "$os" = Darwin ] || return 0
-    for need in pmml/fetch_runtime.py pmml/ml-runtime-pin.json pmml/content-model-pin.json; do
-        [ -f "$here/$need" ] || { say "image model (animation detection): this download has no $need: not installed (the hand-built cues decide)"; return 0; }
+# VFG-EMA (Experimental) for the in-process routes (Plex, Kodi): pmml looks for <runtime>/models/fgxema32.table first.
+# Homebrew's formula cuts the table into its pkgshare (pushmpc-setup links it into ~/.local/share/pushmpc/pmml/models);
+# linked from there. Nothing is downloaded here: a Mac without the formula has no table and VFG-EMA is not offered.
+mac_vfg_table() {
+    t="$macrt/models/fgxema32.table"
+    [ -f "$t" ] && return 0
+    b=''; command -v brew >/dev/null 2>&1 && b=$(brew --prefix 2>/dev/null)
+    for s in "${b:-/nonexistent}/opt/pushmpc/share/pushmpc/pmml/models/fgxema32.table" "$HOME/.local/share/pushmpc/pmml/models/fgxema32.table"; do
+        [ -f "$s" ] || continue
+        if [ "$dry" = 1 ]; then say "  would: link the VFG-EMA (Experimental) weight table $s into $macrt/models"; return 0; fi
+        mkdir -p "$macrt/models" && ln -sf "$s" "$t" && { miss=0; say "  VFG-EMA (Experimental) weight table linked into $macrt/models"; }
+        return 0
     done
-    # the Mac's own architecture, also when this shell runs under Rosetta (IINA runs natively)
-    march=${PUSHMPC_TEST_MAC_ARCH:-$(uname -m)}
-    [ -z "${PUSHMPC_TEST_MAC_ARCH:-}" ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ] && march=arm64
-    case $march in
-        arm64) plat=osx-arm64 ;;
-        x86_64) plat=osx-x64 ;;
-        *) say "image model (animation detection): no ONNX Runtime for $march: not installed"; return 0 ;;
-    esac
-    say "image model (animation detection) for IINA: ONNX Runtime ($plat) and the content model (downloads of about 300 MB, checked by their pinned hashes)"
-    if [ "$dry" = 1 ]; then say "  would: python3 fetch_runtime.py --platform $plat --flavors core --out $macrt, and the content model into $macrt/content-model"; return 0; fi
-    py=$(mac_python) || { say "  needs python3 for the checked fetch (Homebrew's, or Apple's after xcode-select --install): not installed"; return 0; }
-    mkdir -p "$macrt/content-model" || return 0
-    fetch_content_model "$py" "$macrt/content-model"
-    if [ ! -f "$macrt/content-model/vision_model_fp16.onnx" ]; then say "  the content model was not installed: the hand-built cues decide"; return 0; fi
-    record mac-ml
+    return 0
+}
+do_mac_ml() {
+    miss=3   # 0 once something of ours is there
+    mac_vfg_table   # first: it needs none of the downloads below, and their early returns would skip it
+    for need in parts/pmml/fetch_runtime.py parts/pmml/ml-runtime-pin.json; do
+        [ -f "$here/$need" ] || { say "image model (animation detection): this download has no $need: not installed (the hand-built cues decide)"; return $miss; }
+    done
+    plat=osx-arm64
+    say "image model (animation detection) for IINA: ONNX Runtime ($plat; checked by its pinned hash)"
+    if [ "$dry" = 1 ]; then say "  would: python3 fetch_runtime.py --platform $plat --flavors core --out $macrt, and link the content model into $macrt"; return 0; fi
+    py=$(mac_python) || { say "  needs python3 for the checked fetch (Homebrew's, or Apple's after xcode-select --install): not installed"; return 1; }
+    [ -d "$pm/pmml/content-model" ] || { say "  the content model is not installed: the hand-built cues decide"; return 1; }
+    mkdir -p "$macrt"; rm -rf "$macrt/content-model"; ln -s "$pm/pmml/content-model" "$macrt/content-model" || return 1
     # ONNX Runtime: kept when the installed one is the pinned version for this Mac
     have_rt=$("$py" -I -c 'import json, sys; f = json.load(open(sys.argv[1])); print(f["platform"], f["ort"]["core"]["version"])' "$macrt/fetched.json" 2>/dev/null)
-    want_rt=$("$py" -I -c 'import json, sys; c = json.load(open(sys.argv[1]))["onnxruntime"]["core"]; s = c["platforms"].get(sys.argv[2]); print(sys.argv[2], s.get("version", c["version"]) if isinstance(s, dict) else c["version"])' "$here/pmml/ml-runtime-pin.json" "$plat" 2>/dev/null)
+    want_rt=$("$py" -I -c 'import json, sys; print(sys.argv[2], json.load(open(sys.argv[1]))["onnxruntime"]["core"]["version"])' "$here/parts/pmml/ml-runtime-pin.json" "$plat" 2>/dev/null)
     if [ -n "$have_rt" ] && [ "$have_rt" = "$want_rt" ] && [ -f "$macrt/ort/core/libonnxruntime.dylib" ]; then
         say "  ONNX Runtime $want_rt is already installed; files in $macrt"; return 0
     fi
     dl="$macrt.download"; rm -rf "$macrt.part"
-    out=$("$py" -I "$here/pmml/fetch_runtime.py" --pin "$here/pmml/ml-runtime-pin.json" --platform "$plat" --out "$macrt.part" --cache "$dl" --flavors core 2>&1); rc=$?
+    out=$("$py" -I "$here/parts/pmml/fetch_runtime.py" --pin "$here/parts/pmml/ml-runtime-pin.json" --platform "$plat" --out "$macrt.part" --cache "$dl" --flavors core 2>&1); rc=$?
     printf '%s\n' "$out" | grep -E '^(ok|skip|::error)' | sed 's/^/  /'
     if [ "$rc" != 0 ] || [ ! -f "$macrt.part/ort/core/libonnxruntime.dylib" ]; then
-        say "  ONNX Runtime was not installed: the hand-built cues decide"; rm -rf "$macrt.part" "$dl"; return 0
+        say "  ONNX Runtime was not installed: the hand-built cues decide"; rm -rf "$macrt.part" "$dl"; return 1
     fi
     rm -rf "$macrt/ort"; mv "$macrt.part/ort" "$macrt/ort"; mv "$macrt.part/fetched.json" "$macrt/fetched.json"
     rm -rf "$macrt.part" "$dl"
     say "  installed in $macrt (IINA's bridge finds it there)"
 }
+# VFG-EMA frame generation (Experimental) on GPUs without NVIDIA's runtime (AMD, Intel, others): its weight table alone,
+# cut from NVIDIA's frame-generation library in the pinned nvidia-vfx wheel (nvidia-vfx-fetch.sh --weights-table, SHA-256
+# checked); the library and the wheel are deleted again. pmml finds the table in $pm/pmml/models/fgxema32.table.
+vfg_ema_table() {
+    t=$pm/pmml/models/fgxema32.table
+    [ -f "$t" ] && return 0
+    if [ "${PUSHMPC_NO_VFG_WEIGHTS:-0}" = 1 ]; then say "  VFG-EMA frame generation (Experimental): not set up (PUSHMPC_NO_VFG_WEIGHTS=1)"; return 0; fi
+    [ -e "${PUSHMPC_NVIDIA_PROC:-/proc/driver/nvidia/version}" ] && return 0   # NVIDIA driver: install.sh's NVIDIA step
+    [ -f "$pm/nvidia-vfx/nvvfx/libs/libnvVFXVideoFrameGeneration.so" ] && return 0   # NVIDIA's runtime already has it
+    [ -x "$pm/pmml/pmml_cli" ] || return 0
+    f=''; for c in "$pm/nvidia-vfx-fetch.sh" "$here/nvidia-vfx-fetch.sh" "$here/scripts/nvidia-vfx-fetch.sh"; do [ -f "$c" ] && { f=$c; break; }; done
+    [ -n "$f" ] || return 0
+    acc=''
+    case " $opts " in
+        *" --nvidia-vfx no "*) say "  VFG-EMA frame generation (Experimental): not set up, as chosen"; return 0 ;;
+        *" --nvidia-vfx yes "*) acc=--accept-nvidia-license ;;
+    esac
+    [ "$yes" = 1 ] && acc=--accept-nvidia-license
+    if [ "$dry" = 1 ]; then say "  would: sh $f --weights-table $t --pmml-cli $pm/pmml/pmml_cli $acc"; return 0; fi
+    say "  VFG-EMA frame generation (Experimental): its weights come from NVIDIA's frame-generation library (about 450 MB"
+    say "  download; only its weight table, about 190 MB, is kept)"
+    # shellcheck disable=SC2086
+    if sh "$f" --weights-table "$t" --pmml-cli "$pm/pmml/pmml_cli" $acc; then
+        say "  VFG-EMA (Experimental) weights installed in $t"
+    else
+        say "  VFG-EMA (Experimental) not set up: the other frame generation is used; run setup.sh pmml again later"
+    fi
+    return 0
+}
+# the other parts' files in the pmml folder (the anime upscalers, the content model) over to $2: a refresh and a removal keep them. The model
+# graphs among them (sr-*.onnx, pmml/scripts/anime_sr_graphs.py) came with this runtime and go with it
+pmml_others() {
+    for f in "$1/graphs/anime-sr/"* "$1/content-model/"*; do
+        case $f in */sr-*.onnx) continue ;; esac
+        [ ! -f "$f" ] || { d=$2${f#"$1"}; mkdir -p "${d%/*}"; cp "$f" "$d"; }
+    done
+}
 do_pmml() {
-    [ "$os" = Darwin ] && return 0
+    make_plan
     sel=$(pmml_eps)
-    if [ -z "$sel" ]; then say "PushFlow runtime: none for this GPU ($fam): the GPU engine interpolates"; return 0; fi
-    if [ "$nopmml" = 1 ]; then say "PushFlow runtime: declined (--no-pmml)"; return 0; fi
+    if [ -z "$sel" ]; then say "PushFlow runtime: none for this GPU ($fam): the GPU engine interpolates"; return 3; fi
     py=$(command -v python3 || true)
-    if [ -z "$py" ]; then say "PushFlow runtime: needs python3 for its fetch (not found): not installed"; return 0; fi
-    for need in pmml/fetch_runtime.py pmml/ml-runtime-pin.json pmml/graphs/synth-yuv.onnx; do
-        [ -f "$here/$need" ] || { say "PushFlow runtime: this download has no $need: not installed"; return 0; }
+    if [ -z "$py" ]; then say "PushFlow runtime: needs python3 for its fetch (not found): not installed"; return 1; fi
+    for need in parts/pmml/fetch_runtime.py parts/pmml/ml-runtime-pin.json parts/pmml/runtime-pins.json parts/pmml/pmml-models.py parts/pmml/graphs/synth-yuv.onnx; do
+        [ -f "$here/$need" ] || { say "PushFlow runtime: this download has no $need: not installed"; return 3; }
     done
     arch=x64; case $(uname -m) in aarch64|arm64) arch=arm64 ;; esac
     # shellcheck disable=SC2086
@@ -415,55 +427,25 @@ do_pmml() {
     say "PushFlow runtime for $fam: ONNX Runtime ($flv)${ep:+ + $ep}${extra:+, the RIFE models for ncnn on Vulkan} and PushFlow's models (downloads of about 300 MB, checked by SHA-256)"
     if [ "$dry" = 1 ]; then say "  would: python3 fetch_runtime.py --platform linux-$arch --flavors '$flv'${ep:+ --eps $ep} $extra --out $pm/pmml"; return 0; fi
     mkdir -p "$pm"; dl=$pm/pmml-download; rm -rf "$pm/pmml.part"
-    out=$("$py" -I "$here/pmml/fetch_runtime.py" --pin "$here/pmml/ml-runtime-pin.json" --platform "linux-$arch" --out "$pm/pmml.part" --cache "$dl" \
+    out=$("$py" -I "$here/parts/pmml/fetch_runtime.py" --pin "$here/parts/pmml/ml-runtime-pin.json" --platform "linux-$arch" --out "$pm/pmml.part" --cache "$dl" \
             --flavors "$flv" ${ep:+--eps "$ep"} $extra 2>&1); rc=$?
     printf '%s\n' "$out" | grep -E '^(ok|skip|fetch|cached|::error)' | sed 's/^/  /'
     if [ "$rc" != 0 ]; then
-        say "  the fetch failed: PushFlow runtime not installed (the GPU engine interpolates)"; rm -rf "$pm/pmml.part" "$dl"; return 0
+        say "  the fetch failed: PushFlow runtime not installed (the GPU engine interpolates)"; rm -rf "$pm/pmml.part" "$dl"; return 1
     fi
     # PushFlow's models (pushflow-fast / -quality with the grid and mask outputs) out of PushFPS's release zip; the ncnn
     # route needs them too: its network size and padding come from their settings (.onnx.txt, models.json)
-    if ! "$py" -I - "$PF_ZIP_URL" "$PF_ZIP_SHA" "$dl" "$pm/pmml.part/models" "$here/pmml/ml-runtime-pin.json" <<'PY'
-import hashlib, json, sys, urllib.request, zipfile, pathlib
-url, want, cache, dest, pin = sys.argv[1:6]
-cache = pathlib.Path(cache); cache.mkdir(parents=True, exist_ok=True); dest = pathlib.Path(dest); dest.mkdir(parents=True, exist_ok=True)
-z = cache / url.rsplit("/", 1)[1]
-def sha(p):
-    h = hashlib.sha256()
-    with open(p, "rb") as f:
-        for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
-    return h.hexdigest()
-if not (z.exists() and sha(z) == want):
-    req = urllib.request.Request(url, headers={"User-Agent": "pushmpc-setup/1"})
-    with urllib.request.urlopen(req, timeout=600) as r, open(z, "wb") as f:
-        while True:
-            b = r.read(1 << 20)
-            if not b: break
-            f.write(b)
-if sha(z) != want: sys.exit("PushFPS's release zip does not match its pinned SHA-256")
-models = json.load(open(pin))["models"]["pushflow"]
-need = {models[r]["file"]: models[r]["sha256"] for r in ("fast", "quality")}
-with zipfile.ZipFile(z) as a:
-    for n in a.namelist():
-        base = n.rsplit("/", 1)[-1]
-        if "/runtime/experimental/pushflow/" not in n.replace("\\", "/"): continue
-        if base in need or base in ("models.json", "RIFE_LICENSE.txt") or base in [f + ".txt" for f in need]:
-            out = dest / base
-            out.write_bytes(a.read(n))
-for f, s in need.items():
-    if not (dest / f).exists() or sha(dest / f) != s: sys.exit(f"{f}: missing or not the pinned model")
-print("ok      models: " + ", ".join(sorted(need)))
-PY
-    then say "  PushFlow's models could not be taken from PushFPS's release: PushFlow runtime not installed"; rm -rf "$pm/pmml.part" "$dl"; return 0; fi
-    cp -R "$here/pmml/graphs" "$pm/pmml.part/graphs"
-    [ -f "$here/pmml/pmml_cli" ] && install -m 755 "$here/pmml/pmml_cli" "$pm/pmml.part/pmml_cli"
-    # keep the anime upscalers' files (do_anime) across a runtime refresh
-    [ -d "$pm/pmml/graphs/anime-sr" ] && { mkdir -p "$pm/pmml.part/graphs/anime-sr"; cp -R "$pm/pmml/graphs/anime-sr/." "$pm/pmml.part/graphs/anime-sr/"; }
-    # and the content model (do_content_model, which runs before this step)
-    [ -d "$pm/pmml/content-model" ] && cp -R "$pm/pmml/content-model" "$pm/pmml.part/content-model"
+    # (pmml-models.py, shared with Homebrew: the zip pin and the model rows are runtime-pins.json PushFlow, as the Windows Setup takes)
+    if ! "$py" -I "$here/parts/pmml/pmml-models.py" "$pm/pmml.part/models" "$here/parts/pmml/runtime-pins.json" "$dl"
+    then say "  PushFlow's models could not be taken from PushFPS's release: PushFlow runtime not installed"; rm -rf "$pm/pmml.part" "$dl"; return 1; fi
+    cp -R "$here/parts/pmml/graphs" "$pm/pmml.part/graphs"
+    [ -f "$here/parts/pmml/pmml_cli" ] && install -m 755 "$here/parts/pmml/pmml_cli" "$pm/pmml.part/pmml_cli"
+    pmml_others "$pm/pmml" "$pm/pmml.part"
+    # and VFG-EMA's weight table (vfg_ema_table): a refresh does not download it again
+    [ -f "$pm/pmml/models/fgxema32.table" ] && { mkdir -p "$pm/pmml.part/models"; cp "$pm/pmml/models/fgxema32.table" "$pm/pmml.part/models/"; }
     rm -rf "$pm/pmml" "$dl"; mv "$pm/pmml.part" "$pm/pmml"
-    record pmml
     say "  PushFlow runtime installed in $pm/pmml (the mpv route's ml backend finds it there)"
+    vfg_ema_table
     # Auto's measurement of every candidate at 1080p, in the background and at the lowest priority (other sizes are
     # measured the first time they play); PUSHMPC_NO_AUTOBENCH=1 skips it
     if [ -x "$pm/pmml/pmml_cli" ] && [ "${PUSHMPC_NO_AUTOBENCH:-0}" != 1 ]; then
@@ -489,19 +471,22 @@ plex_tarball_dir() {
 # cannot take LD_PRELOAD: do_apps puts the filter into it as an mpv C plugin from its own mpv.conf instead (capture mode
 # covers what neither route reaches: do_capture).
 do_plex() {
-    pi=$here/plex/pushmpc-plex-linux.sh
-    [ -f "$pi" ] || return 0
+    pi=$here/parts/plex/pushmpc-plex-linux.sh
+    [ -f "$pi" ] || return 3
     tdir=$(plex_tarball_dir) || tdir=''
     fp=0
     if have flatpak && { flatpak info tv.plex.PlexDesktop >/dev/null 2>&1 || flatpak info tv.plex.PlexHTPC >/dev/null 2>&1; }; then fp=1; fi
-    [ "$fp" = 1 ] || [ -n "$tdir" ] || return 0
+    [ "$fp" = 1 ] || [ -n "$tdir" ] || return 3
     say "Plex${tdir:+ ($tdir)}:"
     if [ "$dry" = 1 ]; then say "  would: sh plex/pushmpc-plex-linux.sh install${tdir:+ --tarball-dir $tdir}"; return 0; fi
+    for f in "$here/parts/mpvnative"/libpushmpc-avfilter-8.*.so "$here/parts/mpvnative"/libpushmpc_engine*.so "$here/parts/mpvnative"/SOURCES.txt "$here/parts/mpvnative"/pushmpc-nvvfx-selftest "$here/parts/mpvnative"/pmml_cli "$here/parts/mpvnative"/pushmpc_hook.so; do
+        [ ! -f "$f" ] || ln -sfn "../mpvnative/${f##*/}" "$here/parts/plex/${f##*/}" || return 1   # its installer takes all from one folder
+    done
     # set up before (an earlier download): out first, so this download's files go in (its installer keeps what is there)
-    if recorded plex && [ -f "$pm/plex-installer/pushmpc-plex-linux.sh" ]; then plex_uninstall >/dev/null 2>&1; fi
+    if [ -f "$pm/plex-installer/pushmpc-plex-linux.sh" ]; then plex_uninstall >/dev/null 2>&1; fi
     mkdir -p "$pm/plex-installer"; cp "$pi" "$pm/plex-installer/pushmpc-plex-linux.sh"
     if [ -n "$tdir" ]; then printf '%s\n' "$tdir" > "$pm/plex-installer/tarball-dir"; else rm -f "$pm/plex-installer/tarball-dir"; fi
-    out=$(sh "$pi" install --from "$here/plex" ${tdir:+--tarball-dir "$tdir"} --json 2>"$pm/plex-installer/install.log"); rc=$?
+    out=$(sh "$pi" install --from "$here/parts/plex" ${tdir:+--tarball-dir "$tdir"} --json 2>"$pm/plex-installer/install.log"); rc=$?
     sed 's/^/  /' "$pm/plex-installer/install.log" | tail -n 5
     on=0
     for t in desktop htpc tarball; do
@@ -513,7 +498,9 @@ do_plex() {
             *) say "  Plex ($t): the self-test did not pass ($st): undone"; sh "$pi" uninstall --target "$t" ${tdir:+--tarball-dir "$tdir"} >/dev/null 2>&1 ;;
         esac
     done
-    if [ "$on" = 1 ]; then record plex; else [ "$rc" = 0 ] || say "  Plex is not changed (exit $rc)"; rm -rf "$pm/plex-installer"; fi
+    [ "$on" = 1 ] && return 0
+    rm -rf "$pm/plex-installer"; [ "$rc" = 0 ] && return 3
+    say "  Plex is not changed (exit $rc)"; return 1
 }
 plex_uninstall() {   # every target, the folder Plex recorded at install
     td=''; [ -f "$pm/plex-installer/tarball-dir" ] && td=$(cat "$pm/plex-installer/tarball-dir")
@@ -524,14 +511,14 @@ plex_uninstall() {   # every target, the folder Plex recorded at install
 # the player's mpv.conf in Snaps and for Emby Theater, LD_PRELOAD in Flatpaks). Each one is self-tested through that
 # player's libmpv; one that does not pass is left unchanged, with the reason.
 do_apps() {
-    ai=$here/plex/pushmpc-apps-linux.sh
-    [ -f "$ai" ] && [ -f "$here/mpvnative/pushmpc_hook.so" ] && [ -f "$here/plex/pushmpc_preload.so" ] || return 0
-    sh "$ai" status --json >/dev/null 2>&1; [ $? = 3 ] && return 0   # none of those players here
+    ai=$here/parts/apps/pushmpc-apps-linux.sh
+    [ -f "$ai" ] && [ -f "$here/parts/mpvnative/pushmpc_hook.so" ] && [ -f "$here/parts/apps/pushmpc_preload.so" ] || return 3
+    sh "$ai" status --json >/dev/null 2>&1; [ $? = 3 ] && return 3   # none of those players here
     say "Players with their own mpv (Snap Plex, Stremio, Jellyfin Desktop, Emby Theater):"
     if [ "$dry" = 1 ]; then say "  would: sh plex/pushmpc-apps-linux.sh install"; return 0; fi
-    if recorded apps && [ -f "$pm/apps-installer/pushmpc-apps-linux.sh" ]; then sh "$pm/apps-installer/pushmpc-apps-linux.sh" uninstall >/dev/null 2>&1; fi
+    if [ -f "$pm/apps-installer/pushmpc-apps-linux.sh" ]; then sh "$pm/apps-installer/pushmpc-apps-linux.sh" uninstall >/dev/null 2>&1; fi
     mkdir -p "$pm/apps-installer"; cp "$ai" "$pm/apps-installer/pushmpc-apps-linux.sh"
-    out=$(sh "$ai" install --from "$here/mpvnative" --kit "$here/plex" --json 2>"$pm/apps-installer/install.log")
+    out=$(sh "$ai" install --from "$here/parts/mpvnative" --kit "$here/parts/apps" --json 2>"$pm/apps-installer/install.log")
     on=0
     for t in plex-snap plex-htpc-snap stremio-flatpak jellyfin-desktop-flatpak stremio emby emby-snap emby-flatpak; do
         st=$(printf '%s\n' "$out" | sed -n "s/.*\"target\":\"$t\".*\"state\":\"\([^\"]*\)\".*/\1/p" | head -n 1)
@@ -542,17 +529,18 @@ do_apps() {
             *) say "  $t: not changed ($st: $(printf '%s' "$dt" | cut -c1-160))" ;;
         esac
     done
-    if [ "$on" = 1 ]; then record apps; else rm -rf "$pm/apps-installer"; fi
+    [ "$on" = 1 ] || { rm -rf "$pm/apps-installer"; return 3; }
 }
+mac_kodi() { [ "$os" = Darwin ] && { [ -d /Applications/Kodi.app ] || [ -d "$HOME/Library/Application Support/Kodi" ]; }; }
 do_kodi_addon() {
-    [ -f "$here/kodi/install.sh" ] || return 0
-    have kodi || [ -d "$HOME/.kodi" ] || { have flatpak && flatpak info tv.kodi.Kodi >/dev/null 2>&1; } || return 0
+    [ -f "$here/parts/kodi/install.sh" ] || return 3
+    have kodi || [ -d "$HOME/.kodi" ] || mac_kodi || { have flatpak && flatpak info tv.kodi.Kodi >/dev/null 2>&1; } || return 3
     say "Kodi add-on:"
     if [ "$dry" = 1 ]; then say "  would: sh kodi/install.sh install"; return 0; fi
-    mkdir -p "$pm/kodi-installer"; cp -R "$here/kodi/." "$pm/kodi-installer/"
+    mkdir -p "$pm/kodi-installer"; cp -R "$here/parts/kodi/." "$pm/kodi-installer/"
     out=$(PUSHMPC_KODI_DIR="$pm/kodi-installer" sh "$pm/kodi-installer/install.sh" install 2>&1); rc=$?
     printf '%s\n' "$out" | sed 's/^/  /'
-    if [ "$rc" = 0 ]; then record kodi-addon; else say "  the Kodi add-on's installer did not install it (exit $rc): Kodi keeps mpv as its external player"; fi
+    [ "$rc" = 0 ] || { say "  the Kodi add-on's installer did not install it (exit $rc): Kodi keeps mpv as its external player"; return 1; }
 }
 # capture mode (capture/: pushmpc-capture and its launcher) for the players with no other route here: a menu entry
 # "<Player> with PushMPC" each; browsers only on request (the launcher's enable). Undone by uninstall.
@@ -568,97 +556,134 @@ capture_players() {   # the launcher's keys of the players found here that PushM
     done
     # Plex: the Flathub one has its own route (do_plex); the Snap one gets do_apps' C-plugin route when its self-test
     # passes, and keeps this menu entry as the fallback
-    if have snap && snap list plex-desktop >/dev/null 2>&1 && ! recorded plex; then out="$out plex"; fi
+    if have snap && snap list plex-desktop >/dev/null 2>&1 && [ ! -d "$pm/plex-installer" ]; then out="$out plex"; fi
     printf '%s\n' "$out"
 }
 do_capture() {
-    [ "$os" = Darwin ] && return 0
-    [ -x "$here/capture/pushmpc-capture" ] && [ -f "$here/capture/pushmpc-capture.sh" ] || return 0
+    [ -x "$here/parts/capture/pushmpc-capture" ] && [ -f "$here/parts/capture/pushmpc-capture.sh" ] && [ -f "$here/parts/capture/pm_names.sh" ] || return 3
     list=$(capture_players)
     say "Capture mode:"
     if [ "$dry" = 1 ]; then say "  would: install capture/ into $pm/capture${list:+ and add menu entries for:$list}"; return 0; fi
     mkdir -p "$pm/capture"
-    cp "$here/capture/pushmpc-capture" "$pm/capture/pushmpc-capture" && chmod 755 "$pm/capture/pushmpc-capture"
-    cp "$here/capture/pushmpc-capture.sh" "$pm/capture/pushmpc-capture.sh"
-    record capture
+    cp "$here/parts/capture/pushmpc-capture" "$pm/capture/pushmpc-capture" && chmod 755 "$pm/capture/pushmpc-capture"
+    cp "$here/parts/capture/pushmpc-capture.sh" "$here/parts/capture/pm_names.sh" "$pm/capture/"
     if ! "$pm/capture/pushmpc-capture" --help >/dev/null 2>&1; then
         say "  pushmpc-capture does not start on this system (missing libraries?): no menu entries added"; return 0
     fi
     for p in $list; do sh "$pm/capture/pushmpc-capture.sh" enable "$p" | sed 's/^/  /'; done
     [ -n "$list" ] || say "  installed (no player without a route found; for a browser: sh $pm/capture/pushmpc-capture.sh enable firefox)"
 }
+# the settings app (app/: the program with its desktop entry and icon, or the Mac's bundle; their file names are the build's)
+app_files() {   # $app = its name, $1 = the folder it lies in
+    app=''; kind=desktop; [ "$os" = Darwin ] && kind=app
+    for f in "$1"/*."$kind"; do [ -e "$f" ] && app=$(basename "$f" .desktop); done
+}
+web_view_command() {
+    if have apt-get; then echo 'sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1'
+    elif have dnf; then echo 'sudo dnf install webkit2gtk4.1 libayatana-appindicator-gtk3'
+    elif have pacman; then echo 'sudo pacman -S webkit2gtk-4.1 libayatana-appindicator'
+    elif have zypper; then echo 'sudo zypper install libwebkit2gtk-4_1-0 libayatana-appindicator3-1'
+    else echo "your package manager's WebKitGTK 4.1 for GTK 3"; fi
+}
+tray_library() { (PATH=$PATH:/sbin:/usr/sbin; ! have ldconfig || ldconfig -p | grep -q 'appindicator3\.so\.1'); }
+do_app() {
+    app_files "$here/parts/app"; [ -n "$app" ] || return 3
+    say "Settings app:"
+    case $app in *.app) to=$HOME/Applications/$app ;; *) to=$pm/app ;; esac
+    if [ "$dry" = 1 ]; then say "  would: install it into $to"; return 0; fi
+    # beside the old one, then in its place: one that runs keeps the files it has open
+    rm -rf "$to.new"; mkdir -p "$(dirname "$to")"
+    case $app in *.app) cp -R "$here/parts/app/$app" "$to.new" ;; *) cp -R "$here/parts/app" "$to.new" ;; esac || return 1
+    rm -rf "$to"; mv "$to.new" "$to" || return 1
+    case $app in *.app) mkdir -p "$pm/app"; ln -sfn "$to" "$pm/app/$app"; say "  installed: $to"; return 0 ;; esac   # the link: what an uninstall without the download takes out
+    mkdir -p "$data/applications"
+    sed "s|^Exec=.*|Exec=\"$to/$app\"|; s|^Icon=.*|Icon=$to/$app.png|" "$to/$app.desktop" > "$data/applications/$app.desktop"
+    say "  installed: \"$(sed -n 's/^Name=//p' "$to/$app.desktop")\" in your desktop's menu"
+    if have ldd && ldd "$to/$app" 2>/dev/null | grep -q 'not found'; then
+        say "  it opens once your system's web view is there: $(web_view_command)"; say "  (PushMPC works in your players without it)"
+    elif have timeout && ! why=$(timeout 30 "$to/$app" --check 2>&1); then say "  it did not open here: ${why:-no answer}"
+    elif ! tray_library; then say "  its icon beside the clock needs your system's tray library: $(web_view_command)"; fi
+}
 do_mac() {
-    if have pushmpc-setup; then say "mpv / IINA (Homebrew's pushmpc-setup):"; [ "$dry" = 1 ] && say "  would: pushmpc-setup install" || { pushmpc-setup install | sed 's/^/  /'; record brew-setup; }
-    else say "mpv / IINA: install PushMPC with Homebrew first (brew install pushmpc), then run this again"; fi
+    if have pushmpc-setup; then say "mpv / IINA (Homebrew's pushmpc-setup):"; [ "$dry" = 1 ] && say "  would: pushmpc-setup install" || { pushmpc-setup install | sed 's/^/  /'; }
+    else say "mpv / IINA: install PushMPC with Homebrew first (brew install pushmpc), then run this again"; return 3; fi
+}
+
+# ------------------------------------------------------------------------------------------------ taking a part out
+# off <title> <folder that goes> <its installer> <arguments>: the part's own installer undoes it
+off() {
+    [ -z "$1" ] || say "$1:"; d=$2; f=$3; shift 3
+    if [ -f "$f" ]; then out=$(sh "$f" "$@" 2>&1); rc=$?; printf '%s\n' "$out" | sed 's/^/  /'; case $rc in 0|3) ;; *) return 1 ;; esac; fi   # 3: that player is gone
+    [ -z "$d" ] || rm -rf "$d"
+}
+undo_part() {
+    case $1 in
+        native) off "mpv (native hook)" "$pm/mpvnative-installer" "$pm/mpvnative-installer/pushmpc-native.sh" uninstall --target native ;;
+        kodi-addon) export PUSHMPC_KODI_DIR="$pm/kodi-installer"; off "Kodi add-on" "$pm/kodi-installer" "$pm/kodi-installer/install.sh" uninstall ;;
+        plex) say "Plex:"; plex_uninstall 2>&1 | sed 's/^/  /'; rm -rf "$pm/plex-installer" ;;
+        apps) off "Players with their own mpv" "$pm/apps-installer" "$pm/apps-installer/pushmpc-apps-linux.sh" uninstall ;;
+        setup|mpv-engine) ;;   # their files go with the package (the engine)
+        vlc) off VLC "$pm/pushmpc-selftest.mkv" "$pm/pushmpc-vlc.sh" uninstall && rm -f "$pm/pushmpc-vlc.sh" ;;
+        pmml) rm -rf "$pm/pmml.part"; pmml_others "$pm/pmml" "$pm/pmml.part"; rm -rf "$pm/pmml"; [ ! -d "$pm/pmml.part" ] || mv "$pm/pmml.part" "$pm/pmml"; say "PushFlow runtime removed" ;;
+        capture)
+            for x in stop 'disable --all'; do [ -f "$pm/capture/pushmpc-capture.sh" ] && sh "$pm/capture/pushmpc-capture.sh" $x >/dev/null 2>&1; done
+            rm -rf "$pm/capture"; say "Capture mode removed" ;;
+        app)
+            app_files "$pm/app"; case $app in *.app) rm -rf "$HOME/Applications/$app" ;; esac
+            for f in "$data/applications"/*.desktop; do if [ -f "$f" ] && grep -qF "Exec=\"$pm/app/" "$f"; then rm -f "$f"; fi; done   # the entry that starts ours
+            rm -rf "$pm/app"
+            say "Settings app removed" ;;
+        mac-ml) rm -rf "$macrt" "$macrt.part" "$macrt.download"; rmdir "$HOME/Library/Application Support/PushMPC" 2>/dev/null; say "Content model and its ONNX Runtime removed" ;;
+        brew-setup) ! have pushmpc-setup || pushmpc-setup uninstall | sed 's/^/  /' ;;
+    esac
 }
 
 # ------------------------------------------------------------------------------------------------ actions
+if [ "$action" = part ]; then
+    case $id in
+        setup|mpv-engine|native|kodi-addon|plex|apps|vlc|pmml|capture|app) do=do_$(printf '%s' "$id" | tr - _) ;;
+        mac-ml) do=do_mac_ml ;; brew-setup) do=do_mac ;; *) do='' ;;
+    esac
+    case ${do:+$verb} in ask) exit 0 ;; install) $do; exit $? ;; uninstall) undo_part "$id"; exit $? ;; esac
+    echo "setup.sh: no part '$id' or no verb '$verb'" >&2; exit 64
+fi
+[ "$action" = plan ] || . "$here/parts.sh"
 case $action in
     plan) make_plan; show_plan; list_players ;;
-    pmml) make_plan; do_pmml; do_mac_ml; [ "$dry" = 1 ] || { mkdir -p "$pm"; [ "$here/setup.sh" = "$pm/setup.sh" ] || cp "$here/setup.sh" "$pm/setup.sh"; } ;;
+    update)
+        [ -f "$pm/setup.sh" ] || { echo "PushMPC is not set up here: sh setup.sh install" >&2; exit 1; }
+        # shellcheck disable=SC2086
+        here=$pm prog=$pm/pushmpc-components engine update $look ;;
+    one)
+        case $verb in remove) verb=uninstall ;; add) verb=install ;; esac
+        engine run --op "$verb" --id "$id" --with-dependants ;;
+    only) parts_install "${choices#,}" "$only" ;;
+    pmml) parts_install "$(printf '%s' "$models" | sed 's/,/=wanted,/g')=wanted" "$models" ;;
     status)
         make_plan; show_plan; list_players
-        [ -f "$sstate" ] && { say "Setup's changes ($sstate):"; sed 's/^/  /' "$sstate"; }
-        [ -f "$pm/install.sh" ] && sh "$pm/install.sh" status | sed 's/^/  /'
+        engine list
+        [ ! -f "$pm/install.sh" ] || sh "$pm/install.sh" status | sed 's/^/  /'
         ;;
     install)
         say "PushMPC Setup ($os)"
         make_plan; show_plan; list_players; say ''
-        if [ "$os" = Darwin ]; then do_mac; do_mac_ml
-        else
-            [ -f "$here/install.sh" ] || { echo "setup.sh: install.sh is missing (run setup.sh from the unpacked PushMPC folder)" >&2; exit 1; }
-            do_native
-            # the Kodi add-on first: install.sh leaves a Kodi that has it alone
-            do_kodi_addon
-            do_plex
-            do_anime
-            do_content_model
-            # shellcheck disable=SC2086
-            PUSHMPC_NATIVE_HOOK=$hookon sh "$here/install.sh" install $pass; rc=$?
-            [ "$rc" = 0 ] || { echo "setup.sh: install.sh failed ($rc)" >&2; exit "$rc"; }
-            # after install.sh: Emby Theater shares the native hook block in ~/.config/mpv/mpv.conf when there is one
-            do_apps
-        fi
-        do_vlc
-        [ "$os" = Darwin ] && do_kodi_addon
-        do_pmml
-        do_capture
+        [ "$os" = Darwin ] || [ -f "$here/install.sh" ] || { echo "setup.sh: install.sh is missing (run setup.sh from the unpacked PushMPC folder)" >&2; exit 1; }
+        parts_install "${choices#,}"; rc=$?   # not 0: a part failed (reported above, the others are done), or nothing could be recorded
         # the plan again: NVIDIA's files may have arrived in the meantime
         make_plan; write_plan
-        if [ "$dry" = 0 ]; then mkdir -p "$pm"; [ "$here/setup.sh" = "$pm/setup.sh" ] || cp "$here/setup.sh" "$pm/setup.sh"; fi
         say ''
         say "Auto starts with: $mpv"
         say "Plan saved in $plan. Remove everything with: sh $pm/setup.sh uninstall"
+        # what this PC can do, timed once without a film: by itself, after this script has ended; it ends when a video is opened or it is done
+        if [ "$dry" = 0 ] && [ -x "$pm/pushmpc-components" ]; then say 'This PC is being measured in the background, once'; nohup "$pm/pushmpc-components" measure --install-dir "$pm" </dev/null >/dev/null 2>&1 & fi
+        exit $rc
         ;;
     uninstall)
-        if recorded native && [ -f "$pm/mpvnative-installer/pushmpc-native.sh" ]; then say "mpv (native hook):"; sh "$pm/mpvnative-installer/pushmpc-native.sh" uninstall --target native 2>&1 | sed 's/^/  /'; fi
-        [ "$dry" = 1 ] || rm -rf "$pm/mpvnative-installer"
-        if recorded vlc && [ -f "$pm/pushmpc-vlc.sh" ]; then say "VLC:"; sh "$pm/pushmpc-vlc.sh" uninstall | sed 's/^/  /'; fi
-        if recorded plex && [ -f "$pm/plex-installer/pushmpc-plex-linux.sh" ]; then say "Plex:"; plex_uninstall 2>&1 | sed 's/^/  /'; fi
-        if recorded plex && [ -f "$pm/plex-installer/pushmpc-plex-linux.sh" ]; then say "Plex (Flathub):"; sh "$pm/plex-installer/pushmpc-plex-linux.sh" uninstall 2>&1 | sed 's/^/  /'; fi
-        if recorded apps && [ -f "$pm/apps-installer/pushmpc-apps-linux.sh" ]; then say "Players with their own mpv:"; sh "$pm/apps-installer/pushmpc-apps-linux.sh" uninstall 2>&1 | sed 's/^/  /'; fi
-        if recorded kodi-addon && [ -f "$pm/kodi-installer/install.sh" ]; then say "Kodi add-on:"; PUSHMPC_KODI_DIR="$pm/kodi-installer" sh "$pm/kodi-installer/install.sh" uninstall 2>&1 | sed 's/^/  /'; fi
-        if recorded brew-setup && have pushmpc-setup; then pushmpc-setup uninstall | sed 's/^/  /'; fi
-        if [ "$dry" = 0 ] && recorded pmml; then rm -rf "$pm/pmml"; say "PushFlow runtime removed"; fi
-        if [ "$dry" = 0 ] && recorded mac-ml; then
-            rm -rf "$macrt" "$macrt.part" "$macrt.download"; rmdir "$HOME/Library/Application Support/PushMPC" 2>/dev/null
-            say "Content model and its ONNX Runtime removed"
-        fi
-        if [ "$dry" = 0 ] && recorded capture; then
-            [ -f "$pm/capture/pushmpc-capture.sh" ] && sh "$pm/capture/pushmpc-capture.sh" stop >/dev/null 2>&1
-            [ -f "$pm/capture/pushmpc-capture.sh" ] && sh "$pm/capture/pushmpc-capture.sh" disable --all >/dev/null 2>&1
-            rm -rf "$pm/capture"; say "Capture mode removed"
-        fi
-        if [ "$dry" = 0 ]; then rm -rf "$pm/kodi-installer" "$pm/plex-installer" "$pm/apps-installer"; rm -f "$pm/pushmpc-vlc.sh" "$pm/pushmpc-selftest.mkv" "$sstate" "$plan" "$pm/setup.sh"; fi
-        if [ -f "$pm/install.sh" ]; then
-            # shellcheck disable=SC2086
-            sh "$pm/install.sh" uninstall $pass
-        elif [ -f "$here/install.sh" ] && [ "$os" != Darwin ]; then
-            # shellcheck disable=SC2086
-            sh "$here/install.sh" uninstall $pass
-        fi
-        [ "$dry" = 1 ] || rmdir "$pm" 2>/dev/null
+        [ -z "$keep" ] || say "Flathub mpv kept, as chosen"
+        case $choices in *,pmml=wanted*) only=$models ;; esac
+        [ -z "$only" ] || { parts_remove "$keep" "$only"; exit $?; }
+        parts_remove "$keep" || exit 1
         say "PushMPC Setup's changes are undone."
         ;;
 esac
-exit 0
+

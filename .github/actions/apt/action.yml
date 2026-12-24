@@ -1,0 +1,19 @@
+# The one package step of the Linux runner jobs: apt-get install of a package list. A source that fails apt-get update
+# (12-12: the runner image's packages.microsoft.com answered 403, exit 100) only warns: the lists that did load are kept,
+# and a package the job needs from a broken source still fails, at the install. Fetching has a clock of its own and is
+# asked again (12-23: one job stood still in here until its step's 8 minutes ended, others took 30 seconds); the install is never cut.
+name: apt packages
+description: Installs Ubuntu packages; a failing source the job does not use is a warning
+inputs:
+  packages: { description: 'package names, space-separated', required: true }
+  recommends: { description: "'true' installs the recommended packages too", default: 'false' }
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env: { PKGS: '${{ inputs.packages }}', REC: '${{ inputs.recommends }}' }
+      run: |
+        o=(-qq); [ "$REC" = true ] || o+=(--no-install-recommends); sudo rm -f /var/lib/man-db/auto-update
+        sudo timeout -k 5 90 apt-get -qq update || echo "::warning::apt-get update failed for a source (listed above); installing from the lists that loaded"
+        for n in 1 2 3; do [ $n = 1 ] || echo "::warning::the packages did not come within 90 seconds or failed: asked again ($n of 3)"; if sudo timeout -k 5 90 apt-get "${o[@]}" install -y --download-only $PKGS > /dev/null; then break; fi; done
+        sudo apt-get "${o[@]}" install -y $PKGS > /dev/null

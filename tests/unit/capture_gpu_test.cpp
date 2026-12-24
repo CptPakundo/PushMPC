@@ -1,0 +1,115 @@
+// capture_test, module "gpu": Capture's pictures through the Vulkan engine (routes/capture/src/cap_gpu.h), out into host memory, no window. With grain removal
+// on: a clean film shows the same bytes; the picture that waits for its next one is listed, begins no pair and is no restart; one that nothing follows (a pause)
+// shows as it came, and stays so; a film with grain comes nearer to the clean one with the levels the engine measured. No Vulkan device: skipped
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+#include "cap_gpu.h"
+#include "../../routes/vapoursynth/src/platform.h"
+#include "../contract/logic_test.h"
+#ifdef _WIN32
+#include "../../platform/store/setting_seed.h"
+#include "../support/grain_film.h"
+#endif
+
+using namespace pmc;
+
+#ifdef _WIN32   // the setting is written into the run's own root, never the user's
+namespace {
+struct GrainOn {
+    bool ok = pm::Root() != pm::names::kRegRoot && !RegSetKeyValueW(HKEY_CURRENT_USER, pm::Root().c_str(), L"GrainRemoval", REG_SZ, L"On", sizeof(L"On"));
+    ~GrainOn() { if (ok) RegDeleteKeyValueW(HKEY_CURRENT_USER, pm::Root().c_str(), L"GrainRemoval"); }
+};
+struct Film {   // grey pictures
+    int w, h; std::vector<std::vector<uint8_t>> px;
+    Film(int width, int height, int n, double grain) : w(width), h(height)
+    {
+        std::mt19937 rng(9); std::normal_distribution<double> noise(0, 1);
+        for (int i = 0; i < n; ++i) { auto& p = px.emplace_back(size_t(w) * size_t(h) * 4, uint8_t(255));
+            for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) { const double v = grain_film::Luma(i, x, y);
+                std::fill_n(&p[(size_t(y) * size_t(w) + size_t(x)) * 4], 3, uint8_t(std::clamp(v + grain * noise(rng) + 0.5, 0.0, 255.0))); } }
+    }
+};
+struct Line {   // one pipeline and what it says
+    std::string said, err, desc; GpuPipeline g; bool ok = false;   // the engine last: at its end it may still say something
+    Line(Vk& vk, int w, int h) { GpuRequest r; r.w = w; r.h = h; r.upscaler = "off"; r.hostOut = true; r.log = [this](const std::string& l) { said += l + "; "; }; ok = g.Open(vk, r, desc, err); }
+    bool add(const Film& f, size_t at, uint64_t idx, bool disc) { SourceFrame s; s.width = f.w; s.height = f.h; s.ptr = f.px[at].data(); s.pitch = ptrdiff_t(f.w) * 4; return ok = ok && g.Add(idx, disc, s, err); }
+    I420 show(uint64_t a, uint64_t b, float t) { Pick p; p.valid = true; p.a = a; p.b = b; p.t = t; I420 o; ok = ok && g.Show(p, nullptr, &o, err); return o; }
+};
+bool Same(const I420& a, const I420& b) { return a.y == b.y && a.u == b.u && a.v == b.v; }
+double Apart(const I420& a, const I420& b) { double e = 0; for (size_t i = 0; i < a.y.size(); ++i) { const double d = double(a.y[i]) - b.y[i]; e += d * d; } return e / double(std::max<size_t>(a.y.size(), 1)); }
+}
+#endif
+
+LOGIC_MODULE(gpu)
+{
+#ifndef _WIN32
+    logic_test::Skip(lt_counts_, "the setting is written into a test's own registry root (Windows)");
+#else
+    Vk vk; std::string err;
+    if (!vk.CreateInstance({}, err) || !vk.CreateDevice(VK_NULL_HANDLE, "", true, err)) { logic_test::Skip(lt_counts_, "no Vulkan device: " + err); return; }
+    constexpr int kW = grain_film::kW, kH = grain_film::kH; const Film clean(kW, kH, grain_film::kDrawn, 0), grainy(kW, kH, grain_film::kDrawn, 1.5);   // of RGB, so 1.3 of luma
+    Line off(vk, kW, kH), noisy(vk, kW, kH), raw(vk, kW, kH); CHECK_MSG(off.ok && noisy.ok && off.g.Later() == 0 && off.desc.find("grain removal: off") != std::string::npos, "off: %s %s", off.desc.c_str(), off.err.c_str());
+    const GrainOn set; CHECK(set.ok); Line on(vk, kW, kH), film(vk, kW, kH); CHECK_MSG(on.ok && film.ok && on.g.Later() == 1 && on.desc.find("grain removal: on, strength 0.50") != std::string::npos, "on: %s %s", on.desc.c_str(), on.err.c_str());
+    if (!off.ok || !on.ok || !noisy.ok || !film.ok) return;
+    int other = 0, lists = 0; constexpr uint64_t kCut = 7;   // a restart in the middle
+    for (uint64_t i = 0; i < 12; ++i) {
+        off.add(clean, i, i, i == 0 || i == kCut); on.add(clean, i, i, i == 0 || i == kCut);
+        std::vector<uint64_t> want, starts = on.g.Discontinuities(); for (const uint64_t f : on.g.Frames()) if (f == 0 || f == kCut || f == on.g.Frames().front()) want.push_back(f);
+        lists += on.g.Frames().back() != i || (starts != want && i < 4);   // the waiting picture is there, and is no restart
+        if (i < 2 || i - 1 == kCut) continue;
+        other += !Same(off.show(i - 1, i - 1, 0), on.show(i - 1, i - 1, 0));
+        if (i != kCut) { const I420 a = off.show(i - 2, i - 1, 0.5f), b = on.show(i - 2, i - 1, 0.5f); other += Apart(a, b) > 0.05; }   // made by the same motion, whose start may lie elsewhere
+    }
+    CHECK_MSG(other == 0 && lists == 0 && on.ok && off.ok, "a clean film: %d pictures differ, %d lists wrong; %s%s", other, lists, on.err.c_str(), off.err.c_str());
+    int cleaned = 0, nearer = 0; uint64_t n = 0; double was = 0, is = 0; Line truth(vk, kW, kH); uint64_t t = 0;
+    const auto at = [](uint64_t i) { return grain_film::At(int64_t(i)); };
+    for (; n < 600 && cleaned < 20 && film.ok && noisy.ok; ++n) {
+        film.add(grainy, at(n), n, n == 0); noisy.add(grainy, at(n), n, n == 0); truth.add(clean, at(n), n, n == 0); if (n < 3) continue;
+        const I420 a = film.show(n - 1, n - 1, 0), b = noisy.show(n - 1, n - 1, 0); std::this_thread::sleep_for(std::chrono::milliseconds(grain_film::Pause(int64_t(n), cleaned > 0)));
+        if (Same(a, b)) continue;
+        const I420 c = truth.show(n - 1, n - 1, 0); const double e = Apart(a, c), e0 = Apart(b, c); is += e; was += e0; nearer += e < e0; ++cleaned; }
+    std::printf("  a film with grain: %d of %llu pictures without it, error %.3f was %.3f\n", cleaned, (unsigned long long)n, cleaned ? is / cleaned : 0, cleaned ? was / cleaned : 0);
+    CHECK_MSG(cleaned == 20 && nearer == cleaned, "a film with grain: %d cleaned, %d nearer; %s%s", cleaned, nearer, film.said.c_str(), film.err.c_str());
+    {   // grain put back over the pictures of the engine: as strong as it came, a made one's too
+        CHECK(pm::test::SeedSetting(pm::settings::kRow_grainRestore, L"On")); Line back(vk, kW, kH); pm::test::SeedSetting(pm::settings::kRow_grainRestore, L"Off"); CHECK_MSG(back.ok && back.desc.find(", as much grain put back") != std::string::npos, "%s %s", back.desc.c_str(), back.err.c_str());
+        Line pure(vk, kW, kH); int laid = 0; double came = 0, shown = 0, mid = 0;
+        for (uint64_t i = 0; i < 600 && laid < 10 && back.ok; ++i) { for (Line* l : { &back, &raw }) l->add(grainy, at(i), i, i == 0); pure.add(clean, at(i), i, i == 0); if (i < 3) continue;
+            const I420 a = back.show(i - 1, i - 1, 0), b = raw.show(i - 1, i - 1, 0); std::this_thread::sleep_for(std::chrono::milliseconds(grain_film::Pause(int64_t(i), laid > 0))); if (Same(a, b)) continue;
+            const I420 c = pure.show(i - 1, i - 1, 0); shown += Apart(a, c); came += Apart(b, c); mid += Apart(back.show(i - 2, i - 1, 0.5f), pure.show(i - 2, i - 1, 0.5f)); ++laid; }
+        std::printf("  grain put back: %d pictures, error %.3f of %.3f, over made ones %.3f\n", laid, shown / std::max(laid, 1), came / std::max(laid, 1), mid / std::max(laid, 1));
+        CHECK_MSG(laid == 10 && shown > 0.72 * came && shown < 1.32 * came && mid > 0.6 * came && mid < 1.5 * came, "put back: %d pictures, error %.3f of %.3f, over made ones %.3f; %s", laid, shown, came, mid, back.err.c_str());
+    }
+    // a pause: the newest picture is shown, as it came; the one after it changes nothing of it
+    t = n - 1; const I420 last = noisy.show(t, t, 0); const bool came = Same(film.show(t, t, 0), last), made = !film.show(t - 1, t, 0.5f).y.empty(); film.add(grainy, at(n), n, false); noisy.add(grainy, at(n), n, false);
+    CHECK_MSG(came && made && Same(film.show(t, t, 0), last) && film.ok, "a pause: the last picture as it came %d; %s", came, film.err.c_str());
+#endif
+}
+
+// one engine makes its pictures while others open and close on a thread of their own, on the same device: the same bytes as on a quiet one
+LOGIC_MODULE(gpu_beside)
+{
+    Vk vk; std::string err, desc;
+    if (!vk.CreateInstance({}, err) || !vk.CreateDevice(VK_NULL_HANDLE, "", true, err)) { logic_test::Skip(lt_counts_, "no Vulkan device: " + err); return; }
+    constexpr int kW = 320, kH = 180, kFilm = 40; std::vector<I420> quiet; int other = 0, opened = 0; std::string said;
+    for (const bool beside : { false, true }) {
+        GpuRequest r; r.w = kW; r.h = kH; r.upscaler = "off"; r.hostOut = true; GpuPipeline g; if (!g.Open(vk, r, desc, err)) { CHECK_MSG(false, "%s", err.c_str()); return; }
+        std::atomic<bool> stop{ false }; std::thread opens;
+        if (beside) opens = std::thread([&] { do { GpuPipeline n; std::string d, e; if (n.Open(vk, r, d, e)) ++opened; else said = e; } while (!stop); });
+        std::vector<uint8_t> px(size_t(kW) * kH * 4);
+        for (int i = 0; i < kFilm && err.empty(); ++i) {
+            for (int y = 0; y < kH; ++y) for (int x = 0; x < kW; ++x) { const uint8_t v = uint8_t(60 + ((x - 3 * i) / 16 + y / 16) % 2 * 90 + (x * 7 + y * 5) % 23); std::fill_n(&px[(size_t(y) * kW + size_t(x)) * 4], 4, v); }
+            SourceFrame f; f.width = kW; f.height = kH; f.ptr = px.data(); f.pitch = kW * 4; Pick p; p.valid = true; p.a = uint64_t(std::max(0, i - 1)); p.b = uint64_t(i); p.t = i ? 0.5f : 0; I420 o;
+            if (!g.Add(uint64_t(i), i == 0, f, err) || !g.Show(p, nullptr, &o, err)) break;
+            if (!beside) quiet.push_back(std::move(o)); else other += o.y != quiet[size_t(i)].y || o.u != quiet[size_t(i)].u || o.v != quiet[size_t(i)].v;
+        }
+        stop = true; if (opens.joinable()) opens.join();
+    }
+    CHECK_MSG(err.empty() && said.empty() && quiet.size() == size_t(kFilm) && !other && opened > 0, "%d engines opened and closed beside it: %d of %d pictures differ; %s%s", opened, other, kFilm, err.c_str(), said.c_str());
+}

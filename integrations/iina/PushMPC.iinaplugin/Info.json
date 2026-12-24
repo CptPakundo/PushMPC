@@ -2,7 +2,7 @@
   "name": "PushMPC",
   "identifier": "com.pushmpc.iina",
   "version": "1.0.0",
-  "description": "Frame generation and super resolution inside IINA through the PushMPC bridge (Homebrew pushmpc: VideoToolbox, ArtCNN on Metal), plus upscaling shaders picked for your Mac's chip (FSR 1, RAVU-Lite, FSRCNNX, ArtCNN as fragment passes) and judder-free smooth motion.",
+  "description": "Upscaling shaders picked for your Mac's chip (FSR 1, RAVU-Lite, FSRCNNX, ArtCNN as fragment passes) and judder-free smooth motion, on every Mac. On Macs with one of Apple's chips also frame generation and super resolution inside IINA, with PushMPC from Homebrew (VideoToolbox, ArtCNN on Metal).",
   "author": {
     "name": "PushMPC",
     "url": "https://github.com/CptPakundo/PushMPC"
