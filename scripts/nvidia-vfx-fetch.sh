@@ -7,6 +7,7 @@
 #   sh nvidia-vfx-fetch.sh [--dest DIR] [--pin FILE] [--accept-nvidia-license] [--force] [--keep-wheel] [--quiet]
 #   sh nvidia-vfx-fetch.sh --check [--dest DIR]        verify an installed runtime (exit 0 good, 1 bad or missing)
 #   sh nvidia-vfx-fetch.sh --uninstall [--dest DIR]
+#   sh nvidia-vfx-fetch.sh --download --accept-nvidia-license      the checked wheel into the cache only: the next install takes it from there
 #
 # DIR defaults to $XDG_DATA_HOME/pushmpc/nvidia-vfx, else ~/.local/share/pushmpc/nvidia-vfx (where the plugin looks;
 # PUSHMPC_NVVFX_DIR overrides both here and in the plugin). The layout is the wheel's (nvvfx/libs, nvidia_vfx.libs:
@@ -15,13 +16,17 @@
 # NVIDIA's licence (NVIDIA Software License Agreement + Product-Specific Terms for NVIDIA AI Products) must be accepted:
 # --accept-nvidia-license, or interactively. Exit codes: 0 done / skipped, 1 failed, 3 no wheel for this machine,
 # 4 licence not accepted. The installer (T4's install.sh) calls it as a separate step.
+#   sh nvidia-vfx-fetch.sh --weights-table OUT --pmml-cli EXE [--accept-nvidia-license]
+# any GPU (VFG-EMA, Experimental, on AMD/Intel/other): takes only the frame-generation library from the pinned wheel,
+# writes its weight table alone to OUT with `EXE vfg-weights --extract` and deletes the library and the wheel again.
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+lib=$here; . "$lib/pm_files.sh" || exit 1
 pin="$here/nvidia-vfx-pin.json"
 dest="${PUSHMPC_NVVFX_DIR:-}"
 [ -n "$dest" ] || { if [ -n "${XDG_DATA_HOME:-}" ]; then dest="$XDG_DATA_HOME/pushmpc/nvidia-vfx"; else dest="$HOME/.local/share/pushmpc/nvidia-vfx"; fi; }
-accept=0; force=0; keep=0; quiet=0; mode=install
+accept=0; force=0; keep=0; quiet=0; mode=install; table=''; pmmlcli=''
 while [ $# -gt 0 ]; do
     case "$1" in
         --dest) dest=$2; shift ;;
@@ -32,6 +37,9 @@ while [ $# -gt 0 ]; do
         --quiet) quiet=1 ;;
         --check) mode=check ;;
         --uninstall) mode=uninstall ;;
+        --download) mode=download ;;
+        --weights-table) mode=table; table=$2; shift ;;
+        --pmml-cli) pmmlcli=$2; shift ;;
         -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
         *) echo "nvidia-vfx-fetch: unknown option $1" >&2; exit 1 ;;
     esac
@@ -42,7 +50,9 @@ die() { echo "nvidia-vfx-fetch: $*" >&2; exit 1; }
 
 case "$(uname -m)" in
     x86_64|amd64) plat=linux_x86_64 ;;
-    *) echo "nvidia-vfx-fetch: NVIDIA publishes no Linux $(uname -m) wheel of the Video Effects runtime" >&2; exit 3 ;;
+    # the weight table is CPU-arch independent (pmml_cli only reads the library as data): the x86_64 wheel on any arch
+    *) if [ "$mode" = table ]; then plat=linux_x86_64
+       else echo "nvidia-vfx-fetch: NVIDIA publishes no Linux $(uname -m) wheel of the Video Effects runtime" >&2; exit 3; fi ;;
 esac
 [ -f "$pin" ] || die "pin file $pin not found"
 
@@ -55,18 +65,20 @@ version=$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' "$pin")
 files=$(printf '%s\n' "$block" | sed -n 's/^ *{ "name": "\([^"]*\)", "to": "\([^"]*\)", "size": \([0-9]*\), "sha256": "\([0-9A-Fa-f]*\)" }.*/\1|\2|\3|\4/p')
 [ -n "$files" ] || die "the pin lists no files for $plat"
 
-sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi | tr 'a-f' 'A-F'; }
 fsize() { wc -c < "$1" | tr -d ' '; }
 verify_tree() {   # $1 = root; prints the first problem
     printf '%s\n' "$files" | while IFS='|' read -r name to size hash; do
         f="$1/$to"
         [ -f "$f" ] || { echo "missing $to"; return 1; }
         [ "$(fsize "$f")" = "$size" ] || { echo "size of $to"; return 1; }
-        [ "$(sha256 "$f")" = "$(echo "$hash" | tr 'a-f' 'A-F')" ] || { echo "SHA-256 of $to"; return 1; }
+        [ "$(pm_sha "$f")" = "$(echo "$hash" | tr 'a-f' 'A-F')" ] || { echo "SHA-256 of $to"; return 1; }
     done
 }
 
-if [ "$mode" = uninstall ]; then rm -rf "$dest"; say "removed $dest"; exit 0; fi
+if [ "$mode" = uninstall ]; then
+    if pm_take "$dest"; then say "removed $dest"; else say "$dest stays: files that are not PushMPC's are in it"; fi
+    exit 0
+fi
 if [ "$mode" = check ]; then
     [ -d "$dest" ] || { echo "nvidia-vfx-fetch: not installed in $dest"; exit 1; }
     if problem=$(verify_tree "$dest"); then say "runtime $version in $dest: all $(printf '%s\n' "$files" | wc -l | tr -d ' ') files verified"; exit 0; fi
@@ -74,13 +86,14 @@ if [ "$mode" = check ]; then
 fi
 
 # an NVIDIA driver (the proprietary one: libcuda.so.1) or nothing to do
-if [ "$force" != 1 ]; then
+if [ "$force" != 1 ] && [ "$mode" != table ]; then
     if ! { [ -e /proc/driver/nvidia/version ] || command -v nvidia-smi >/dev/null 2>&1; }; then
         say "no NVIDIA proprietary driver found: skipped (PushMPC uses its other backends)"; exit 0
     fi
 fi
 # already there and intact
-if [ -d "$dest" ] && verify_tree "$dest" >/dev/null 2>&1 && [ "$(cat "$dest/.version" 2>/dev/null || true)" = "$version" ]; then
+[ "$mode" != install ] || pm_whole "$dest"
+if [ "$mode" = install ] && [ -d "$dest" ] && verify_tree "$dest" >/dev/null 2>&1 && [ "$(pm_record_version "$dest")" = "$version" ]; then
     say "runtime $version already installed and verified in $dest"; exit 0
 fi
 
@@ -115,14 +128,32 @@ if fetch "https://pypi.nvidia.com/nvidia-vfx/" "$idx" 2>/dev/null; then
 else
     say "note: the index page could not be read; checking against the pin's SHA-256 only"
 fi
-if [ ! -f "$whl" ] || [ "$(sha256 "$whl")" != "$wsha" ]; then
+if [ ! -f "$whl" ] || [ "$(pm_sha "$whl")" != "$wsha" ]; then
     say "downloading $wheel"
     fetch "$url" "$whl.part" || die "download failed: $url"
     mv -f "$whl.part" "$whl"
 fi
-got=$(sha256 "$whl")
+got=$(pm_sha "$whl")
 [ "$got" = "$wsha" ] || { rm -f "$whl"; die "SHA-256 mismatch for $wheel: $got (pin $wsha)"; }
 say "wheel verified ($wsha)"
+[ "$mode" != download ] || exit 0
+
+if [ "$mode" = table ]; then   # the weight table alone: the library is extracted, checked, read and deleted again
+    [ -n "$table" ] && [ -n "$pmmlcli" ] && [ -x "$pmmlcli" ] || { rm -f "$whl"; die "--weights-table needs --pmml-cli EXE (an executable pmml_cli)"; }
+    lib=$(printf '%s\n' "$files" | grep '/libnvVFXVideoFrameGeneration\.so|' | head -n 1)
+    [ -n "$lib" ] || { rm -f "$whl"; die "the pin lists no frame-generation library for $plat"; }
+    lname=$(printf '%s' "$lib" | cut -d'|' -f1); lhash=$(printf '%s' "$lib" | cut -d'|' -f4 | tr 'a-f' 'A-F')
+    tx="${table}.x.$$"; rm -rf "$tx"; mkdir -p "$tx" "$(dirname "$table")"
+    trap 'rm -rf "$tx"; rm -f "$whl"' EXIT
+    if command -v unzip >/dev/null 2>&1; then unzip -q -o "$whl" "$lname" -d "$tx" || die "unzip failed"
+    elif command -v bsdtar >/dev/null 2>&1; then bsdtar -xf "$whl" -C "$tx" "$lname" || die "bsdtar failed"
+    elif command -v python3 >/dev/null 2>&1; then python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract(sys.argv[2], sys.argv[3])' "$whl" "$lname" "$tx" || die "python3 extraction failed"
+    else die "need unzip, bsdtar or python3 to extract the wheel"; fi
+    [ "$(pm_sha "$tx/$lname")" = "$lhash" ] || die "SHA-256 of $lname does not match the pin"
+    "$pmmlcli" vfg-weights --extract "$tx/$lname" --out "$table" || die "pmml_cli could not extract the weight table"
+    say "VFG-EMA weight table (Experimental) written to $table; NVIDIA's library and the wheel deleted"
+    exit 0
+fi
 
 stage="$dest.new.$$"
 rm -rf "$stage"; mkdir -p "$stage"
@@ -147,11 +178,6 @@ done
 rm -rf "$x"
 problem=$(verify_tree "$stage") || die "extracted files do not match the pin: $problem"
 chmod -R u+rwX,go+rX "$stage"
-echo "$version" > "$stage/.version"
-rm -rf "$dest.old"
-[ -d "$dest" ] && mv "$dest" "$dest.old"
-mv "$stage" "$dest"
-rm -rf "$dest.old"
-trap - EXIT
+pm_put "$stage" "$dest" nvidia-vfx "$version" || die "the files could not be put into $dest"
 [ "$keep" = 1 ] || rm -f "$whl"
 say "installed nvidia-vfx $version ($(printf '%s\n' "$files" | wc -l | tr -d ' ') files, verified) in $dest"

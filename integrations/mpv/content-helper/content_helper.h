@@ -25,7 +25,7 @@
 #include <string>
 #include <system_error>
 #include <vector>
-#include "pushmpc/content_detect.h"
+#include "../../../logic/content/content_detect.h"
 
 namespace pushmpc::content::mpvhelper {
 
@@ -236,6 +236,20 @@ struct StatusInfo {
     long long pictures = 0, dropped = 0;
 };
 inline const char* ClassKey(int cls) { return cls == kDrawn ? "drawn" : cls == kUnknown ? "measuring" : "not-drawn"; }
+// The model text pushmpc.lua shows ("animation measure: the image model (<this>)"): content_model.h's ready line
+// without its prefix, and of its load note only the time:
+//   "content: image model CPU, loaded in 924 ms (load 1 in this process)" -> "CPU, loaded in 924 ms"
+//   "content: image model CPU, reused (loaded once in this process)"      -> "CPU"
+inline std::string ModelLabel(const std::string& line)
+{
+    static const std::string kPre = "content: image model ", kReused = ", reused (", kLoaded = ", loaded in ";
+    std::string m = line.rfind(kPre, 0) == 0 ? line.substr(kPre.size()) : line;
+    if (const size_t r = m.rfind(kReused); r != std::string::npos) m.erase(r);
+    else if (const size_t l = m.rfind(kLoaded); l != std::string::npos) {
+        if (const size_t e = m.find(" ms", l + kLoaded.size()); e != std::string::npos) m.erase(e + 3);
+    }
+    return m;
+}
 inline std::string StatusText(const StatusInfo& i, const ImageTracker& t)
 {
     const State& s = t.Current();
@@ -248,8 +262,7 @@ inline std::string StatusText(const StatusInfo& i, const ImageTracker& t)
       << "pImage=" << i.pImage << "\n" << "pDrawn=" << s.drawnShare << "\n" << "pCg=" << i.pCg << "\n"
       << "logOdds=" << s.logOdds << "\n" << "cgLogOdds=" << s.cgLogOdds << "\n" << "changes=" << s.changes << "\n"
       << "ms=" << i.ms << "\n" << "pictures=" << i.pictures << "\n" << "dropped=" << i.dropped << "\n" << "cutL1=" << i.cutL1 << "\n"
-      << "holdRepair=" << p.holdRepair << "\n" << "animeUpscaler=" << p.animeUpscaler << "\n" << "animeUpscalerDs=" << p.animeUpscalerDs << "\n"
-      << "signHold=" << p.signHold << "\n" << "lineArt=" << p.lineArt << "\n" << "animeDeband=" << p.animeDeband << "\n";
+      << "holdRepair=" << p.holdRepair << "\n" << "animeUpscaler=" << p.animeUpscaler << "\n" << "animeUpscalerDs=" << p.animeUpscalerDs << "\n";
     return o.str();
 }
 inline std::map<std::string, std::string> ParseStatus(const std::string& t)

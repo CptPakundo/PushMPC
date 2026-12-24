@@ -1,0 +1,8 @@
+{
+  "about": "What can switch variable refresh on for one player alone: one row per back end (logic/vrr/switch.h Writer), generated into logic/vrr/backends.h. id = the back end's code; cards = the vendor of the card that drives the player's screen (nvidia | amd | intel | other); experimental = written but never tried on a real card here: used only when the setting VrrSwitch says Experimental; name = what its words call it; offer = the button of a page, {players} = the players it reaches. AMD's per-game FreeSync has no row: the name and the value of that entry are not public.",
+  "backends": [
+    { "id": "nvidia", "cards": ["nvidia"], "experimental": false, "name": "G-SYNC", "offer": "Turn on G-SYNC for {players}" },
+    { "id": "intel", "cards": ["intel"], "experimental": true, "name": "Adaptive Sync", "offer": "Turn on Adaptive Sync (Experimental)" },
+    { "id": "windows", "cards": ["amd", "intel", "other"], "experimental": true, "name": "Optimizations for windowed games", "offer": "Optimize the player's window (Experimental)" }
+  ]
+}

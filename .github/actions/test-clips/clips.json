@@ -1,0 +1,8 @@
+{
+  "what": "Public test clips of every CI check (CI data, never shipped; action.yml beside it caches them, keyed by frames + names): Xiph derf 720p50 Y4M, the first frames by an HTTP range. pmml = the names pmml's checks use",
+  "frames": 64,
+  "frameBytes": 1382406,
+  "names": ["ducks_take_off", "park_joy", "in_to_tree", "old_town_cross"],
+  "pmml": ["ducks_take_off", "park_joy", "in_to_tree"],
+  "url": "https://media.xiph.org/video/derf/y4m/{name}_420_720p50.y4m"
+}

@@ -1,0 +1,135 @@
+// Module "playing": contract of logic/auto/step/playing.h, one table for every host. A film plays on a clock of the test's own; each host tells the object what it really can (the ways),
+// and the same things have to follow: a film in time, one whose disk is slow, whose player asks late or whose window stands still gives nothing up; one whose work takes longer than
+// its pictures does, never the user's own count; what went comes back at a seek, a pause, another speed and the user's change, and what then failed at once stays away.
+#include "logic_test.h"
+#include "../../logic/auto/step/patience.h"
+#include "../../logic/auto/step/playing.h"
+#include <ranges>
+
+namespace {
+using namespace pm; using step::PlayingFilm;
+constexpr double kFps = 24, kFrame = 1 / kFps; constexpr int kMade = 5;
+
+// how a host tells: numbers (the player asks for pictures by number), asked (it knows when), due (it knows when each is due), waits (it waits for a core's pictures, and how long), plan (it has Auto's)
+struct Way { const char* id; bool numbers, asked, due, waits, plan; };
+constexpr Way kWays[] = {
+    { "mpv, the core", false, false, false, false, true }, { "mpv, the other engines", true, false, false, false, false },
+    { "VapourSynth, the core", true, true, false, false, true }, { "VapourSynth, the other engines", true, true, false, false, false },
+    { "the bridge: VLC and Kodi on the core", false, false, false, true, true }, { "VLC, the other engines", false, false, true, false, false }, { "Kodi, the other engines", false, false, false, false, false },
+};
+// what plays: work: our own time for a source picture, of that picture's time; source: how long the disk takes for one, of the same; asks: the player's own pace; held: so many
+// seconds more our own calls hold the host for one, whatever the count: a full PC
+struct Load { double work = 0.4, source = 0, asks = 1, held = 0; };
+
+// a maker beside the player that leaves a pair when its time is over
+struct Beside { const char* id; double ahead, picture, search; int each = 0; double stall = 0; int span = 1; bool late = false; };
+
+struct Plays {
+    const Way& way; PlayingFilm film; double t = 100, media = 0, due = 100.5, speed = 1, core = 0; int64_t n = 0; bool ours = true; Choice runs; std::vector<std::string> said;
+    explicit Plays(const Way& w, bool own = false) : way(w), ours(!own)
+    {
+        runs.multiplier = kMade; film.Told([this](const std::string& s) { said.push_back(s); }); film.Open("a film", "visuals", t); film.Rate(kFps); film.Screen(120, false); film.Decided();
+    }
+    int K() const { return film.Most(kMade); }
+    void Next(const Load& l)
+    {
+        const double frame = kFrame / speed, asked = std::max(t, due - 0.5 + (l.asks - 1) * frame); double work = l.work * frame * K() / kMade; const int k = K();
+        t = asked + l.source * frame; const double from = t; t += l.held;   // the source first, then the engine
+        if (way.waits) {   // the core works beside the player, one pair after the other; the host waits two and a half pictures for a pair, and what is given up is not caught up with for ever
+            const double begin = std::max(core, from), until = from + 2.5 * frame; core = std::min(begin + work, from + 4 * frame);
+            for (int i = 0; i < k; ++i) { const double ready = begin + l.held + work * (i + 1) / k; film.Came(ready <= until, t + frame * i / k, int64_t((media + frame * i / k) * 1e7), (std::max(t, std::min(ready, until)) - from) * 1000); }
+        } else for (double told = from; const int i : std::views::iota(0, k)) {
+            t = from + l.held + work * (i + 1) / k; const double at = due + frame * i / k; const int64_t when = int64_t(t * 1e7), m = int64_t((media + frame * i / k) * 1e7);
+            pm_pacing p{ .handoff = when }; if (way.asked) p.asked = int64_t(asked * 1e7); if (way.due) p.due = int64_t(at * 1e7), p.ready = when;
+            if (way.numbers) film.Handed(p, m, n, way.asked ? (t - told) * 1000 : -1); else film.Handed(p, m); told = t;
+        }
+        if (!way.waits && !(way.numbers && way.asked)) film.Worked((l.held + work) * 1000); if (!way.waits && !way.numbers) film.Source();
+        if (way.plan) film.Look(t, runs, ours, [] {}, [&](int most, int code, bool) { Choice c = runs; c.multiplier = most ? std::min(most, kMade) : kMade; c.predictedMs = 20.0 * c.multiplier; c.budgetMs = 45; (void)code; return c; });
+        else film.Look(t, ours ? kMade : 1);
+        media += frame; ++n; if (t > due + 1) due = t + 0.5; else due += frame;   // far behind: the player starts its clock again
+    }
+    void For(double seconds, const Load& l) { for (const double end = media + seconds; media < end;) Next(l); }
+};
+}  // namespace
+
+LOGIC_MODULE(playing)
+{
+    const Load fits, heavy{ 1.6 }, disk{ 0.3, 1.5 }, stuck{ 0.3, 4 * kFps }, asks{ 0.3, 0, 1.4 }, held{ 0.3, 0, 1, 4 };
+    for (const Way& w : kWays) {
+        const auto stays = [&](const char* what, const Load& l) { Plays p(w); p.For(40, l); CHECK_MSG(p.K() == kMade && !p.film.Given(), "%s: %s: x%d (%s)", w.id, what, p.K(), p.said.empty() ? "" : p.said.back().c_str()); };
+        stays("in time", fits); stays("the disk is slow", disk); stays("the disk takes four seconds a picture", stuck); stays("the player asks late", asks);
+        { Plays p(w); for (int i = 0; i < 12; ++i) { p.For(3, fits); p.t += 2; p.due += 2; } CHECK_MSG(p.K() == kMade, "%s: the window stands still again and again: x%d", w.id, p.K()); }
+        { Plays p(w, true); p.For(40, heavy); CHECK_MSG(p.K() == kMade, "%s: the user's own count: x%d", w.id, p.K()); }
+        {   // a PC so full that our own calls take four seconds a picture: no pause of anybody's. The count goes down and stays down; a pause of the user's brings it back all the same
+            Plays p(w); for (int i = 0; i < 40; ++i) p.Next(held); const int down = p.K(); int most = down; for (int i = 0; i < 20; ++i) p.Next(held), most = std::max(most, p.K());
+            p.For(60, fits); const int still = p.K(); p.t += 4, p.due += 4, p.Next(fits);
+            CHECK_MSG(down < kMade && most == down && still == down && p.K() == kMade, "%s: four seconds of our own work a picture: x%d, then x%d at most, in time again x%d, a pause of four seconds x%d", w.id, down, most, still, p.K());
+        }
+        // late: the count goes down until it fits; in time again it stays there; every break brings it back
+        int late = 0;
+        for (const char* const by : { "a seek", "a pause", "another speed", "the user's change", "the same film opened again" }) {
+            Plays p(w); p.For(40, heavy); late = p.K(); const bool told = p.film.Moved() && p.film.Less(); p.film.Decided();
+            p.For(60, fits); const int still = p.K();
+            const std::string what = by; if (what == "a seek") p.film.Seek(p.t), p.n += 100; else if (what == "a pause") p.t += 5, p.due += 5, p.Next(fits); else if (what == "another speed") p.speed = 1.5, p.film.Speed(1.5, p.t);
+            else if (what == "the user's change") p.film.User("visuals"); else p.film.Open("a film", "visuals", p.t);
+            const step::Since since = p.film.Happened();
+            CHECK_MSG(late >= 1 && late < kMade && told && still == late && p.K() == kMade && p.film.Due() && since.Free(), "%s: late x%d (told %d), in time again x%d, %s x%d (free %d)", w.id, late, int(told), still, by, p.K(), int(since.Free()));
+            p.film.Decided(); CHECK(!p.film.Due());
+        }
+        {   // what came back and failed at once stays away for five minutes, also over a seek; another film knows nothing of it
+            Plays p(w); p.For(40, heavy); p.film.Seek(p.t), p.n += 100; const int back = p.K(); p.For(9, heavy); const int again = p.K(); p.film.Seek(p.t), p.n += 100; const int barred = p.K(); PlayingFilm other = p.film; other.Open("another film", "visuals", p.t); const int fresh = other.Most(kMade); p.For(330, fits); p.film.Seek(p.t); const int after = p.K();
+            CHECK_MSG(back == kMade && again < kMade && barred == again && fresh == kMade && after == kMade, "%s: back x%d, failed x%d, the next seek x%d, another film x%d, five minutes later x%d", w.id, back, again, barred, fresh, after);
+        }
+        std::printf("  %s: x%d, late x%d\n", w.id, kMade, late);
+    }
+    {   // a count that cannot change before the film is opened again (Fixed): it is owed, and the next filter opens with it once; the one after it has the count back
+        Plays p(kWays[2]); p.film.Fixed("the clip's rate was declared to the player"); p.For(40, heavy); CHECK_MSG(p.K() == kMade && p.said.size() == 1 && p.said[0].find("from the next seek on: the clip's rate") != std::string::npos, "x%d, %d lines, %s", p.K(), int(p.said.size()), p.said.empty() ? "" : p.said.back().c_str());
+        PlayingFilm next = p.film; next.Open("a film", "visuals", p.t); const int owed = next.Most(kMade); next.Decided(); next.Open("a film", "visuals", p.t + 60); CHECK_MSG(owed < kMade && next.Most(kMade) == kMade, "owed x%d, then x%d", owed, next.Most(kMade));
+        next = p.film; next.Open("a film", "smoothness", p.t); CHECK(next.Most(kMade) == kMade);   // another preset: another rule
+        next = p.film; next.Open("", "visuals", p.t); CHECK(next.Most(kMade) == kMade);              // a player that names no film
+    }
+    // the playing speed, where the pictures' times are the film's own (mpv, IINA, VapourSynth). work: our own time for a source picture, of that picture's time at normal speed; the player
+    // takes a picture when its turn comes and not sooner, half a second ahead
+    for (const auto& [what, speed, said, work, late] : { std::tuple{ "faster, too slow for it", 1.5, true, 0.9, true }, { "faster, in time", 1.5, true, 0.5, false }, { "slower, in time", 0.5, true, 1.6, false },
+             { "slower and too slow even so", 0.5, true, 3.0, true }, { "slower, nobody says it", 0.5, false, 1.6, false }, { "normal, nobody says it, too slow", 1.0, false, 1.6, true }, { "faster, nobody says it", 1.5, false, 0.9, false } }) {
+        step::KeptFilm film; double t = 100, due = 100.5;
+        film.Play("", "visuals", kFps, 120, false, t, {}); film.Speed(said ? speed : 0, t);
+        for (int64_t n = 0; n < int64_t(40 * kFps * speed); ++n) {
+            t = std::max(t, due - 0.5); const int k = film.Most(kMade);
+            for (int i = 0; i < k; ++i) { const double ms = work * kFrame * 1000 / kMade; t += ms / 1000; film.Worked(ms); film.Handed({ .handoff = int64_t(t * 1e7) }, int64_t((double(n) + double(i) / k) * kFrame * 1e7), n, kMade); }
+            due = t > due + 1 ? t + 0.5 : due + kFrame / speed;
+        }
+        CHECK_MSG((film.Most(kMade) < kMade) == late, "the film plays at %.1fx (%s): x%d of x%d", speed, what, film.Most(kMade), kMade);
+    }
+    for (const auto& [known, of, seconds, down] : { std::tuple{ 1, 360, 180, false }, std::tuple{ 1, 240, 40, true }, std::tuple{ 2, 288, 40, true }, std::tuple{ 1, 72, 40, true }, std::tuple{ 8, 72, 40, true } }) {   // every picture late, and of most pairs nobody knows the work (VLC: none was made of them). One measured in fifteen seconds is a stall and says nothing, however long that goes on; one in ten, one or eight in every window (three seconds) are a slow PC
+        PlayingFilm f; f.Open("a", "visuals", 100); f.Rate(kFps); f.Screen(120, false); f.Decided(); std::string said; f.Told([&](const std::string& line) { said = line; });
+        for (int n = 0; n < seconds * int(kFps); ++n) { const double t = 100 + n * kFrame; const int64_t at = int64_t(t * 1e7); if (n % of < known) f.Worked(3000 * kFrame); f.Source(); f.Handed({ .due = at - 5000000, .ready = at, .handoff = at }, int64_t(n * kFrame * 1e7)); f.Look(t, kMade); }
+        CHECK_MSG((f.Most(kMade) < kMade) == down, "late, the work of %d pairs in %d is known: x%d of x%d; %s", known, of, f.Most(kMade), kMade, said.c_str());
+    }
+    // who makes the pictures works beside the player, one pair after the other, and stops when a pair's time is over (film.h Whole). ahead: how long before its time a pair is asked for;
+    // picture, search: our work, stall: one search in every `each` pairs takes so long; all in pictures of the film, span: what a pair lasts
+    for (const auto& w : { Beside{ "in time", 5, .1, .1 }, Beside{ "asked for too late, a search held up now and then", -12, .1, .1, 24, 10 }, Beside{ "in time, a search held up now and then", 5, .1, .1, 24, 10 },
+             Beside{ "asked for a little too late, drawings held for two", -1.5, .15, .2, 0, 0, 2 }, Beside{ "one picture takes three", 5, 3, .1, 0, 0, 1, true }, Beside{ "one picture takes six", 5, 6, .1, 0, 0, 1, true },
+             Beside{ "the search alone takes more than there is", 5, .1, 1.3, 0, 0, 1, true }, Beside{ "four pictures take one and a half", 5, .375, .1, 0, 0, 1, true } }) {
+        PlayingFilm f; f.Open("a", "visuals", 100); f.Rate(kFps); f.Screen(120, false); f.Decided(); std::string said; f.Told([&](const std::string& line) { said = line; }); double free = 0;
+        for (int n = 0; n < 40 * int(kFps) / w.span; ++n) {
+            const int k = f.Most(kMade), wanted = k * w.span - 1; const double span = w.span * kFrame, date = 100 + n * span, begun = std::max(free, date - w.ahead * kFrame), last = date + span * wanted / (wanted + 1);
+            const double searched = begun + kFrame * (w.stall && n % w.each == w.each - 1 ? w.stall : w.search); int made = 0; double t = searched; std::vector<double> there;
+            for (; made < wanted && t <= last; ++made) there.push_back(t += w.picture * kFrame);
+            free = t; f.Pair({ wanted, made, (searched - begun) * 1000, (t - searched) * 1000, span * 1000, begun <= last });
+            for (int i = 0; i < std::max(wanted, 1); ++i) { const double due = date + span * (i + 1) / (wanted + 1), at = i < made ? there[size_t(i)] : std::max(t, due + 1e-6); f.Handed({ .due = int64_t(due * 1e7), .ready = int64_t(at * 1e7), .handoff = int64_t(at * 1e7) }, int64_t(due * 1e7)); }
+            f.Look(t, kMade);
+        }
+        CHECK_MSG((f.Most(kMade) < kMade) == w.late, "beside the player, %s: x%d of x%d; %s", w.id, f.Most(kMade), kMade, said.c_str());
+    }
+    {   // an engine that hangs (patience.h): the wait goes by what it has shown in this film, over the filter's rebuild at a seek, and never cuts what a sound one was seen to need
+        step::Patience a("a film"); const double least = a.Ms(1000 / kFps), slow = a.Ms(5000);
+        a.Busy(10); a.Busy(11); a.Moved(12.7); a.Moved(30); const double sound = a.Ms(1000 / kFps); a.Busy(40); a.Moved(43.5); const double shown = a.Ms(1000 / kFps); a.Busy(50); a.Moved(59, true);
+        const step::Patience seek("a film"), another("another film"), none;
+        CHECK_MSG(least >= 3500 && slow == 10000 && std::lround(sound) == 5400 && std::lround(shown) == 7000 && a.Ms(1000 / kFps) == shown && seek.Ms(1000 / kFps) == shown && another.Ms(1000 / kFps) == least && none.Ms(1000 / kFps) == least,
+                  "least %.0f ms, pictures of 5 s %.0f, 2.7 s shown %.0f, 3.5 s shown %.0f, a start of 9 s %.0f, after a seek %.0f, another film %.0f", least, slow, sound, shown, a.Ms(1000 / kFps), seek.Ms(1000 / kFps), another.Ms(1000 / kFps));
+    }
+    {   // the screen: what it says at the open is no change, another one frees the count
+        PlayingFilm f; f.Open("a", "visuals", 1); f.Screen(60, false); f.Decided(); f.Screen(60, false); CHECK(!f.Due()); f.Screen(120, false); CHECK(f.Due() && f.Happened().screen); f.Decided(); f.Screen(120, false, true); CHECK(f.Happened().screen);
+    }
+}

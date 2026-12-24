@@ -14,7 +14,8 @@ name: kodi-addon
 
 on:
   push:
-    paths: ['kodiaddon/**', 'vsplugin/engines/**', 'vsplugin/third_party/pushfps-portable/**', '.github/workflows/kodi-addon.yml']
+    paths: ['routes/kodi/**', 'tests/data/**', 'tests/*.h', 'tests/support/**', 'cmake/test_data.cmake', 'tests/e2e/**', 'engine/include/pushmpc/pm_names*', 'engine/include/pushmpc/pm_players.h', 'engine/include/pushmpc/pm_components.h', 'engine/include/pushmpc/pushcore_abi.h', 'engine/include/pushmpc/abi_rules.h', 'platform/**', 'scripts/pm_names.ps1', 'scripts/pm_fetch.ps1', 'scripts/pm_install_files.ps1', 'cmake/**', 'engines/**', 'engine/include/pushmpc/hud_*.h', 'routes/vapoursynth/third_party/pushfps-portable/**', '.github/actions/apt/**', '.github/workflows/kodi-addon.yml']
+    branches: ['**']
   # release.yml builds the release's Kodi add-on through this workflow (artifacts pushmpc-kodi-Windows / -Linux /
   # -Linux-aarch64 / -macOS and pushmpc-kodi-zips)
   workflow_call:
@@ -59,6 +60,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - { uses: ./.github/actions/toolchain, with: { tools: msvc } }
 
       - name: Kodi dev kit (sparse checkout of the release tag)
         id: devkit
@@ -77,12 +79,12 @@ jobs:
           path: ${{ runner.temp }}/ffmpeg
           key: ffmpeg-${{ env.FFMPEG_VERSION }}-${{ runner.os }}-v1
 
+      - { uses: ./.github/actions/apt, if: "runner.os == 'Linux' && steps.ffcache.outputs.cache-hit != 'true'", with: { packages: nasm, recommends: true } }
       - name: FFmpeg static (Linux)
         if: runner.os == 'Linux' && steps.ffcache.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          sudo rm -f /var/lib/man-db/auto-update; sudo apt-get update -qq && sudo apt-get install -y -qq nasm
-          bash kodiaddon/ci/build-ffmpeg.sh "$FFMPEG_VERSION" "$RUNNER_TEMP/ffmpeg"
+          bash routes/kodi/ci/build-ffmpeg.sh "$FFMPEG_VERSION" "$RUNNER_TEMP/ffmpeg"
 
       - name: FFmpeg shared (Windows, BtbN build)
         if: runner.os == 'Windows' && steps.ffcache.outputs.cache-hit != 'true'
@@ -106,17 +108,16 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          cmake -S vsplugin -B bs -A x64 > /dev/null
+          cmake -S routes/vapoursynth -B bs -A x64 > /dev/null
           cmake --build bs --config Release --target pushcore_stub
           d=$RUNNER_TEMP/stubcore; mkdir -p "$d"
-          cp "$(find bs vsplugin/bin -name pushcore.dll 2>/dev/null | head -1)" "$d/"
+          cp "$(find bs routes/vapoursynth/bin -name pushcore.dll 2>/dev/null | head -1)" "$d/"
           echo "STUB_CORE=$d" >> "$GITHUB_ENV"
 
       - name: Configure and build
         shell: bash
         run: |
-          stub=(); [ -n "${STUB_CORE:-}" ] && stub=(-DPM_STUB_CORE_DIR="$STUB_CORE")
-          cmake -S kodiaddon -B build -DCMAKE_BUILD_TYPE=Release "${stub[@]}" \
+          cmake -S routes/kodi -B build -DCMAKE_BUILD_TYPE=Release \
             -DKODI_DEVKIT="$RUNNER_TEMP/xbmc/xbmc/addons/kodi-dev-kit/include" -DFFMPEG_ROOT="$RUNNER_TEMP/ffmpeg"
           cmake --build build --config Release --parallel
           ls -la build/addon/inputstream.pushmpc
@@ -127,19 +128,11 @@ jobs:
             echo "exported av* symbols (must be 0): $(nm -D --defined-only "$f" | grep -c ' av' || true)"
           fi
 
-      - name: Unit tests (on Linux the GPU engine runs on lavapipe and is required)
+      - name: Unit tests (the pushcore route and its bridge on WARP with the stub core)
         if: ${{ format('{0}', inputs.tests) != 'false' }}
         shell: bash
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo rm -f /var/lib/man-db/auto-update; sudo apt-get update -qq && sudo apt-get install -y -qq mesa-vulkan-drivers > /dev/null
-            # zero copy test: udmabuf stands in for Kodi's dma-buf frame buffers
-            sudo modprobe udmabuf 2>/dev/null || echo "no udmabuf module"; sudo modprobe vgem 2>/dev/null || echo "no vgem module"
-            sudo udevadm settle || true; sudo chmod 666 /dev/udmabuf /dev/dri/card* 2>/dev/null || true; ls -l /dev/udmabuf /dev/dri 2>&1 | head -5
-            export PUSHMPC_VK_ALLOW_CPU=1 PM_REQUIRE_GPU=1
-          fi
-          ctest --test-dir build -C Release --output-on-failure -V | grep -E "kodi engine|zero copy|host import|semi-planar|tone map|platform:|cadence_test|pushcore|FAIL|Passed|Failed" || true
-          ctest --test-dir build -C Release --output-on-failure
+          PUSHCORE_STUB_DIR="$STUB_CORE" python -I -B scripts/run-tests.py --in build cadence_test win_anime_route_test pushcore_route_test pushcore_path_test kodi_film_test pm_pc_abi_test pm_pcsr_test
 
       - uses: actions/upload-artifact@v4
         with:
@@ -169,14 +162,45 @@ jobs:
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
-      - name: Kodi dev kit (sparse checkout of the release tag)
+      - { uses: ./.github/actions/toolchain, with: { tools: "manylinux-${{ matrix.arch == 'x86_64' && 'x64' || 'arm64' }}" } }
+      # HUD Lock's setting (settings.xml id hudlock, Auto / On / Off, default Auto; its strings in strings.po; the add-on
+      # reads it): checked once, on the x86_64 Kodi 22 leg
+      - name: HUD Lock setting (settings.xml and strings.po parse; the add-on reads hudlock)
+        if: ${{ matrix.arch == 'x86_64' && matrix.kodi == 22 }}
         run: |
+          python3 - <<'PY'
+          import re, sys, xml.etree.ElementTree as ET
+          base = "routes/kodi/inputstream.pushmpc/resources/"
+          # the add-on reads every row of the generated kKodi list by its id (routes/kodi/src/options.cpp): the key comes from that table
+          tab = open("logic/settings/settings_table.h", encoding="utf-8").read()
+          key = re.search(r'kKodi_hudLock = \{ "(\w+)"', tab)
+          assert key and "&kKodi_hudLock" in re.search(r"kKodi\[\] = \{([^}]*)\}", tab).group(1), "settings_table.h: hudLock is not in the add-on's settings list"
+          assert "GetSettingInt(k->id" in open("routes/kodi/src/options.cpp", encoding="utf-8").read(), "the add-on does not read its settings through the table"
+          s = [x for x in ET.parse(base + "settings.xml").iter("setting") if x.get("id") == key.group(1)]
+          assert len(s) == 1, f"settings.xml: no (or more than one) {key.group(1)} setting"
+          s = s[0]
+          assert s.get("type") == "integer" and s.findtext("default") == "0", "hudlock: integer, default 0 (Auto)"
+          opts = [(o.get("label"), o.text) for o in s.iter("option")]
+          assert [v for _, v in opts] == ["0", "1", "2"], f"hudlock options {opts}"
+          po = open(base + "language/resource.language.en_gb/strings.po", encoding="utf-8").read()
+          ids = re.findall(r'^msgctxt "#(\d+)"', po, re.M)
+          assert len(ids) == len(set(ids)), "strings.po: a string id twice"
+          def text(i):
+              m = re.search(r'^msgctxt "#%s"\nmsgid "(.*)"$' % i, po, re.M)
+              assert m, f"strings.po: #{i} missing"
+              return m.group(1)
+          assert text(s.get("label")) == "Steady logos and on-screen graphics", text(s.get("label"))
+          assert [text(l) for l, _ in opts] == ["Auto", "On", "Off"], [text(l) for l, _ in opts]
+          print("hudlock:", text(s.get("label")), "|", " / ".join(text(l) for l, _ in opts), "| default Auto |", text(s.get("help")))
+          PY
+      - name: Kodi dev kit (sparse checkout of the release tag)
+        run: &kodi-dev-kit |
           tag=$([ "${{ matrix.kodi }}" = 21 ] && echo "$KODI21_TAG" || echo "$KODI22_TAG")
           git clone -q --depth 1 --filter=blob:none --sparse -b "$tag" https://github.com/xbmc/xbmc.git "$RUNNER_TEMP/xbmc"
           git -C "$RUNNER_TEMP/xbmc" sparse-checkout set xbmc/addons/kodi-dev-kit/include
       - uses: actions/cache/restore@v4
         id: ffcache
-        with:
+        with: &build-linux-cache
           path: ${{ runner.temp }}/ffmpeg
           key: ffmpeg-${{ env.FFMPEG_VERSION }}-manylinux_2_28-${{ matrix.arch }}-v1
       - name: Slang (pinned; the NVIDIA engine's GPU cut guard, build time only)
@@ -189,8 +213,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/slang" && tar -xzf "$RUNNER_TEMP/slang.tgz" -C "$RUNNER_TEMP/slang"
           echo "SLANG_DIR=$RUNNER_TEMP/slang" >> "$GITHUB_ENV"
           # the pinned slangc needs glibc 2.34 (the container has 2.28): the guard shaders' CUDA sources are made here on
-          # the host, with the same flags as kodiaddon/CMakeLists.txt; nvcc compiles them in the container
-          g="$RUNNER_TEMP/nvl-guard-cu"; mkdir -p "$g"; n=vsplugin/engines/nvidia-linux/shaders
+          # the host, with the same flags as routes/kodi/CMakeLists.txt; nvcc compiles them in the container
+          g="$RUNNER_TEMP/nvl-guard-cu"; mkdir -p "$g"; n=engines/nvidia-linux/shaders
           "$RUNNER_TEMP/slang/bin/slangc" -lang slang "$n/VfgShotChange.hlsl" -entry main -stage compute -target cuda -o "$g/nvl_guard_sc.cu"
           "$RUNNER_TEMP/slang/bin/slangc" -lang slang "$n/VfgFourierMellin.hlsl" -entry main -stage compute -target cuda -o "$g/nvl_guard_fm.cu"
           ls -la "$g"
@@ -198,25 +222,23 @@ jobs:
       - name: Build in manylinux_2_28 (FFmpeg static on a cold cache)
         run: |
           docker run --rm -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$GITHUB_WORKSPACE" \
-            -e FFMPEG_VERSION -e SLANG_DIR="${SLANG_DIR:-}" -e PM_NVL_GUARD_CU_DIR="${PM_NVL_GUARD_CU_DIR:-}" "quay.io/pypa/manylinux_2_28_${{ matrix.arch }}" \
-            bash kodiaddon/ci/build-linux.sh "$RUNNER_TEMP/xbmc/xbmc/addons/kodi-dev-kit/include" "$RUNNER_TEMP/ffmpeg" "$GITHUB_WORKSPACE/build" ${{ matrix.nvl }}
+            -e FFMPEG_VERSION -e SLANG_DIR="${SLANG_DIR:-}" -e PM_NVL_GUARD_CU_DIR="${PM_NVL_GUARD_CU_DIR:-}" "$PM_IMAGE" \
+            bash routes/kodi/ci/build-linux.sh "$RUNNER_TEMP/xbmc/xbmc/addons/kodi-dev-kit/include" "$RUNNER_TEMP/ffmpeg" "$GITHUB_WORKSPACE/build" ${{ matrix.nvl }}
           sudo chown -R "$(id -u):$(id -g)" build "$RUNNER_TEMP/ffmpeg"
           ls -la build/addon/inputstream.pushmpc
           cat build/addon/inputstream.pushmpc/addon.xml
       - uses: actions/cache/save@v4
         if: steps.ffcache.outputs.cache-hit != 'true'
-        with:
-          path: ${{ runner.temp }}/ffmpeg
-          key: ffmpeg-${{ env.FFMPEG_VERSION }}-manylinux_2_28-${{ matrix.arch }}-v1
+        with: *build-linux-cache
+      - { uses: ./.github/actions/apt, if: "${{ format('{0}', inputs.tests) != 'false' }}", with: { packages: mesa-vulkan-drivers, recommends: true } }
       - name: Unit tests on the host (the GPU engine on lavapipe is required)
         if: ${{ format('{0}', inputs.tests) != 'false' }}
         run: |
-          sudo rm -f /var/lib/man-db/auto-update; sudo apt-get update -qq && sudo apt-get install -y -qq mesa-vulkan-drivers > /dev/null
+          # zero copy test: udmabuf stands in for Kodi's dma-buf frame buffers
           sudo modprobe udmabuf 2>/dev/null || echo "no udmabuf module"; sudo modprobe vgem 2>/dev/null || echo "no vgem module"
           sudo udevadm settle || true; sudo chmod 666 /dev/udmabuf /dev/dri/card* 2>/dev/null || true
           export PUSHMPC_VK_ALLOW_CPU=1 PM_REQUIRE_GPU=1
-          ctest --test-dir build --output-on-failure -V | grep -E "kodi engine|zero copy|host import|semi-planar|tone map|platform:|cadence_test|nvl|FAIL|Passed|Failed" || true
-          ctest --test-dir build --output-on-failure
+          python3 -I -B scripts/run-tests.py --in build cadence_test win_anime_route_test
           [ "${{ matrix.nvl }}" != nvl ] || ls -la build/addon/inputstream.pushmpc/pushmpc-nvvfx-selftest
       - uses: actions/upload-artifact@v4
         with:
@@ -236,27 +258,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Kodi dev kit
-        run: |
-          tag=$([ "${{ matrix.kodi }}" = 21 ] && echo "$KODI21_TAG" || echo "$KODI22_TAG")
-          git clone -q --depth 1 --filter=blob:none --sparse -b "$tag" https://github.com/xbmc/xbmc.git "$RUNNER_TEMP/xbmc"
-          git -C "$RUNNER_TEMP/xbmc" sparse-checkout set xbmc/addons/kodi-dev-kit/include
+        run: *kodi-dev-kit
       - uses: actions/cache/restore@v4
         id: ffcache
-        with:
+        with: &build-linux-armv7-cache
           path: ${{ runner.temp }}/ffmpeg
           key: ffmpeg-${{ env.FFMPEG_VERSION }}-linux-armv7-v1
       - name: Cross build in debian:bullseye
         run: |
           docker run --rm -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$GITHUB_WORKSPACE" \
             -e FFMPEG_VERSION debian:bullseye \
-            bash kodiaddon/ci/build-linux-armv7.sh "$RUNNER_TEMP/xbmc/xbmc/addons/kodi-dev-kit/include" "$RUNNER_TEMP/ffmpeg" "$GITHUB_WORKSPACE/build"
+            bash routes/kodi/ci/build-linux-armv7.sh "$RUNNER_TEMP/xbmc/xbmc/addons/kodi-dev-kit/include" "$RUNNER_TEMP/ffmpeg" "$GITHUB_WORKSPACE/build"
           sudo chown -R "$(id -u):$(id -g)" build "$RUNNER_TEMP/ffmpeg"
           ls -la build/addon/inputstream.pushmpc
       - uses: actions/cache/save@v4
         if: steps.ffcache.outputs.cache-hit != 'true'
-        with:
-          path: ${{ runner.temp }}/ffmpeg
-          key: ffmpeg-${{ env.FFMPEG_VERSION }}-linux-armv7-v1
+        with: *build-linux-armv7-cache
       - uses: actions/upload-artifact@v4
         with:
           name: addon-Linux-armv7-kodi${{ matrix.kodi }}
@@ -283,16 +300,16 @@ jobs:
       - name: Assemble
         shell: bash
         run: |
-          cp kodiaddon/install/install.sh kodiaddon/install/install.ps1 pkg/
+          cp routes/kodi/install/install.sh routes/kodi/install/install.ps1 scripts/pm_names.ps1 scripts/pm_fetch.ps1 scripts/pm_install_files.ps1 scripts/pm_names.sh scripts/pm_files.sh pkg/
           chmod +x pkg/kodi*/inputstream.pushmpc/pushmpc-nvvfx-selftest 2>/dev/null || true   # artifacts drop the exec bits
           find pkg -maxdepth 3 | sort
       - name: Installer round trip (Linux, macOS)
         if: runner.os != 'Windows'
-        run: sh kodiaddon/tests/install-test.sh "$PWD/pkg"
+        run: sh routes/kodi/tests/install-test.sh "$PWD/pkg"
       - name: Installer round trip (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./kodiaddon/tests/install-test.ps1 -Package "$PWD\pkg"
+        run: routes/kodi/tests/install-test.ps1 -Package "$PWD\pkg"
       - uses: actions/upload-artifact@v4
         with:
           name: pushmpc-kodi-${{ matrix.name }}
@@ -309,15 +326,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |
-            filter/src
-            kodiaddon/ci
+            packaging
+            routes/kodi/ci
       - uses: actions/download-artifact@v4
         with: { pattern: 'addon-*-kodi*', path: a }
       - name: Zip each build
         run: |
           set -eu
-          ver=$(sed -n 's/.*PUSHMPC_VERSION_STR "\([^"]*\)".*/\1/p' filter/src/version.h)
-          sh kodiaddon/ci/make-zips.sh a zips "$ver"
+          ver=$(cat packaging/version.txt)
+          sh routes/kodi/ci/make-zips.sh a zips "$ver"
       - uses: actions/upload-artifact@v4
         with:
           name: pushmpc-kodi-zips
@@ -336,10 +353,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: addon-Linux-kodi22, path: addon }
+      - { uses: ./.github/actions/apt, with: { packages: pulseaudio pulseaudio-utils } }
       - name: Audio (a PulseAudio null sink for Kodi's audio output; replaces sound-ci-helpers, which took about 15 min)
         run: |
-          sudo rm -f /var/lib/man-db/auto-update
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends pulseaudio pulseaudio-utils > /dev/null
           pulseaudio -D --exit-idle-time=-1 --system=false
           pactl load-module module-null-sink sink_name=pmnull > /dev/null && pactl set-default-sink pmnull
           pactl info | grep -E 'Server Name|Default Sink'
@@ -372,7 +388,7 @@ jobs:
         timeout-minutes: 20
         run: flatpak install --user -y --noninteractive flathub-beta tv.kodi.Kodi//beta > /dev/null
       - name: Clips
-        run: python3 kodiaddon/ci/gen_clips.py ffmpeg "$RUNNER_TEMP/clips"
+        run: python3 routes/kodi/ci/gen_clips.py ffmpeg "$RUNNER_TEMP/clips"
       - name: Play on Wayland
         run: |
           export XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg; mkdir -p -m 700 "$XDG_RUNTIME_DIR"
@@ -386,7 +402,7 @@ jobs:
             cases="h264_x2,hdr10_x2,hdr10_kodi,hdr10_noalloc,browse_noalloc"
             mkdir -p out; printf '**skipped: no udmabuf** on this runner (kernel %s): zerocopy, zerocopy10\n\n' "$(uname -r)" > out/summary.md
           fi
-          dbus-run-session -- python3 kodiaddon/ci/run_cases.py \
+          dbus-run-session -- python3 routes/kodi/ci/run_cases.py \
             --kodi "flatpak run --user --branch=beta --device=all --env=PUSHMPC_VK_ALLOW_CPU=1 --filesystem=$RUNNER_TEMP/clips:ro tv.kodi.Kodi --windowing=wayland" --gpu --prime \
             --alloc-off "sudo chmod 600 /dev/udmabuf" --alloc-on "sudo chmod 666 /dev/udmabuf" \
             --kill "flatpak kill tv.kodi.Kodi" --home "$home" --addon addon/inputstream.pushmpc \
@@ -419,10 +435,9 @@ jobs:
         with:
           name: addon-Linux${{ matrix.suffix }}-kodi${{ matrix.kodi }}
           path: addon
+      - { uses: ./.github/actions/apt, with: { packages: pulseaudio pulseaudio-utils } }
       - name: Audio (a PulseAudio null sink for Kodi's audio output; replaces sound-ci-helpers, which took about 15 min)
         run: |
-          sudo rm -f /var/lib/man-db/auto-update
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends pulseaudio pulseaudio-utils > /dev/null
           pulseaudio -D --exit-idle-time=-1 --system=false
           pactl load-module module-null-sink sink_name=pmnull > /dev/null && pactl set-default-sink pmnull
           pactl info | grep -E 'Server Name|Default Sink'
@@ -439,15 +454,20 @@ jobs:
           echo "BRANCH=$br" >> "$GITHUB_ENV"
           flatpak info --user tv.kodi.Kodi//$br
       - name: Clips
-        run: python3 kodiaddon/ci/gen_clips.py ffmpeg "$RUNNER_TEMP/clips"
+        run: python3 routes/kodi/ci/gen_clips.py ffmpeg "$RUNNER_TEMP/clips"
       - name: Play the cases in Kodi
         run: |
           home="$HOME/.var/app/tv.kodi.Kodi/data"
           mkdir -p "$home"
-          xvfb-run -a -s "-screen 0 1280x720x24" dbus-run-session -- python3 kodiaddon/ci/run_cases.py \
+          xvfb-run -a -s "-screen 0 1280x720x24" dbus-run-session -- python3 routes/kodi/ci/run_cases.py \
             --kodi "flatpak run --user --branch=$BRANCH --env=PUSHMPC_VK_ALLOW_CPU=1 --filesystem=$RUNNER_TEMP/clips:ro tv.kodi.Kodi --windowing=x11" --gpu \
             --kill "flatpak kill tv.kodi.Kodi" --home "$home" --addon addon/inputstream.pushmpc \
             --clips "$RUNNER_TEMP/clips" --major ${{ matrix.kodi }} --out out --cases "${{ inputs.cases }}"
+      - name: HUD Lock in Kodi's log (the open line; the setting's default is Auto)
+        if: always()
+        run: |
+          l=$(grep -rhoE "PushMPC: (HUD Lock: .*|engine: GPU .*HUD Lock: [a-z]+[^]]*)" out 2>/dev/null | sort | uniq -c | head -8)
+          if [ -n "$l" ]; then echo "$l"; else echo "::warning::no 'PushMPC: HUD Lock:' line in the Kodi logs under out/"; fi
       - name: Summary
         if: always()
         run: cat out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
@@ -490,11 +510,11 @@ jobs:
           z="ffmpeg-n${FFMPEG_VERSION}-latest-win64-gpl-shared-${FFMPEG_VERSION}"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/ff.zip" "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$z.zip"
           7z x -y -o"$RUNNER_TEMP" "$RUNNER_TEMP/ff.zip" > /dev/null
-          python kodiaddon/ci/gen_clips.py "$RUNNER_TEMP/$z/bin/ffmpeg.exe" "C:/clips"
+          python routes/kodi/ci/gen_clips.py "$RUNNER_TEMP/$z/bin/ffmpeg.exe" "C:/clips"
       - name: Play the cases in Kodi
         shell: pwsh
         run: |
-          python kodiaddon/ci/run_cases.py --kodi "C:\kodi\kodi.exe -p" --kill "taskkill /F /IM kodi.exe" `
+          python routes/kodi/ci/run_cases.py --kodi "C:\kodi\kodi.exe -p" --kill "taskkill /F /IM kodi.exe" `
             --home C:\kodi\portable_data --addon addon\inputstream.pushmpc --clips C:\clips --major ${{ matrix.kodi }} `
             --out out --cases "${{ inputs.cases }}"
       - uses: actions/download-artifact@v4
@@ -506,7 +526,7 @@ jobs:
         shell: pwsh
         run: |
           $env:PUSHMPC_CORE_DIR = "$PWD\stubcore"; $env:PUSHMPC_KODI_WARP = '1'
-          python kodiaddon/ci/run_cases.py --kodi "C:\kodi\kodi.exe -p" --kill "taskkill /F /IM kodi.exe" `
+          python routes/kodi/ci/run_cases.py --kodi "C:\kodi\kodi.exe -p" --kill "taskkill /F /IM kodi.exe" `
             --home C:\kodi\portable_data --addon addon\inputstream.pushmpc --clips C:\clips --major ${{ matrix.kodi }} `
             --out out-pc --cases pushcore_x2
       - name: Summary
@@ -541,30 +561,26 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - { uses: ./.github/actions/toolchain, with: { tools: ndk } }
       - name: Kodi dev kit
-        run: |
-          tag=$([ "${{ matrix.kodi }}" = 21 ] && echo "$KODI21_TAG" || echo "$KODI22_TAG")
-          git clone -q --depth 1 --filter=blob:none --sparse -b "$tag" https://github.com/xbmc/xbmc.git "$RUNNER_TEMP/xbmc"
-          git -C "$RUNNER_TEMP/xbmc" sparse-checkout set xbmc/addons/kodi-dev-kit/include
+        run: *kodi-dev-kit
       - uses: actions/cache/restore@v4
         id: ffcache
-        with:
+        with: &build-android-cache
           path: ${{ runner.temp }}/ffmpeg
           key: ffmpeg-${{ env.FFMPEG_VERSION }}-android-${{ matrix.name }}-v2
+      - { uses: ./.github/actions/apt, if: "steps.ffcache.outputs.cache-hit != 'true'", with: { packages: nasm, recommends: true } }
       - name: FFmpeg static (NDK)
         if: steps.ffcache.outputs.cache-hit != 'true'
         run: |
-          sudo rm -f /var/lib/man-db/auto-update; sudo apt-get update -qq && sudo apt-get install -y -qq nasm > /dev/null
-          bash kodiaddon/ci/build-ffmpeg-android.sh "$FFMPEG_VERSION" "$RUNNER_TEMP/ffmpeg" "$ANDROID_NDK_LATEST_HOME" ${{ matrix.abi }}
+          bash routes/kodi/ci/build-ffmpeg-android.sh "$FFMPEG_VERSION" "$RUNNER_TEMP/ffmpeg" "$ANDROID_NDK_LATEST_HOME" ${{ matrix.abi }}
       - uses: actions/cache/save@v4
         if: steps.ffcache.outputs.cache-hit != 'true'
-        with:
-          path: ${{ runner.temp }}/ffmpeg
-          key: ffmpeg-${{ env.FFMPEG_VERSION }}-android-${{ matrix.name }}-v2
+        with: *build-android-cache
       - name: glslang (pinned; the Android conversion shader)
         run: |
           d=$RUNNER_TEMP/glslang; mkdir -p "$d"
-          j() { python3 -c "import json,sys; v=json.load(open('vsplugin/engines/gpu/gpu-pins.json')); [v:=v[k] for k in sys.argv[1:]]; print(v)" "$@"; }
+          j() { python3 -c "import json,sys; v=json.load(open('engines/gpu/gpu-pins.json')); [v:=v[k] for k in sys.argv[1:]]; print(v)" "$@"; }
           curl -fsSL --retry 3 -o "$d/g.tar.gz" "$(j glslang linux url)"
           echo "$(j glslang linux sha256)  $d/g.tar.gz" | sha256sum -c -
           tar -xzf "$d/g.tar.gz" -C "$d"
@@ -572,7 +588,7 @@ jobs:
           chmod +x "$g"; echo "GLSLANG=$g" >> "$GITHUB_ENV"
       - name: Build
         run: |
-          cmake -S kodiaddon -B build -DCMAKE_BUILD_TYPE=Release \
+          cmake -S routes/kodi -B build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=${{ matrix.abi }} -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_static \
             -DKODI_DEVKIT="$RUNNER_TEMP/xbmc/xbmc/addons/kodi-dev-kit/include" -DFFMPEG_ROOT="$RUNNER_TEMP/ffmpeg" -DPM_GLSLANG="$GLSLANG"
@@ -589,7 +605,7 @@ jobs:
     # Kodi in the hosted Android emulator (KVM, x86_64 system image, software GLES): the add-on goes into Kodi's home as
     # a zip install puts it, the clips into Kodi's app folder, the cases are driven over adb + JSON-RPC. x86 Kodi 21.3
     # and a pinned Kodi 22 x86 nightly natively; the arm64 Kodi 21.3 with the arm64 add-on through the image's ARM
-    # translation (informational: skipped where the image has none). APKs pinned in kodiaddon/ci/kodi-apk-pins.json
+    # translation (informational: skipped where the image has none). APKs pinned in routes/kodi/ci/kodi-apk-pins.json
     needs: build-android
     if: ${{ !cancelled() && format('{0}', inputs.tests) != 'false' }}   # release.yml: off
     strategy:
@@ -608,13 +624,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: 'addon-Android-${{ matrix.art }}-kodi${{ matrix.kodi }}', path: addon }
+      - { uses: ./.github/actions/apt, with: { packages: ffmpeg, recommends: true } }
       - name: KVM, ffmpeg, clips, Kodi's APK (pinned)
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
-          python3 kodiaddon/ci/gen_clips.py ffmpeg "$RUNNER_TEMP/clips"
-          j() { python3 -c "import json,sys; print(json.load(open('kodiaddon/ci/kodi-apk-pins.json'))[sys.argv[1]][sys.argv[2]])" "$@"; }
+          python3 routes/kodi/ci/gen_clips.py ffmpeg "$RUNNER_TEMP/clips"
+          j() { python3 -c "import json,sys; print(json.load(open('routes/kodi/ci/kodi-apk-pins.json'))[sys.argv[1]][sys.argv[2]])" "$@"; }
           key="${{ matrix.kodi }}-${{ matrix.art }}"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/kodi.apk" "$(j "$key" url)"
           echo "$(j "$key" sha256)  $RUNNER_TEMP/kodi.apk" | sha256sum -c - || { sha256sum "$RUNNER_TEMP/kodi.apk"; exit 1; }
@@ -629,7 +645,7 @@ jobs:
           # second on the default 2 (40.3 of 40.8, run 45960712431)
           cores: 4
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096
-          script: bash kodiaddon/ci/android-test.sh "$RUNNER_TEMP/kodi.apk" addon/inputstream.pushmpc "$RUNNER_TEMP/clips" out ${{ matrix.kodi }} ${{ matrix.abi }} "${{ inputs.cases || 'h264_x2,h264_x4,auto,cpu_engine,off,hevc_x2,mpeg2_x2,seek,disabled' }}"
+          script: bash routes/kodi/ci/android-test.sh "$RUNNER_TEMP/kodi.apk" addon/inputstream.pushmpc "$RUNNER_TEMP/clips" out ${{ matrix.kodi }} ${{ matrix.abi }} "${{ inputs.cases || 'h264_x2,h264_x4,auto,cpu_engine,off,hevc_x2,mpeg2_x2,seek,disabled' }}"
       - name: Summary
         if: always()
         run: cat out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
@@ -651,11 +667,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - { uses: ./.github/actions/toolchain, with: { tools: xcode } }
       - name: Kodi dev kit
-        run: |
-          tag=$([ "${{ matrix.kodi }}" = 21 ] && echo "$KODI21_TAG" || echo "$KODI22_TAG")
-          git clone -q --depth 1 --filter=blob:none --sparse -b "$tag" https://github.com/xbmc/xbmc.git "$RUNNER_TEMP/xbmc"
-          git -C "$RUNNER_TEMP/xbmc" sparse-checkout set xbmc/addons/kodi-dev-kit/include
+        run: *kodi-dev-kit
       - uses: actions/cache@v4
         id: ffcache
         with:
@@ -665,10 +679,10 @@ jobs:
         if: steps.ffcache.outputs.cache-hit != 'true'
         run: |
           brew install nasm
-          bash kodiaddon/ci/build-ffmpeg-macos.sh "$FFMPEG_VERSION" "$RUNNER_TEMP/ffmpeg"
-      - name: MoltenVK (pinned, vsplugin/engines/gpu/gpu-pins.json)
+          bash routes/kodi/ci/build-ffmpeg-macos.sh "$FFMPEG_VERSION" "$RUNNER_TEMP/ffmpeg"
+      - name: MoltenVK (pinned, engines/gpu/gpu-pins.json)
         run: |
-          j() { python3 -c "import json,sys; v=json.load(open('vsplugin/engines/gpu/gpu-pins.json')); [v:=v[k] for k in sys.argv[1:]]; print(v)" "$@"; }
+          j() { python3 -c "import json,sys; v=json.load(open('engines/gpu/gpu-pins.json')); [v:=v[k] for k in sys.argv[1:]]; print(v)" "$@"; }
           d=$RUNNER_TEMP/mvk; mkdir -p "$d"
           curl -fsSL --retry 3 -o "$d/mvk.tar" "$(j moltenvk url)"; echo "$(j moltenvk sha256)  $d/mvk.tar" | shasum -a 256 -c -
           tar -xf "$d/mvk.tar" -C "$d"
@@ -677,9 +691,9 @@ jobs:
           echo "MVK_LICENSE=$(find "$d" -maxdepth 3 -name 'LICENSE*' | head -1)" >> "$GITHUB_ENV"
       - name: Build and test
         run: |
-          cmake -S kodiaddon -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15 \
+          cmake -S routes/kodi -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15 \
             -DKODI_DEVKIT="$RUNNER_TEMP/xbmc/xbmc/addons/kodi-dev-kit/include" -DFFMPEG_ROOT="$RUNNER_TEMP/ffmpeg"
-          cmake --build build --parallel
+          cmake --build build --parallel "$(sysctl -n hw.ncpu)"   # with a number: without one make starts every file at once, each for two processors, and a Mac of 7 GB swaps until its time is over
           a=build/addon/inputstream.pushmpc
           cp "$MVK_LIB" "$a/libMoltenVK.dylib"
           [ -z "$MVK_LICENSE" ] || cp "$MVK_LICENSE" "$a/LICENSE.MoltenVK"
@@ -689,9 +703,9 @@ jobs:
           codesign -s - -f "$a/inputstream.pushmpc.dylib" "$a/libMoltenVK.dylib" "$a/pushmpc-vulkan-probe"   # ad-hoc: Apple silicon refuses unsigned code
           lipo -info "$a/pushmpc-vulkan-probe"; "$a/pushmpc-vulkan-probe" "$PWD/$a/libMoltenVK.dylib" | tail -4
           export PUSHMPC_VULKAN_LIBRARY="$PWD/$a/libMoltenVK.dylib"
-          ctest --test-dir build --output-on-failure
+          python3 -I -B scripts/run-tests.py --in build cadence_test win_anime_route_test
           if arch -x86_64 /usr/bin/true 2>/dev/null; then
-            echo "x86_64 slice under Rosetta:"; arch -x86_64 build/cadence_test
+            echo "x86_64 slice under Rosetta:"; python3 -I -B scripts/run-tests.py --in build --via="arch -x86_64" cadence_test
           else
             echo "::warning title=Kodi macOS::no Rosetta on this runner: the x86_64 slice was built, not run"
           fi
