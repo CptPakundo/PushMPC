@@ -1,0 +1,57 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PushMPC portable GPU engine: HUD Lock's update for real frame B of a pair A -> B (hud_lock.h Lock::Update with the
+// YuvView form, PushHudLockUpdate.hlsl): per pixel, the largest channel change against A (Y' and the co-sited Cb, Cr on
+// the 0..1 scale, limited range expanded), the largest luma difference to the 4 neighbours in B (edge-clamped), then
+// UpdatePixel. fresh: the state before is the reset one (0), as after Lock::Update(reset) of A (start, seek, a gap).
+layout(local_size_x = 16, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D bY;
+layout(binding = 1) uniform sampler2D bU;
+layout(binding = 2) uniform sampler2D bV;
+layout(binding = 3) uniform sampler2D aY;
+layout(binding = 4) uniform sampler2D aU;
+layout(binding = 5) uniform sampler2D aV;
+layout(binding = 6, rgba16ui) uniform uimage2D state;
+layout(push_constant) uniform PC {
+    int W, H, fresh, proof;
+    float kRaw, lumaOffset, lumaScale, chromaScale;
+    float kRise, kStill, kFade, kProofRise, kProven;
+} pc;
+
+#include "hud.glsl"
+
+float lumaB(int x, int y)
+{
+    precise float v = (pmHudCode(bY, ivec2(x, y), pc.kRaw) - pc.lumaOffset) * pc.lumaScale;
+    return v;
+}
+
+void main()
+{
+    const int x = int(gl_GlobalInvocationID.x), y = int(gl_GlobalInvocationID.y);
+    if (x >= pc.W || y >= pc.H) return;
+    const ivec2 c = ivec2(x >> 1, y >> 1);
+    // the channels (YuvView::channels): Y' with the offset, Cb / Cr scaled only (the offsets cancel in a difference)
+    precise float c0 = lumaB(x, y);
+    precise float p0 = (pmHudCode(aY, ivec2(x, y), pc.kRaw) - pc.lumaOffset) * pc.lumaScale;
+    precise float c1 = pmHudCode(bU, c, pc.kRaw) * pc.chromaScale, c2 = pmHudCode(bV, c, pc.kRaw) * pc.chromaScale;
+    precise float p1 = pmHudCode(aU, c, pc.kRaw) * pc.chromaScale, p2 = pmHudCode(aV, c, pc.kRaw) * pc.chromaScale;
+    precise float d0 = abs(c0 - p0), d1 = abs(c1 - p1), d2 = abs(c2 - p2);
+    const float change = max(d0, max(d1, d2));
+    const float l = c0;
+    precise float e1 = abs(l - lumaB(min(x + 1, pc.W - 1), y)), e2 = abs(l - lumaB(max(x - 1, 0), y));
+    precise float e3 = abs(l - lumaB(x, min(y + 1, pc.H - 1))), e4 = abs(l - lumaB(x, max(y - 1, 0)));
+    const float contrast = max(max(e1, e2), max(e3, e4));
+    // the state before (half bits), or the reset one
+    const uvec4 wasBits = pc.fresh != 0 ? uvec4(0u) : imageLoad(state, ivec2(x, y));
+    const float wx = pmHudValue(wasBits.x), wy = pmHudValue(wasBits.y), ww = pmHudValue(wasBits.w);
+    // hud_lock.h UpdatePixel
+    const bool same = change < pc.kStill;
+    precise float sx = same ? wx + (1.0 - wx) * pc.kRise : 0.0;
+    precise float faded = wy * pc.kFade;
+    const float sy = same ? (contrast > faded ? contrast : faded) : contrast;
+    precise float grown = ww + (1.0 - ww) * pc.kProofRise;
+    const float sw = pc.proof == 2 ? sx : !same ? 0.0 : pc.proof == 1 ? grown : ww >= pc.kProven ? ww : 0.0;
+    imageStore(state, ivec2(x, y), uvec4(pmHudBits(pmHudRoundHalf(sx)), pmHudBits(pmHudRoundHalf(sy)), 0u, pmHudBits(pmHudRoundHalf(sw))));
+}

@@ -1,0 +1,19 @@
+tag:v1.0.0 tag-push: 17 jobs: release/plan release/vlc release/vlc-extra release/mpvnative release/mpvnative-extra release/mpvnative-arm64 release/kodi release/kodi-extra release/nvl-kernels release/core release/build release/together release/app release/linux release/macos release/extras release/formula
+arc/ci-2 logic-only: 2 jobs: checks/tools checks/linux
+arc/ci-2 route-vlc-only: 10 jobs: vlc-plugin/clips vlc-plugin/build-linux vlc-plugin/build-windows vlc-plugin/test-linux vlc-plugin/test-linux-arm vlc-plugin/test-distros vlc-plugin/test-hw vlc-plugin/build-bridge vlc-plugin/test-windows vlc-plugin/macos
+arc/ci-2 route-mpv-only: 15 jobs: mpv/changes mpv/linux mpv/windows mpv/hook-cache mpv/hook-libs mpv/hook mpv/nvl-kernels mpv/hook-sidecars mpv/plex mpv/plex-linux-tarball mpv/libmpv-players mpv/arm64-nvl-fatbin mpv/arm64-pmml mpv/arm64-qdq mpv/arm64-windows
+arc/ci-2 schema-only: 2 jobs: checks/tools checks/linux
+arc/ci-2 engine-only: 3 jobs: checks/tools checks/linux core/core
+arc/ci-2 docs-only: 0 jobs: -
+arc/ci-2 workflow-only: 8 jobs: vsplugin/changes vsplugin/build vsplugin/portable vsplugin/gpu-linux vsplugin/gpu-windows vsplugin/nvl-linux vsplugin/nvl-winarm64 vsplugin/nvl-pure
+arc/ci-2 app-nested: 3 jobs: integrations/pick integrations/companion-app integrations/companion-app-posix
+arc/ci-2 platform-only: 25 jobs: checks/tools checks/linux core/core integrations/pick integrations/companion-app integrations/companion-app-posix kodi-addon/build kodi-addon/build-linux kodi-addon/build-linux-armv7 kodi-addon/package kodi-addon/zips kodi-addon/kodi-wayland kodi-addon/kodi-linux kodi-addon/kodi-windows kodi-addon/build-android kodi-addon/kodi-android kodi-addon/build-macos pmml/models pmml/linux pmml/arm pmml/windows vendor/core vendor/warp vendor/hud vendor/hud-score
+track/mpv-native logic-only: 2 jobs: checks/tools checks/linux
+track/mpv-native route-vlc-only: 10 jobs: vlc-plugin/clips vlc-plugin/build-linux vlc-plugin/build-windows vlc-plugin/test-linux vlc-plugin/test-linux-arm vlc-plugin/test-distros vlc-plugin/test-hw vlc-plugin/build-bridge vlc-plugin/test-windows vlc-plugin/macos
+track/mpv-native route-mpv-only: 15 jobs: mpv/changes mpv/linux mpv/windows mpv/hook-cache mpv/hook-libs mpv/hook mpv/nvl-kernels mpv/hook-sidecars mpv/plex mpv/plex-linux-tarball mpv/libmpv-players mpv/arm64-nvl-fatbin mpv/arm64-pmml mpv/arm64-qdq mpv/arm64-windows
+track/mpv-native schema-only: 2 jobs: checks/tools checks/linux
+track/mpv-native engine-only: 3 jobs: checks/tools checks/linux core/core
+track/mpv-native docs-only: 0 jobs: -
+track/mpv-native workflow-only: 8 jobs: vsplugin/changes vsplugin/build vsplugin/portable vsplugin/gpu-linux vsplugin/gpu-windows vsplugin/nvl-linux vsplugin/nvl-winarm64 vsplugin/nvl-pure
+track/mpv-native app-nested: 3 jobs: integrations/pick integrations/companion-app integrations/companion-app-posix
+track/mpv-native platform-only: 25 jobs: checks/tools checks/linux core/core integrations/pick integrations/companion-app integrations/companion-app-posix kodi-addon/build kodi-addon/build-linux kodi-addon/build-linux-armv7 kodi-addon/package kodi-addon/zips kodi-addon/kodi-wayland kodi-addon/kodi-linux kodi-addon/kodi-windows kodi-addon/build-android kodi-addon/kodi-android kodi-addon/build-macos pmml/models pmml/linux pmml/arm pmml/windows vendor/core vendor/warp vendor/hud vendor/hud-score

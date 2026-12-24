@@ -1,8 +1,11 @@
 {
-  "note": "Slang (shader-slang/slang, Apache-2.0 WITH LLVM-exception): build-time only, on CI, to compile the cut guard's HLSL (vsplugin/engines/nvidia-linux/shaders) to CUDA for the Linux / Windows-on-Arm nvidia backend. Never shipped to users.",
-  "version": "2026.21",
+  "note": "Slang (shader-slang/slang, Apache-2.0 WITH LLVM-exception): build-time only, on CI, to compile the cut guard's HLSL (engines/nvidia-linux/shaders) to CUDA for the Linux / Windows-on-Arm nvidia backend. Never shipped to users.",
+  "version": "2026.24.1",
   "linux_x86_64": {
-    "url": "https://github.com/shader-slang/slang/releases/download/v2026.21/slang-2026.21-linux-x86_64.tar.gz",
-    "sha256": "691F9341E5BEC099EEC97EE30A83BCBEF541CEE7FE3B4DE68A821D42F9506C2F"
-  }
+    "url": "https://github.com/shader-slang/slang/releases/download/v2026.24.1/slang-2026.24.1-linux-x86_64.tar.gz",
+    "sha256": "1363FEE47EE95A0B6041504FEA1D8A89D83D96F546A38A53FE4584BD77A912C9"
+  },
+  "upstream": [
+    {"name": "Slang (CI build tool)", "pinned": "/version", "feed": "https://api.github.com/repos/shader-slang/slang/releases?per_page=30", "form": "releases", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)"}
+  ]
 }

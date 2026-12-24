@@ -3,7 +3,7 @@
 // its weights file + graph), AnimeSR v2 (Apache-2.0) on ONNX Runtime, the same execution providers as PushFlow.
 // Three graphs per picture, intermediates in device memory: sr_in_<kind>-<io> (picture -> the model's input), the
 // model, sr_out_<kind>-<io> (-> picture). The weights are the pinned upstream files in <graphs>/anime-sr
-// (scripts/anime-models-pin.json; Setup fetches them, scripts/anime-models-fetch.ps1); see
+// (scripts/anime-models-pin.json; Setup fetches them, the component rows artcnn, cunny, animesr); see
 // pmml/scripts/anime_sr_graphs.py.
 #pragma once
 #include "pmml/pmml.h"
@@ -35,8 +35,7 @@ enum class UpscaleIo {
 
 struct UpscaleOptions {
     std::string runtimeDir;       // ort/<flavor>/, eps/
-    std::string graphsDir;        // sr_in_* / sr_out_* (make_graphs.py)
-    std::string modelsDir;        // the model graphs + weights; default <graphsDir>/anime-sr
+    std::string graphsDir;        // anime-sr/: the weights; the graphs (make_graphs.py) are the installed core's own, where it has them, else they lie here (upscale.cpp)
     std::string cacheDir;
     Backend backend;
     std::string model = "artcnn-c4f16";

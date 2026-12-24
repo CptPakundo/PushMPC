@@ -6,20 +6,47 @@
 #   linux    pmml with gcc on ubuntu-24.04: unit tests; ONNX Runtime CPU EP against the reference (>= 45 dB);
 #            ncnn on Mesa lavapipe (Vulkan on the CPU) against the reference; the plugin EPs (TensorRT-RTX,
 #            OpenVINO) and the MIGraphX flavor fetched by their pins and loaded (structure: no GPU here).
+#            HUD Lock on PushFlow: vsplugin's MlBackend (the held-drawing repair path, as the VapourSynth route runs it) on
+#            the CPU EP through the fidelity run (tests/hud-lock-run-engine.sh, the synthetic scenes of vendor.yml's
+#            "Live HUD Lock on WARP", scored by tests/hud-lock-score.py) and the lock's cost against the network's.
 #   arm      ubuntu-24.04-arm: build, unit tests, CPU EP against the reference.
 #   windows  MSVC on windows-2022: unit tests; CPU EP and DirectML on WARP against the reference; the plugin EPs
 #            (TensorRT-RTX, OpenVINO, QNN x64) fetched and loaded; pmml_cli auto end to end (every probe in its own
 #            process) on WARP.
 #   macos    (workflow_dispatch with macos = true only) CPU and CoreML against the reference.
+#   qdq      (part = qdq or all; called by mpv.yml (arm64-* jobs) with part = qdq) O4 for Snapdragon: PushFlow's network as int8 (QDQ)
+#            for the Hexagon NPU, made and accuracy-gated on a hosted x86_64 runner (ONNX Runtime's QNN quantisation tools run
+#            on x86_64 only): pmml/scripts/quantize_qnn.py per model role (calibration on the first frames, A8W8 / A16W8, gate on
+#            held-out frames: PSNR-Y loss against the fp16 network <= 0.3 dB on every clip). Artifact pmml-qdq (pushflow-<role>-qdq.onnx
+#            for the roles that passed, pushflow-<role>-qdq.json, SHA256SUMS) goes into the ARM64 mpv build (pmml-qdq\), pinned with it.
+#            Real-device speed needs a Snapdragon (Qualcomm Device Cloud / AI Hub).
 # Timings on these runners mean nothing (the CPU pretends to be a GPU); only correctness and quality are checked.
-# Pins: scripts/ml-runtime-pin.json (SHA-256 checked by pmml/scripts/fetch_runtime.py), scripts/pushfps-pin.json.
+# Pins: scripts/ml-runtime-pin.json (SHA-256 checked by pmml/scripts/fetch_runtime.py), scripts/engine-pin.json (pushfpsLayer: PushFlow's models),
+# scripts/runtime-pins.json PushFlow.files (the models' SHA-256).
 name: pmml
 
 on:
   push:
-    paths: ['pmml/**', 'scripts/ml-runtime-pin.json', '.github/workflows/pmml.yml', 'vsplugin/engines/ml/**', 'vsplugin/src/ml_vs.cpp', 'vsplugin/src/backend.h']
+    paths: ['pmml/**', 'engine/include/pushmpc/pm_names*', 'engine/include/pushmpc/pm_players.h', 'engine/include/pushmpc/pm_components.h', 'engine/include/pushmpc/pushcore_abi.h', 'engine/include/pushmpc/abi_rules.h', 'engine/include/pushmpc/hud_*.h', 'platform/**', 'engines/ml/**', 'scripts/ml-runtime-pin.json', 'routes/vapoursynth/src/ml_vs.cpp', 'routes/vapoursynth/src/backend.h', 'routes/dshow/src/PushMpc*.h', 'logic/content/content_detect.h', 'engines/portable/hud_planes.h', 'tests/contract/**', 'tests/unit/**', 'routes/vapoursynth/tools/hud_harness.cpp', 'tests/hud-lock-*', '.github/actions/test-clips/**', '.github/actions/apt/**', '.github/workflows/pmml.yml']
+    branches: ['**']
+  # called by mpv.yml (arm64-* jobs) with part = qdq (the int8 networks travel in the ARM64 mpv build)
+  workflow_call:
+    inputs:
+      part:
+        type: string
+        default: 'qdq'
+      extra_variants:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
+      part:
+        description: 'checks (default) | qdq (the int8 networks only) | all'
+        default: 'checks'
+      extra_variants:
+        description: 'qdq: also the record-only A16W16 variant, after a pass too: slow (percentile calibration never: it took the runner down)'
+        type: boolean
+        default: false
       macos:
         description: 'also run the macOS job (10x minutes)'
         type: boolean
@@ -29,8 +56,9 @@ on:
         default: '17'
 
 concurrency:
-  group: pmml-${{ github.ref }}
-  cancel-in-progress: true
+  group: pmml-${{ github.ref }}-${{ github.workflow }}
+  # a newer run replaces the older one; never when called (a release run is never cancelled midway)
+  cancel-in-progress: ${{ github.workflow == 'pmml' }}
 
 env:
   PIN: scripts/ml-runtime-pin.json
@@ -38,6 +66,7 @@ env:
 
 jobs:
   models:
+    if: ${{ inputs.part != 'qdq' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -53,7 +82,7 @@ jobs:
         id: data
         with:
           path: pmml-data
-          key: pmml-data-v1-${{ hashFiles('scripts/pushfps-pin.json', 'scripts/ml-runtime-pin.json', 'pmml/scripts/make_graphs.py', 'pmml/scripts/anime_sr_graphs.py', 'pmml/scripts/reference.py') }}
+          key: pmml-data-v1-${{ hashFiles('scripts/engine-pin.json', 'scripts/ml-runtime-pin.json', '.github/actions/test-clips/clips.json', 'pmml/scripts/make_graphs.py', 'pmml/scripts/anime_sr_graphs.py', 'pmml/scripts/reference.py') }}
           enableCrossOsArchive: true
       - name: Python packages (PushFPS's model preparation pins)
         timeout-minutes: 5
@@ -64,7 +93,9 @@ jobs:
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          repo=$(jq -r .pushfps.repository scripts/pushfps-pin.json); tag=$(jq -r .pushfps.tag scripts/pushfps-pin.json); commit=$(jq -r .pushfps.commit scripts/pushfps-pin.json)
+          # PushFlow's models as PushFPS prepares them, at the PushFPS layer's pinned tag (scripts/engine-pin.json pushfpsLayer)
+          pin=scripts/engine-pin.json; k=.pushfpsLayer
+          repo=$(jq -r "$k.repository" "$pin"); tag=$(jq -r "$k.tag" "$pin"); commit=$(jq -r "$k.commit" "$pin")
           git clone -q --depth 1 --branch "$tag" "https://github.com/$repo.git" "$RUNNER_TEMP/PushFPS"
           [ "$(git -C "$RUNNER_TEMP/PushFPS" rev-parse HEAD)" = "$commit" ] || { echo "::error::PushFPS $tag is not $commit"; exit 1; }
           ~/pf/bin/python -I "$RUNNER_TEMP/PushFPS/scripts/pushflow/prepare_runtime.py" --out "$RUNNER_TEMP/pf" > "$RUNNER_TEMP/prepare.log" 2>&1 || { tail -50 "$RUNNER_TEMP/prepare.log"; exit 1; }
@@ -77,7 +108,7 @@ jobs:
         run: |
           set -euo pipefail
           for role in fast quality; do
-            want=$(jq -r ".models.pushflow.$role.sha256" "$PIN"); file=$(jq -r ".models.pushflow.$role.file" "$PIN")
+            file=pushflow-$role.onnx; want=$(jq -er --arg f "models/$file" '.PushFlow.files[$f] | split(" ")[0] | ascii_downcase' scripts/runtime-pins.json)
             got=$(sha256sum pmml-data/models/$file | cut -d' ' -f1)
             echo "$file $got"; [ "$got" = "$want" ] || { echo "::error::$file SHA-256 $got, pinned $want"; exit 1; }
           done
@@ -85,24 +116,24 @@ jobs:
       - name: pmml graphs
         if: steps.data.outputs.cache-hit != 'true'
         run: ~/pf/bin/python -I pmml/scripts/make_graphs.py --out pmml-data/graphs
-      - name: Public clips (Xiph derf 720p50, the first frames by an HTTP range)
+      - id: clips
         if: steps.data.outputs.cache-hit != 'true'
-        timeout-minutes: 10
+        timeout-minutes: 20
+        uses: ./.github/actions/test-clips
+      - name: Public clips (pmml's names of the test clip set)
+        if: steps.data.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          mkdir -p pmml-data/clips
-          for n in $(jq -r '.clips.names[]' "$PIN"); do
-            f=pmml-data/clips/$n.y4m
-            [ -s "$f" ] || curl -fsSL --retry 3 -r 0-$((FRAMES * 1382406 + 200)) -o "$f" "https://media.xiph.org/video/derf/y4m/${n}_420_720p50.y4m"
-            echo "$(sha256sum "$f")"
-          done
+          mkdir -p pmml-data/clips; [ "$FRAMES" -le "${{ steps.clips.outputs.frames }}" ] || { echo "::error::frames $FRAMES: the clip set holds ${{ steps.clips.outputs.frames }}"; exit 1; }
+          for n in ${{ steps.clips.outputs.pmml }}; do cp "${{ steps.clips.outputs.dir }}/$n.y4m" pmml-data/clips/; done
+          sha256sum pmml-data/clips/*.y4m
       - name: CPU reference and quality (per t / flow once)
         if: steps.data.outputs.cache-hit != 'true'
         timeout-minutes: 15
         run: |
           set -euo pipefail
           mkdir -p pmml-data/ref
-          for n in $(jq -r '.clips.names[]' "$PIN"); do
+          for n in ${{ steps.clips.outputs.pmml }}; do
             for tier in fast balanced; do
               ~/pf/bin/python -I pmml/scripts/reference.py --models pmml-data/models --graphs pmml-data/graphs --clip pmml-data/clips/$n.y4m --frames "$FRAMES" --tier $tier \
                 --dump pmml-data/ref/$n-$tier --json pmml-data/ref/$n-$tier.json | tee -a pmml-data/ref/quality.log
@@ -122,21 +153,20 @@ jobs:
   linux:
     needs: models
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: actions/cache/restore@v4
-        with:
+        with: &pmml-data   # three later jobs restore the models job's data the same way (*pmml-data)
           path: pmml-data
-          key: pmml-data-v1-${{ hashFiles('scripts/pushfps-pin.json', 'scripts/ml-runtime-pin.json', 'pmml/scripts/make_graphs.py', 'pmml/scripts/anime_sr_graphs.py', 'pmml/scripts/reference.py') }}
+          key: pmml-data-v1-${{ hashFiles('scripts/engine-pin.json', 'scripts/ml-runtime-pin.json', '.github/actions/test-clips/clips.json', 'pmml/scripts/make_graphs.py', 'pmml/scripts/anime_sr_graphs.py', 'pmml/scripts/reference.py') }}
           enableCrossOsArchive: true
           fail-on-cache-miss: true
+      - { uses: ./.github/actions/apt, timeout-minutes: 8, with: { packages: mesa-vulkan-drivers libvulkan-dev vulkan-tools ninja-build } }
       - name: Packages (Mesa lavapipe, ninja)
         timeout-minutes: 8
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan-dev vulkan-tools ninja-build >/dev/null
           vulkaninfo --summary 2>/dev/null | sed -n '1,30p' || true
       - uses: actions/cache@v4
         with:
@@ -162,7 +192,16 @@ jobs:
           cmake -S pmml -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMML_ORT_INCLUDE="$PWD/rt/ort/core/include" -DPMML_NCNN_DIR="$ncnn"
           cmake --build build --parallel
       - name: Unit tests
-        run: build/pmml_unit
+        run: python3 -I -B scripts/run-tests.py --in build pmml_unit
+      # pmml_unit with the real VFG-EMA weights (the weight table from NVIDIA's pinned wheel, the same cut Setup makes):
+      # the golden. Every "skipped" line fails the step, except the upscale run: the
+      # anime models' fetch script is Windows-only (System32 curl), so the upscale run with real weights is the Windows leg's.
+      - name: Unit tests with the real weights (VFG-EMA golden; a skip fails)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sh scripts/nvidia-vfx-fetch.sh --weights-table "$RUNNER_TEMP/vfg/fgxema32.table" --pmml-cli build/pmml_cli --accept-nvidia-license
+          PMML_TEST_VFG_WEIGHTS="$RUNNER_TEMP/vfg/fgxema32.table" python3 -I -B scripts/run-tests.py --in build --skips='^upscale run: skipped \(PMML_TEST_RUNTIME / PMML_TEST_GRAPHS not set\)$' pmml_unit
       - name: Devices (core flavor with the plugin EPs; the MIGraphX flavor)
         run: |
           build/pmml_cli list --runtime rt --flavor core || true
@@ -170,7 +209,8 @@ jobs:
       - name: CPU EP against the reference
         run: |
           set -euo pipefail
-          for n in $(jq -r '.clips.names[]' "$PIN"); do
+          for f in pmml-data/clips/*.y4m; do   # the clip files travel with pmml-data's cache (filled from the test-clips action)
+            n=$(basename "$f" .y4m)
             for tier in fast balanced; do
               for once in "" --flow-once; do
                 build/pmml_cli run --runtime rt --models pmml-data/models --graphs pmml-data/graphs --backend ort:core:cpu:0 --tier $tier --clip pmml-data/clips/$n.y4m \
@@ -183,7 +223,7 @@ jobs:
         timeout-minutes: 15
         run: |
           set -euo pipefail
-          n=$(jq -r '.clips.names[0]' "$PIN")
+          f=(pmml-data/clips/*.y4m); n=$(basename "${f[0]}" .y4m)
           # the ncnn models are another export of the same RIFE releases (30-31 dB from the ONNX reference on CI, the same
           # PSNR-Y against the truth): checked at a looser bound
           for b in ncnn:ncnn:vulkan:0 ncnn:ncnn:cpu:0; do
@@ -196,7 +236,7 @@ jobs:
         timeout-minutes: 15
         run: |
           set -euo pipefail
-          n=$(jq -r '.clips.names[0]' "$PIN")
+          f=(pmml-data/clips/*.y4m); n=$(basename "${f[0]}" .y4m)
           common="--runtime rt --models pmml-data/models --graphs pmml-data/graphs --ncnn-models rt/ncnn-models --backend ncnn:ncnn:vulkan:0 --tier fast --clip pmml-data/clips/$n.y4m --frames 9 --mult 4"
           for once in "" --flow-once; do
             d=$RUNNER_TEMP/ncnn-cpu-rebuild$once; mkdir -p $d
@@ -205,6 +245,33 @@ jobs:
           done
           grep -E "rebuild on|PMML_RUN" gpu-rebuild.log | sed 's/^PMML_RUN //' >> $GITHUB_STEP_SUMMARY
       - run: grep PMML_RUN run.log | sed 's/^PMML_RUN //' >> $GITHUB_STEP_SUMMARY || true
+      - name: HUD Lock fidelity on PushFlow (MlBackend, CPU EP; synthetic scenes scored against the ground truth)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
+        run: |
+          set -uo pipefail
+          cmake -S routes/vapoursynth -B build-hud -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMML_ORT_INCLUDE="$PWD/rt/ort/core/include" -DPUSHMPC_APPLE=OFF > build-hud.log 2>&1 || { tail -40 build-hud.log; exit 1; }
+          cmake --build build-hud --target hud_harness --parallel > build-hud.log 2>&1 || { grep -A3 -E 'error:|^FAILED' build-hud.log || tail -60 build-hud.log; exit 1; }
+          python3 -m venv "$RUNNER_TEMP/hud-venv"
+          "$RUNNER_TEMP/hud-venv/bin/python" -m pip install --disable-pip-version-check -q numpy==1.26.4
+          ml="build-hud/hud_harness --engine ml --ml-runtime rt --ml-models pmml-data/models --ml-graphs pmml-data/graphs --ml-backend ort:core:cpu:0 --ml-tier fast"
+          HUD_SUMMARY="$GITHUB_STEP_SUMMARY" bash tests/hud-lock-run-engine.sh "$ml" "$RUNNER_TEMP/hud-out" "$RUNNER_TEMP/hud-venv/bin/python"
+          rc=$?
+          [ $rc -eq 3 ] && echo "::error::HUD Lock fidelity: PushFlow did not run on the CPU EP (not tested)"
+          if [ $rc -ne 3 ]; then
+            for size in 448x256 1920x1080; do $ml --bench --size $size --multiplier 2 --frames 90 | tee -a "$RUNNER_TEMP/hud-out/cost.txt" || true; done
+            { echo "#### HUD Lock cost, PushFlow on the CPU EP ($(nproc) threads; network times here mean nothing for a GPU)"; echo; sed 's/^/    /' "$RUNNER_TEMP/hud-out/cost.txt"; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hud-lock-ml
+          path: |
+            ${{ runner.temp }}/hud-out
+            !${{ runner.temp }}/hud-out/**/dump.raw
+          retention-days: 7
+          if-no-files-found: ignore
 
   arm:
     needs: models
@@ -214,11 +281,7 @@ jobs:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: actions/cache/restore@v4
-        with:
-          path: pmml-data
-          key: pmml-data-v1-${{ hashFiles('scripts/pushfps-pin.json', 'scripts/ml-runtime-pin.json', 'pmml/scripts/make_graphs.py', 'pmml/scripts/anime_sr_graphs.py', 'pmml/scripts/reference.py') }}
-          enableCrossOsArchive: true
-          fail-on-cache-miss: true
+        with: *pmml-data
       - uses: actions/cache@v4
         with:
           path: ~/pmml-dl
@@ -231,11 +294,11 @@ jobs:
           sudo apt-get install -y -qq ninja-build >/dev/null
           cmake -S pmml -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMML_ORT_INCLUDE="$PWD/rt/ort/core/include"
           cmake --build build --parallel
-          build/pmml_unit
+          python3 -I -B scripts/run-tests.py --in build pmml_unit
           build/pmml_cli list --runtime rt --flavor core || true
       - name: CPU EP against the reference
         run: |
-          n=$(jq -r '.clips.names[0]' "$PIN")
+          f=(pmml-data/clips/*.y4m); n=$(basename "${f[0]}" .y4m)
           build/pmml_cli run --runtime rt --models pmml-data/models --graphs pmml-data/graphs --backend ort:core:cpu:0 --tier fast --clip pmml-data/clips/$n.y4m --frames 9 --mult 4 --compare pmml-data/ref/$n-fast --min-db 45
 
   windows:
@@ -247,11 +310,7 @@ jobs:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: actions/cache/restore@v4
-        with:
-          path: pmml-data
-          key: pmml-data-v1-${{ hashFiles('scripts/pushfps-pin.json', 'scripts/ml-runtime-pin.json', 'pmml/scripts/make_graphs.py', 'pmml/scripts/anime_sr_graphs.py', 'pmml/scripts/reference.py') }}
-          enableCrossOsArchive: true
-          fail-on-cache-miss: true
+        with: *pmml-data
       - uses: actions/cache@v4
         with:
           path: ~/pmml-dl
@@ -269,7 +328,21 @@ jobs:
           cmake -S pmml -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPMML_ORT_INCLUDE="$PWD/rt/ort/core/include" -DPMML_NCNN_DIR="$ncnn"
           cmake --build build --parallel
       - name: Unit tests
-        run: build/pmml_unit.exe
+        run: python -I -B scripts/run-tests.py --in build pmml_unit
+      # as on Linux: the VFG-EMA golden + the upscale run (CPU EP) with the real weights; a skip fails, AnimeSR v2 excepted.
+      # The weight table is CPU-arch independent: nvidia-vfx-fetch.sh's table mode takes it from the pinned linux wheel.
+      - name: Unit tests with the real weights (VFG-EMA golden, upscale run; a skip fails)
+        timeout-minutes: 15
+        env: { PMML_TEST_RUNTIME: rt, PMML_TEST_GRAPHS: pmml-data/graphs, PMML_TEST_SKIP_MISSING: '1' }
+        run: |
+          set -euo pipefail
+          # the script extracts with unzip, bsdtar or python3: Git Bash may have none of those names, the runner's python does
+          if ! command -v unzip >/dev/null && ! command -v python3 >/dev/null; then
+            mkdir -p "$RUNNER_TEMP/shim"; printf '#!/bin/sh\nexec python "$@"\n' > "$RUNNER_TEMP/shim/python3"; chmod +x "$RUNNER_TEMP/shim/python3"; export PATH="$RUNNER_TEMP/shim:$PATH"
+          fi
+          sh scripts/nvidia-vfx-fetch.sh --weights-table "$RUNNER_TEMP/vfg/fgxema32.table" --pmml-cli build/pmml_cli.exe --accept-nvidia-license
+          pwsh -NoProfile -Command '. scripts/pm_fetch.ps1; foreach ($f in (Get-Content scripts/anime-models-pin.json -Raw | ConvertFrom-Json).files) { if ($f.component -in "artcnn", "cunny") { $e = Save-PinnedUrl $f.url "$($f.sha256) $($f.size)" "pmml-data/graphs/anime-sr/$($f.name)"; if ($e) { throw $e } } }'
+          PMML_TEST_VFG_WEIGHTS="$RUNNER_TEMP/vfg/fgxema32.table" python -I -B scripts/run-tests.py --in build --skips='^upscale animesr-v2: skipped \(weights not fetched\)$' pmml_unit
       - name: Devices
         env: { PMML_DML_WARP: '1' }
         run: |
@@ -277,14 +350,13 @@ jobs:
           build/pmml_cli.exe list --runtime rt --flavor directml
       # The anime upscalers on DirectML (WARP: placement does not depend on the device): every node of every graph must
       # land on the GPU EP (pmml_unit fails on "SLOW: nodes on the CPU EP"; a CPU EP node stalled DVD sizes for 20 s a
-      # frame). The weights come through Setup's pinned fetch (GitHub-hosted ones only: AnimeSR is on Google Drive).
+      # frame). The weights are the ones the unit-test step above fetched (GitHub-hosted ones only: AnimeSR is on Google Drive).
       - name: Anime upscalers on DirectML (no CPU EP fallback)
         timeout-minutes: 15
         env: { PMML_DML_WARP: '1', PMML_TEST_RUNTIME: rt, PMML_TEST_GRAPHS: pmml-data/graphs, PMML_TEST_BACKEND: 'ort:directml:dml:0', PMML_TEST_SKIP_MISSING: '1' }
         run: |
-          pwsh -NoProfile -File scripts/anime-models-fetch.ps1 -Pin scripts/anime-models-pin.json -Dest pmml-data/graphs/anime-sr -Only artcnn,cunny -Cache "$RUNNER_TEMP/anime-dl"
-          build/pmml_unit.exe | tee anime-unit.log
-          grep -q 'rgba8 on ort:directml' anime-unit.log
+          python -I -B scripts/run-tests.py --in build --log . pmml_unit
+          grep -q 'rgba8 on ort:directml' pmml_unit.txt
       - name: The pinned plugin EPs register (no GPU here, so no devices; pmml_cli must not crash)
         shell: bash
         run: |
@@ -324,7 +396,7 @@ jobs:
         env: { PMML_DML_WARP: '1' }
         run: |
           set -euo pipefail
-          n=$(python -c "import json; print(json.load(open('$PIN'))['clips']['names'][0])")
+          f=(pmml-data/clips/*.y4m); n=$(basename "${f[0]}" .y4m)
           for tier in fast balanced; do
             for once in "" --flow-once; do
               build/pmml_cli.exe run --runtime rt --models pmml-data/models --graphs pmml-data/graphs --backend ort:core:cpu:0 --tier $tier --clip pmml-data/clips/$n.y4m --frames 9 --mult 4 $once --compare pmml-data/ref/$n-$tier --min-db 45 | tee -a run.log
@@ -341,7 +413,7 @@ jobs:
         timeout-minutes: 15
         run: |
           build/pmml_cli.exe auto --runtime rt --models pmml-data/models --graphs pmml-data/graphs --size 640x360 --fps 25 --mult 2 --pairs 3 --cache "$RUNNER_TEMP" | tee auto.log || true
-          grep -q PMML_CHOICE auto.log
+          grep -q PMML_AUTO auto.log
           cat "$RUNNER_TEMP/pmml-autobench.json" | head -40
       - run: grep PMML_RUN run.log | sed 's/^PMML_RUN //' >> $GITHUB_STEP_SUMMARY || true
       - uses: actions/upload-artifact@v4
@@ -361,19 +433,151 @@ jobs:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: actions/cache/restore@v4
-        with:
-          path: pmml-data
-          key: pmml-data-v1-${{ hashFiles('scripts/pushfps-pin.json', 'scripts/ml-runtime-pin.json', 'pmml/scripts/make_graphs.py', 'pmml/scripts/anime_sr_graphs.py', 'pmml/scripts/reference.py') }}
-          enableCrossOsArchive: true
-          fail-on-cache-miss: true
+        with: *pmml-data
       - name: Runtimes (ORT core osx-arm64 with CoreML)
         run: python3 -I pmml/scripts/fetch_runtime.py --pin "$PIN" --platform osx-arm64 --out rt --flavors core --headers
       - name: Build, unit tests, CPU and CoreML against the reference
         run: |
           cmake -S pmml -B build -DCMAKE_BUILD_TYPE=Release -DPMML_ORT_INCLUDE="$PWD/rt/ort/core/include"
           cmake --build build --parallel
-          build/pmml_unit
+          python3 -I -B scripts/run-tests.py --in build pmml_unit
           build/pmml_cli list --runtime rt --flavor core
-          n=$(jq -r '.clips.names[0]' "$PIN")
+          f=(pmml-data/clips/*.y4m); n=$(basename "${f[0]}" .y4m)
           build/pmml_cli run --runtime rt --models pmml-data/models --graphs pmml-data/graphs --backend ort:core:cpu:0 --tier fast --clip pmml-data/clips/$n.y4m --frames 9 --mult 4 --compare pmml-data/ref/$n-fast --min-db 45
           build/pmml_cli run --runtime rt --models pmml-data/models --graphs pmml-data/graphs --backend ort:core:coreml:0 --tier fast --clip pmml-data/clips/$n.y4m --frames 9 --mult 4 --compare pmml-data/ref/$n-fast --min-db 35
+
+  # ---- qdq (was pmml-qdq.yml) ----
+  # one job per model role, in parallel (each role is independent: its own calibration, variants and gate); the
+  # artifact pmml-qdq is put together in the qdq job below exactly as one job wrote it
+  qdq-role:
+    name: qdq role (${{ matrix.role }})
+    if: ${{ inputs.part == 'qdq' || inputs.part == 'all' }}
+    env: { FRAMES: '48', CALIB: '24' }
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [fast, quality]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        id: data
+        with:
+          path: qdq-data
+          # the graphs come from make_graphs.py with the anime SR wrappers in anime_sr_graphs.py: both in the key
+          key: pmml-qdq-data-v1-${{ hashFiles('scripts/engine-pin.json', 'scripts/ml-runtime-pin.json', '.github/actions/test-clips/clips.json', 'pmml/scripts/make_graphs.py', 'pmml/scripts/anime_sr_graphs.py') }}
+      - name: Python packages (PushFPS's model preparation pins; ONNX Runtime with the QNN quantisation tools)
+        timeout-minutes: 8
+        run: |
+          python -m venv ~/pf && ~/pf/bin/python -m pip install --disable-pip-version-check -q onnx==1.17.0 onnxconverter-common==1.14.0 onnxruntime==1.20.1 numpy==1.26.4
+          python -m venv ~/q && ~/q/bin/python -m pip install --disable-pip-version-check -q onnx==1.17.0 onnxruntime==1.22.1 numpy==1.26.4
+          ~/q/bin/python -c "import onnxruntime, platform; from onnxruntime.quantization.execution_providers.qnn import get_qnn_qdq_config; print('onnxruntime', onnxruntime.__version__, platform.machine())"
+      - name: PushFlow models (PushFPS's prepare_runtime.py at the pinned tag), checked against the pins
+        if: steps.data.outputs.cache-hit != 'true'
+        timeout-minutes: 25
+        env:
+          GH_TOKEN: ${{ github.token }}   # prepare_runtime.py lists a public release with `gh release view` (read only)
+        run: |
+          set -euo pipefail
+          # PushFlow's models as PushFPS prepares them, at the PushFPS layer's pinned tag (scripts/engine-pin.json pushfpsLayer)
+          pin=scripts/engine-pin.json; k=.pushfpsLayer
+          repo=$(jq -r "$k.repository" "$pin"); tag=$(jq -r "$k.tag" "$pin"); commit=$(jq -r "$k.commit" "$pin")
+          git clone -q --depth 1 --branch "$tag" "https://github.com/$repo.git" "$RUNNER_TEMP/PushFPS"
+          [ "$(git -C "$RUNNER_TEMP/PushFPS" rev-parse HEAD)" = "$commit" ] || { echo "::error::PushFPS $tag is not $commit"; exit 1; }
+          ~/pf/bin/python -I "$RUNNER_TEMP/PushFPS/scripts/pushflow/prepare_runtime.py" --out "$RUNNER_TEMP/pf" > "$RUNNER_TEMP/prepare.log" 2>&1 || { tail -50 "$RUNNER_TEMP/prepare.log"; exit 1; }
+          mkdir -p qdq-data/models
+          cp -r "$RUNNER_TEMP/pf/runtime/pushflow/models/." qdq-data/models/
+          cp "$RUNNER_TEMP/pf/runtime/pushflow/models.json" qdq-data/models/
+          cp -r "$RUNNER_TEMP/pf/runtime/pushflow/licenses" qdq-data/models/   # RIFE_LICENSE.txt travels with the int8 networks
+          for role in fast quality; do
+            file=pushflow-$role.onnx; want=$(jq -er --arg f "models/$file" '.PushFlow.files[$f] | split(" ")[0] | ascii_downcase' scripts/runtime-pins.json)
+            got=$(sha256sum qdq-data/models/$file | cut -d' ' -f1)
+            [ "$got" = "$want" ] || { echo "::error::$file SHA-256 $got, pinned $want"; exit 1; }
+          done
+          ~/pf/bin/python -I pmml/scripts/make_graphs.py --out qdq-data/graphs
+      - id: clips
+        if: steps.data.outputs.cache-hit != 'true'
+        timeout-minutes: 20
+        uses: ./.github/actions/test-clips
+      - name: Public clips (pmml's names of the test clip set)
+        if: steps.data.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p qdq-data/clips
+          for n in ${{ steps.clips.outputs.pmml }}; do cp "${{ steps.clips.outputs.dir }}/$n.y4m" qdq-data/clips/; done
+          sha256sum qdq-data/clips/*.y4m
+      - name: Quantise and gate (per model role)
+        timeout-minutes: 80
+        run: |
+          # exit 1 of quantize_qnn.py = no variant within the gate: that model keeps its other paths (a capability
+          # fallback, a warning), never a failed job; anything else is an error. The runner's shell has -e: the pipeline's
+          # status is taken with || so a 1 does not end the step before the next role (run 45951778480 stopped after "fast")
+          set -uo pipefail
+          mkdir -p out
+          clips=$(printf '%s ' qdq-data/clips/*.y4m)
+          # the first passing variant per role ends that role (each costs about 2.3 minutes); extra_variants adds the
+          # record-only A16W16 (never the percentile one: it took the runner down after a pass, runs 45960732290 and 47679741917)
+          extra='${{ inputs.extra_variants && '--extra-variants' || '' }}'
+          for role in ${{ matrix.role }}; do
+            rc=0; t0=$SECONDS
+            ~/q/bin/python -I pmml/scripts/quantize_qnn.py --models qdq-data/models --graphs qdq-data/graphs --clips $clips \
+              --role $role --out out --calib-frames "$CALIB" --frames "$FRAMES" --gate-db 0.3 $extra 2>&1 | tee out/$role.log || rc=$?
+            echo "role $role: exit $rc after $(( (SECONDS - t0) / 60 )) min $(( (SECONDS - t0) % 60 )) s"
+            [ $rc -eq 0 ] || [ $rc -eq 1 ] || { echo "::error::quantize_qnn.py $role: exit $rc"; exit 1; }
+            [ $rc -eq 0 ] || echo "::warning title=O4 $role::no int8 variant within the 0.3 dB gate: qnn-split stays off for the $role model"
+          done
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pmml-qdq-role-${{ matrix.role }}
+          path: out
+          if-no-files-found: error
+          retention-days: 1
+
+  # the artifact as the single job wrote it: both roles' networks and reports, NOTICE.txt as the roles appended to it in
+  # order (fast, then quality: the header once, one Files line per passing role), SHA256SUMS over the lot, the summary
+  qdq:
+    needs: qdq-role
+    if: ${{ inputs.part == 'qdq' || inputs.part == 'all' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: pmml-qdq-role-*, path: parts }
+      - name: The roles together (NOTICE.txt, SHA256SUMS, summary)
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          for role in fast quality; do
+            p=parts/pmml-qdq-role-$role
+            cp "$p/pushflow-$role-qdq.json" "$p/$role.log" out/
+            [ ! -f "$p/pushflow-$role-qdq.onnx" ] || cp "$p/pushflow-$role-qdq.onnx" out/
+          done
+          # RIFE_LICENSE.txt: the same text from both (each role wrote it; the last write stood)
+          cmp parts/pmml-qdq-role-fast/RIFE_LICENSE.txt parts/pmml-qdq-role-quality/RIFE_LICENSE.txt
+          cp parts/pmml-qdq-role-quality/RIFE_LICENSE.txt out/
+          # NOTICE.txt: quality appended its Files line to fast's file; here its lines after the shared header follow fast's
+          hdr() { sed -n '1,/^Files:$/p' "$1"; }
+          diff <(hdr parts/pmml-qdq-role-fast/NOTICE.txt) <(hdr parts/pmml-qdq-role-quality/NOTICE.txt)
+          { cat parts/pmml-qdq-role-fast/NOTICE.txt; sed '1,/^Files:$/d' parts/pmml-qdq-role-quality/NOTICE.txt; } > out/NOTICE.txt
+          echo '| model | written | variant | per clip loss (dB) |' >> $GITHUB_STEP_SUMMARY; echo '|---|---|---|---|' >> $GITHUB_STEP_SUMMARY
+          for j in out/pushflow-*-qdq.json; do
+            jq -r '"| \(.role) | \(.pass) | \(.variant // "-") | |", (.variants | to_entries[] | "| | \(.value.pass) | \(.key)\(if .value.shippable then "" else " (measured only)" end) | \(.value.loss_overall_db) overall; \(.value.loss_db | to_entries | map("\(.key) \(.value)") | join(", ")) |")' "$j" >> $GITHUB_STEP_SUMMARY
+          done
+          (cd out && sha256sum pushflow-*-qdq.* NOTICE.txt RIFE_LICENSE.txt > SHA256SUMS && cat SHA256SUMS NOTICE.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pmml-qdq
+          path: |
+            out/pushflow-*-qdq.onnx
+            out/pushflow-*-qdq.json
+            out/SHA256SUMS
+            out/NOTICE.txt
+            out/RIFE_LICENSE.txt
+            out/*.log
+          if-no-files-found: error
+          retention-days: 7

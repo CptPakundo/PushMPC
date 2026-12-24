@@ -1,0 +1,105 @@
+// pushcore_path_test (Windows): the Kodi add-on's own way of a decoded picture on PushMPC's core: its real sources (routes/kodi/src) on the stand-in of Kodi's API
+// (tests/kodistub), the bridge pm_pushcore.dll next to this program and the stub core, on WARP. A picture goes in as FFmpeg's decoder hands it over (PcFrame) and its pictures
+// are taken from the queue Kodi is served from, so whatever stands between them, the late rule too, is what runs in Kodi.
+//   pushcore_path_test <folder with the stub pushcore.dll>
+#include "../../routes/kodi/src/adapter.h"
+#include "../../platform/store/setting_seed.h"
+#include "../../routes/vlc/pushcore_bridge/pm_pushcore.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+using namespace pmkodi;
+
+static int fails = 0;
+#define CHECK(c, ...) do { if (!(c)) { std::printf("FAIL: " __VA_ARGS__); std::printf("\n"); fails++; } } while (0)
+
+namespace {
+constexpr int W = 640, H = 360;
+// a film as Kodi plays it: the plan at its open, then one decoded picture after the other. drawn: pushcore hands out the real pictures too (every picture waits in the decoder)
+struct Film {
+    InputSys in; CodecSys sys; AVFormatContext* fmt = avformat_alloc_context(); AVFrame *frame = av_frame_alloc(), *sw = av_frame_alloc(); int64_t n = 0; int made = 0, stood = 0; bool open = false;
+    explicit Film(bool drawn)
+    {
+        AVStream* st = avformat_new_stream(fmt, nullptr);
+        st->codecpar->codec_type = AVMEDIA_TYPE_VIDEO; st->codecpar->codec_id = AV_CODEC_ID_H264; st->codecpar->format = AV_PIX_FMT_YUV420P; st->codecpar->width = W; st->codecpar->height = H;
+        st->avg_frame_rate = { 24, 1 };
+        in.file.fmt = fmt; in.file.videoIndex = 0; in.plan.decode = in.plan.playback = in.plan.prepared = true; in.plan.fps = 24; in.plan.cfg.srcFps = 24; in.plan.cfg.displayHz = 240;
+        _putenv_s("PUSHMPC_KODI_DRAWN", drawn ? "1" : "");   // the C runtime's copy: the add-on reads that one
+        std::string why; open = PcPrepare(&in, st, 8, 240, why); if (!open) { std::printf("  not opened: %s\n", why.c_str()); return; }
+        sys.in = &in; EngineOpen(&sys);
+    }
+    ~Film() { if (open) { PcClose(&sys); sys.pc.route.reset(); PicsClose(&sys); } in.file.fmt = nullptr; av_frame_free(&frame); av_frame_free(&sw); avformat_free_context(fmt); }
+    void Next()
+    {
+        av_frame_unref(frame); frame->format = AV_PIX_FMT_YUV420P; frame->width = W; frame->height = H; av_frame_get_buffer(frame, 0);
+        for (int p = 0; p < 3; ++p) std::memset(frame->data[p], p ? 128 : n % 2 ? 180 : 60, size_t(frame->linesize[p]) * (p ? H / 2 : H));
+        frame->pts = frame->best_effort_timestamp = n++ * 1000000 / 24;
+        OnFrame(&sys, frame, sw); Taken();
+    }
+    void Taken()
+    {
+        for (Out o; QueueTake(&sys, o);) if (!o.slot.real) ++(o.pc >= 0 && o.pc != sys.pc.prev ? made : stood);
+    }
+    int K() const { return PaceK(&sys); }
+    void Seek() { Flush(&sys); }
+};
+// what the stub core was last told (its log): with grain removal and an area, whatever the count
+const std::string kStubLog = (std::filesystem::temp_directory_path() / ("pushcore_path_test-" + std::to_string(GetCurrentProcessId()) + ".log")).string();
+bool BothRun() { std::ifstream f(kStubLog); std::string l, last; while (std::getline(f, l)) if (l.rfind("settings ", 0) == 0) last = l; return last.find(" grain 1 areas 1") != last.npos; }
+// a core that makes its pictures one after the other, or none (every pair is skipped): each one expected is waited for and does not come
+void Core(bool makes) { SetEnvironmentVariableA("PUSHCORE_STUB_SKIP_EVERY", makes ? nullptr : "1"); SetEnvironmentVariableA("PUSHCORE_STUB_APART", makes ? "1" : nullptr); }
+
+// grain: the core takes film grain out of every picture, the real ones too, and hands one out with the source picture after it: that wait is no lateness, drawn or not. Held
+// drawings are not re-timed there, whose own wait would hide it. An area is left alone in that film too: a late film gives up neither. retimed: held drawings are, without removal; where nothing is held back in the core nobody waits a source picture longer
+void LateFilm(bool drawn, bool grain = false, bool retimed = true)
+{
+    CHECK(pm::test::SeedSetting(ks::kRow_grainRemoval, grain ? L"On" : L"Off") && pm::test::SeedSetting(ks::kRow_animation, grain || !retimed ? L"Off" : L"Auto") && pm::test::SeedSetting(ks::kRow_areas, grain ? L"TopLeft" : L"Off"), "the settings are stored");
+    Core(true); Film f(drawn); CHECK(f.open, "the film opens"); if (!f.open) return;
+    const char* const id = grain ? drawn ? "without its grain, drawn" : "without its grain, not drawn" : !retimed ? "drawn, held drawings as they are" : drawn ? "every picture pushcore's" : "added pictures alone"; const int k0 = f.K();
+    CHECK((!grain && retimed) || !PcRoute(&f.sys)->Held(), "%s: held drawings are re-timed", id);
+    CHECK(PcRoute(&f.sys)->Lag() == (grain ? 1 : PcRoute(&f.sys)->Held() ? PM_PC_LATE_MOST : 0), "%s: a picture may come %d source pictures late", id, PcRoute(&f.sys)->Lag());
+    CHECK(k0 >= 4 && PcRoute(&f.sys)->AllOut() == (drawn || grain), "%s: x%d, pushcore hands out all: %d", id, k0, int(PcRoute(&f.sys)->AllOut()));
+    const auto play = [&](double seconds, auto&& until) { for (const double t0 = pm::MonoS(); !until() && pm::MonoS() - t0 < seconds;) f.Next(); };
+    play(grain ? 12 : 5, [] { return false; }); const int kept = f.K(), made = f.made; const auto missed = PcRoute(&f.sys)->Missed(), ranOut = PcRoute(&f.sys)->RanOut(), stood = PcRoute(&f.sys)->AllOut() ? f.sys.pc.stood : 0;
+    Core(false); play(60, [&] { return f.K() < k0; }); const int late = f.K(); const bool lateBoth = BothRun();
+    Core(true); f.Seek(); play(20, [&] { return f.K() == k0; });
+    std::printf("  %s: x%d, in time x%d (%d pictures made), none comes: x%d, after a seek x%d\n", id, k0, kept, made, late, f.K());
+    CHECK(kept == k0 && made > 0 && !missed && !ranOut && !stood, "%s: a film in time keeps its count and its pictures, and nobody waits for one that cannot be there yet: x%d, %d made, %d did not come, %d of the real ones, %d waits ran out", id, kept, made, int(missed), int(stood), int(ranOut));
+    CHECK(!grain || (lateBoth && BothRun()), "%s: grain removal and the area run on, late %d and after a seek %d", id, lateBoth, BothRun());
+    CHECK(late < k0, "%s: none of the pictures comes and the count stays x%d", id, late);
+    CHECK(f.K() == k0, "%s: after a seek x%d, at the open x%d", id, f.K(), k0);
+}
+// the user switches grain removal on and off while a film that is not drawn plays, then the film ends: every made picture arrives, the last ones too, and the real ones go on
+// coming from the core where they once did
+void Switched()
+{
+    const auto store = [](const wchar_t* word) { CHECK(pm::test::SeedSetting(ks::kRow_grainRemoval, word), "the setting is stored"); };
+    store(L"Off"); Core(true); Film f(false); CHECK(f.open, "the film opens"); if (!f.open) return;
+    const auto play = [&](int lag) { for (const double t0 = pm::MonoS(); pm::MonoS() - t0 < 20 && PcRoute(&f.sys)->Lag() != lag;) f.Next(); for (int i = 0; i < 48; ++i) f.Next(); return PcRoute(&f.sys)->Lag() == lag; };
+    const bool off = play(0) && !PcRoute(&f.sys)->AllOut(); store(L"On"); const bool on = play(1) && PcRoute(&f.sys)->AllOut(); store(L"Off"); const bool again = play(0) && PcRoute(&f.sys)->AllOut(); store(L"On"); const bool last = play(1);
+    LastFrame(&f.sys); f.Taken();
+    std::printf("  grain removal switched while the film plays: off %d, on %d, off %d, on %d; %d pictures made, %d did not come, %d of the real ones, %d waits ran out\n", off, on, again, last, f.made, int(PcRoute(&f.sys)->Missed()), int(f.sys.pc.stood), int(PcRoute(&f.sys)->RanOut()));
+    CHECK(off && on && again && last && f.made > 0 && !PcRoute(&f.sys)->Missed() && !PcRoute(&f.sys)->RanOut() && !f.sys.pc.stood, "grain removal switched while the film plays");
+}
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc < 2) { std::printf("usage: pushcore_path_test <stub core folder>\n"); return 2; }
+    SetEnvironmentVariableA("PUSHMPC_CORE_DIR", argv[1]); _putenv_s("PUSHMPC_KODI_WARP", "1");
+    SetEnvironmentVariableA("PUSHCORE_STUB_LOG", kStubLog.c_str());
+    SetEnvironmentVariableW(L"PUSHMPC_TEST_PC_SCREEN", L"SDR");   // not this PC's own screen
+    LateFilm(false);
+    LateFilm(true);
+    LateFilm(true, false, false);
+    LateFilm(true, true);
+    LateFilm(false, true);
+    Switched();
+    std::error_code gone; std::filesystem::remove(kStubLog, gone);
+    std::printf(fails ? "pushcore path: %d FAILED\n" : "pushcore path: all passed\n", fails);
+    return fails ? 1 : 0;
+}
