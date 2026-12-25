@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 # nvidia-vfx-wheel.py: CI helper for NVIDIA's `nvidia-vfx` wheels (pypi.nvidia.com). Standard library only.
-# Used by .github/workflows/nvidia-vfx.yml on GitHub's runners; never run on a user's machine (the Linux installer uses
-# scripts/nvidia-vfx-fetch.sh, the Windows installer scripts/pushmpc-install.ps1).
+# Used by .github/workflows/checks.yml, pins.yml and vsplugin.yml on GitHub's runners, and for a version bump; never run on a user's machine (the Linux installer uses
+# scripts/nvidia-vfx-fetch.sh, the Windows installer the component rows of this pin).
 #
 #   fetch    <platform> <out-dir>          download the pinned wheel of scripts/nvidia-vfx-pin.json, check its SHA-256
 #                                          against the pin AND the index's published hash, print the path
-#   index    <version>                     the index's wheel names and SHA-256 (the pin is checked against it)
 #   list     <wheel> [--json out.json]     every member: name, size, SHA-256 (the pin's per-file list is made from it)
 #   extract  <wheel> <dir> [--all]         the pinned files only (or everything) into <dir>, flattened as the pin says
-#   headers  <wheel>                       the #define selector strings and enums of the SDK headers in the wheel
 #   verify   <platform> <dir>              the extracted files against the pin's per-file SHA-256 / size
-#   compare  <wheel> <pushmpc-install.ps1> the Windows wheel's VFX files against $RuntimeFileHashesNvidia (markdown)
 #   pe       <dir> <x64|ARM64>               every DLL's machine type and imports (the ARM64 wheel's structure check)
-import hashlib, json, os, re, sys, urllib.request, zipfile
+#   move     <version> <folder>              the pin (and the Homebrew formula's copy of the Linux wheel) to another version, whose wheels lie in
+#                                          <folder>, with a row of `known` for the frame generation library after its checks (library); by hand then:
+#                                          note, sdkVersion, minDriver. After it schema/gen.js, upstream-check.py --record
+#   library  <file>                         those checks on one library: what its row would say, or why our patches do not fit it
+import hashlib, importlib.util, json, os, re, struct, sys, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PIN = os.path.join(HERE, "nvidia-vfx-pin.json")
@@ -36,12 +37,6 @@ def index_hashes():
     req = urllib.request.Request(INDEX, headers={"User-Agent": "pushmpc-ci"})
     html = urllib.request.urlopen(req, timeout=60).read().decode("utf-8", "replace")
     return {m.group(1): m.group(2).upper() for m in re.finditer(r'href="([^"#]+\.whl)#sha256=([0-9a-fA-F]{64})"', html)}
-
-
-def cmd_index(version):
-    for name, sha in sorted(index_hashes().items()):
-        if f"-{version}-" in name:
-            print(sha, name)
 
 
 def cmd_fetch(platform, out):
@@ -113,20 +108,6 @@ def cmd_extract(wheel, out, rest):
             print("extracted", e["to"])
 
 
-def cmd_headers(wheel):
-    with zipfile.ZipFile(wheel) as z:
-        for i in z.infolist():
-            if not i.filename.lower().endswith((".h", ".hpp")):
-                continue
-            text = z.read(i).decode("utf-8", "replace")
-            print(f"===== {i.filename} ({i.file_size} bytes)")
-            for line in text.splitlines():
-                s = line.strip()
-                if s.startswith("#define NVVFX") or s.startswith("#define NVCV_") or re.match(r"^NVCV_\w+\s*=", s) or "NvCV_Status NvCV_API" in s \
-                        or "NvVFX_API" in s or s.startswith("typedef") or re.match(r"^(unsigned|int|void|float|const|NvCV)\s", s) and ";" in s and "(" not in s[:3]:
-                    print("  " + s)
-
-
 def cmd_verify(platform, d):
     bad = 0
     for e in pinned_files(platform):
@@ -140,39 +121,111 @@ def cmd_verify(platform, d):
     sys.exit(1 if bad else 0)
 
 
-def cmd_compare(wheel, ps1):
-    text = open(ps1, encoding="utf-8-sig").read()
-    block = text[text.index("$RuntimeFileHashesNvidia = @{"):]
-    block = block[: block.index("\n}")]
-    pins = {}
-    for m in re.finditer(r"'([^']+)'\s*=\s*'([0-9A-F]{64}) (\d+)'", block):
-        pins[m.group(1).lower()] = (m.group(1), m.group(2), int(m.group(3)))   # keyed by the full relative path
-    base = lambda k: k.replace("\\", "/").split("/")[-1]
-    wheelfiles = {}
-    for e in members(wheel):
-        wheelfiles.setdefault(os.path.basename(e["name"]).lower(), []).append(e)
-    rows = []
-    vfx = [k for k in pins if "nvidia-vfg" in k or base(k) in ("nvngx_truehdr.dll", "nvngx_vsr.dll")]
-    print("| PushMPC pin (Veyra 2.2.1 package) | pinned SHA-256 / size | wheel member | wheel SHA-256 / size | result |")
-    print("|---|---|---|---|---|")
-    matched = 0
-    for k in sorted(vfx):
-        rel, sha, size = pins[k]
-        cands = wheelfiles.get(base(k), [])
-        if not cands:
-            print(f"| `{rel}` | {sha[:12]}… / {size:,} | (none) | – | **absent from the wheel** |"); rows.append((rel, "absent")); continue
-        best = next((c for c in cands if c["sha256"] == sha), cands[0])
-        res = "**identical**" if best["sha256"] == sha and best["size"] == size else ("size equal, hash differs" if best["size"] == size else "differs")
-        matched += res == "**identical**"
-        print(f"| `{rel}` | {sha[:12]}… / {size:,} | `{best['name']}` | {best['sha256'][:12]}… / {best['size']:,} | {res} |")
-        rows.append((rel, res))
-    print(f"\n{matched} of {len(vfx)} pinned VFX files are byte-identical in {os.path.basename(wheel)}")
-    # the full hashes, for the record
-    print("\nfull hashes:")
-    for k in sorted(vfx):
-        rel, sha, size = pins[k]
-        for c in wheelfiles.get(base(k), []):
-            print(f"  {rel}: pin {sha} {size} | wheel {c['name']} {c['sha256']} {c['size']}")
+# the weights of quality Medium in the Windows library: how they begin, their size and their SHA-256 (VfgMediumOnnxBuilder.cpp checks the same)
+MEDIUM = (bytes.fromhex("29929305eb10ed89a30a8b8295908f0cb12e692e3f300f2f98af542e3230cfa8"), 0x9014D0, "96F5A40D70AB9FDAADCA4511E1D8707F0AE3FCDB0066F7585797F8355C908B57")
+
+
+def library(data):
+    """what our code relies on in NVIDIA's frame generation library, read from its bytes; exits where a patch of ours would not fit"""
+    def no(why):
+        sys.exit(f"the frame generation library: {why}. Read VfgAmpereCompat.cpp, VfgFlowScalePatch.cpp and nvl_ampere.cpp before a row says it is known")
+    containers = programs = p = 0
+    while (p := data.find(b"\x50\xed\x55\xba\x01\x00\x10\x00", p)) >= 0:   # a CUDA fat binary: header, then one entry per processor generation
+        end, at, plain = p + 16 + struct.unpack_from("<Q", data, p + 8)[0], p + 16, 0
+        while at < end:
+            kind, version, header, size = struct.unpack_from("<HHIQ", data, at)
+            body = data[at + header:at + header + size]
+            if kind not in (1, 2) or version != 0x101 or header < 64 or not size or at + header + size > end:
+                no(f"container {containers + 1} has an entry of another form")
+            if struct.unpack_from("<I", data, at + 28)[0] == 89:   # what the RTX 30 patch turns into 8.6: one plain ELF
+                plain += kind == 2 and header == 64 and body[:4] == b"\x7fELF" and struct.unpack_from("<I", body, 48)[0] == 0x590559
+            if body[:4] == b"\x7fELF":
+                table, (count, names) = struct.unpack_from("<Q", body, 40)[0], struct.unpack_from("<HH", body, 60)
+                text = struct.unpack_from("<Q", body, table + 64 * names + 24)[0]
+                programs += sum(body[text + struct.unpack_from("<I", body, table + 64 * i)[0]:].startswith(b".text") for i in range(count))
+            at += header + size
+        if plain != 1:
+            no(f"container {containers + 1} has {plain} programs for compute 8.9 in the form the patch takes, not one")
+        containers, p = containers + 1, end
+    if not containers or any(n not in data for n in (b"cuDeviceGetAttribute\0", b"cuModuleLoadData\0")):
+        no("no CUDA containers, or it does not ask the driver for the two functions the patch stands at")
+    spec = importlib.util.spec_from_file_location("vfg_table", os.path.join(os.path.dirname(HERE), "packaging", "homebrew", "vfg-table.py"))
+    table = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(table)
+    a, z = table.extent(data)
+    row = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest().upper()}
+    if data[:2] == b"MZ":
+        at = [m.start() for m in re.finditer(re.escape(bytes.fromhex("C74424541C020000")), data)]   # mov dword ptr [rsp+54h], 540
+        nt = struct.unpack_from("<I", data, 60)[0]
+        first = nt + 24 + struct.unpack_from("<H", data, nt + 20)[0]
+        section = [s for s in (struct.unpack_from("<IIII", data, first + 40 * i + 8) for i in range(struct.unpack_from("<H", data, nt + 6)[0])) if at and s[3] <= at[0] < s[3] + s[2]]
+        if len(at) != 1 or not section:
+            no(f"the instruction with the motion size stands there {len(at)} times, not once")
+        medium = next((m.start() for m in re.finditer(re.escape(MEDIUM[0]), data) if hashlib.sha256(data[m.start():m.start() + MEDIUM[1]]).hexdigest().upper() == MEDIUM[2]), None)
+        if medium is None:
+            no("the weights of quality Medium that VfgMediumOnnxBuilder.cpp reads are not in it")
+        row["flowSize"] = f"0x{at[0] - section[0][3] + section[0][1]:x}"
+        row["medium"] = f"0x{medium:x}"
+    return {**row, "containers": containers, "programs": programs, "model": hashlib.sha256(data[a:z]).hexdigest().upper()}
+
+
+def know(text, platform, name, version, data):
+    """the pin's text with this build's row, the first of its platform's; a build that has one keeps its place in the list"""
+    lists = [x for x in json.loads(text)["known"] if x["platform"] == platform and x["file"] == name]
+    if not lists:
+        return text
+    row, old = library(data), lists[0]["builds"]
+    if row["model"] != old[0]["model"]:
+        sys.exit(f"{platform}: another weight table: the known answers of its graphs (VfgEma32BuilderTests.cpp, pmml) have to be made anew, and its pictures measured")
+    rows = [{"version": version, **row}, *(b for b in old if b["sha256"] != row["sha256"])]
+    lines = ",\n".join("      { " + ", ".join(f'"{k}": {json.dumps(v)}' for k, v in b.items()) + " }" for b in rows)
+    head = f'    {{ "platform": "{platform}", "file": "{name}", "builds": [\n'
+    at = text.index(head) + len(head)
+    print(f"{platform}: {len(rows)} known builds; {row['programs']} programs in {row['containers']} containers, before it {old[0]['programs']} in {old[0]['containers']}")
+    return text[:at] + lines + text[text.index("\n    ] }", at):]
+
+
+def cmd_move(version, folder):
+    text = open(PIN, encoding="utf-8", newline="").read()
+    pin, idx = json.loads(text), index_hashes()
+    old = pin["version"]
+    formula = os.path.join(os.path.dirname(HERE), "Formula", "pushmpc.rb")
+    brew = open(formula, encoding="utf-8", newline="").read()
+    for platform, w in pin["wheels"].items():
+        name = w["wheel"].replace(old, version)
+        path = os.path.join(folder, name)
+        got = sha256_file(path)
+        if idx.get(name) != got:
+            sys.exit(f"{name}: {got} is not what the index says ({idx.get(name)}): refusing")
+        has = {m["name"]: m for m in members(path)}
+        row = lambda n, to, m: f'        {{ "name": "{n}", "to": "{to}", "size": {m["size"]}, "sha256": "{m["sha256"]}" }}'
+        lines, known = [], set()
+        for f in w["files"]:
+            n = f["name"].replace(old, version)
+            known.add(n)
+            if n in has:
+                lines.append(row(n, f["to"], has[n]))
+            else:
+                print(f"{platform}: {n} is gone")
+        for n in sorted(set(has) - known):
+            if n.startswith(("nvvfx/libs/", "nvidia_vfx.libs/")) or "/licenses/" in n:
+                print(f"{platform}: {n} is new and NOT in the pin")
+        block = re.compile(r'(    "' + platform + r'": \{\n.*?"files": \[\n).*?(\n      \])', re.S)
+        text, n = block.subn(lambda m: m[1] + ",\n".join(lines) + m[2], text)
+        if n != 1:
+            sys.exit(f"{platform}: its block is not in the pin")
+        text = text.replace(w["sha256"], got)
+        for x in pin["known"]:
+            if x["platform"] == platform:
+                with zipfile.ZipFile(path) as z:
+                    text = know(text, platform, x["file"], version, z.read(x["file"]))
+        brew = brew.replace(w["wheel"], name).replace(w["sha256"].lower(), got.lower())
+        print(f"{platform}: {len(lines)} files")
+    text = text.replace(f'\n  "version": "{old}"', f'\n  "version": "{version}"').replace(f"nvidia_vfx-{old}-", f"nvidia_vfx-{version}-")
+    json.loads(text)
+    for p, t in ((PIN, text), (formula, brew)):
+        with open(p, "w", encoding="utf-8", newline="") as f:
+            f.write(t)
 
 
 PE_MACHINES = {0x8664: "x64", 0xAA64: "ARM64", 0xA641: "ARM64EC", 0x14C: "x86"}
@@ -180,7 +233,6 @@ PE_MACHINES = {0x8664: "x64", 0xAA64: "ARM64", 0xA641: "ARM64EC", 0x14C: "x86"}
 
 def pe_info(path):
     """machine and imported DLLs (with the CUDA driver functions) of a PE file, from its headers only"""
-    import struct
     b = open(path, "rb").read()
     if b[:2] != b"MZ":
         return None
@@ -246,14 +298,13 @@ def main(a):
     if len(a) < 2:
         sys.exit(__doc__ or "see the header")
     c = a[1]
-    if c == "index": cmd_index(a[2])
-    elif c == "fetch": cmd_fetch(a[2], a[3])
+    if c == "fetch": cmd_fetch(a[2], a[3])
     elif c == "list": cmd_list(a[2], a[3:])
     elif c == "extract": cmd_extract(a[2], a[3], a[4:])
-    elif c == "headers": cmd_headers(a[2])
     elif c == "verify": cmd_verify(a[2], a[3])
-    elif c == "compare": cmd_compare(a[2], a[3])
     elif c == "pe": cmd_pe(a[2], a[3])
+    elif c == "move": cmd_move(a[2], a[3])
+    elif c == "library": print(json.dumps(library(open(a[2], "rb").read())))
     else: sys.exit("unknown command " + c)
 
 

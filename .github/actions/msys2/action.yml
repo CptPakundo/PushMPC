@@ -1,0 +1,29 @@
+# MSYS2 with exactly the packages of scripts/msys2-pin.json (each file by name and SHA-256), for the Windows builds of mpv and FFmpeg. The base
+# installation is the one the setup action brings at this commit; nothing is taken from MSYS2's moving lists.
+name: msys2
+description: MSYS2 with the pinned packages of one set
+inputs:
+  set: { description: 'a set of scripts/msys2-pin.json', required: true }
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      run: |
+        cd "$GITHUB_ACTION_PATH/../../.."
+        node -e 'const s = require("./scripts/msys2-pin.json").sets[process.argv[1]]; console.log(`msystem=${s.msystem}`)' '${{ inputs.set }}' >> "$GITHUB_OUTPUT"
+        node -e 'const s = require("./scripts/msys2-pin.json").sets[process.argv[1]]; for (const [f, h] of Object.entries(s.files)) console.log(`${h}  ${f}`)' '${{ inputs.set }}' > "$RUNNER_TEMP/msys2-files.txt"
+        echo "key=msys2-${{ inputs.set }}-$(sha256sum < "$RUNNER_TEMP/msys2-files.txt" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v4
+      with: { path: '${{ runner.temp }}/msys2-files', key: '${{ steps.pin.outputs.key }}' }
+    - name: The pinned packages, each checked
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/msys2-files"; cd "$RUNNER_TEMP/msys2-files"
+        while read -r h f; do [ -s "${f##*/}" ] || curl -fsSL --retry 3 -o "${f##*/}" "https://repo.msys2.org/$f"; echo "$h *${f##*/}"; done < ../msys2-files.txt > ../msys2-sums.txt
+        sha256sum --quiet -c ../msys2-sums.txt
+    - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c   # v2, pinned by commit
+      with: { msystem: '${{ steps.pin.outputs.msystem }}', update: false, cache: false }
+    - shell: msys2 {0}
+      run: cd "$(cygpath -u "$RUNNER_TEMP")/msys2-files" && pacman -U --noconfirm --needed --overwrite '*' $(cut -d'*' -f2 ../msys2-sums.txt) && pacman -Q

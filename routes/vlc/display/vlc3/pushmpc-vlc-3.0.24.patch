@@ -1,0 +1,2002 @@
+--- a/modules/video_output/win32/direct3d11.c
++++ b/modules/video_output/win32/direct3d11.c
+@@ -56,10 +56,20 @@
+ #include "d3d11_quad.h"
+ #include "d3d11_shaders.h"
+ #include "d3d11_scaler.h"
++#include "pm_nis_d3d11.h" /* PushMPC */
+ #include "d3d11_tonemap.h"
++#include "pm_again_d3d11.h"   /* PushMPC: the film goes on after the graphics device was lost */
++#include "pm_film_d3d11.h"    /* PushMPC: the film that plays now */
++#include "pm_hdr_d3d11.h"     /* PushMPC: SDR to HDR */
++#include "pm_status.h"        /* PushMPC: PM_STATUS_HDR, what the status text hears of it */
++#include "../../../../../src/vlc_owned.h"     /* PushMPC: what VLC made goes back to VLC */
+ 
+ #include "common.h"
+ 
++/* PushMPC: built outside VLC's tree, where N_() may not be the constant-expression macro the option tables need */
++#undef N_
++#define N_(str) (str)
++
+ DEFINE_GUID(GUID_SWAPCHAIN_WIDTH,  0xf1b59347, 0x1643, 0x411a, 0xad, 0x6b, 0xc7, 0x80, 0x17, 0x7a, 0x06, 0xb6);
+ DEFINE_GUID(GUID_SWAPCHAIN_HEIGHT, 0x6ea976a0, 0x9d60, 0x4bb7, 0xa5, 0xa9, 0x7d, 0xd1, 0x18, 0x7f, 0xc9, 0xbd);
+ 
+@@ -74,10 +84,16 @@
+ #define UPSCALE_MODE_TEXT N_("Video Upscaling Mode")
+ #define UPSCALE_MODE_LONGTEXT N_("Select the upscaling mode for video.")
+ 
++/* PushMPC: "auto" = the GPU's own Super Resolution (RTX / Intel VSR) where the driver has it, else NIS, with pushcore's
++ * anime upscaler while the picture is measured as drawn animation; "nis" = NVIDIA Image Scaling on any GPU (compute
++ * shaders); "anime" = pushcore's upscaler for every picture (the anime upscaler while the picture is measured as drawn,
++ * Video Super Resolution otherwise), NIS for a picture it does not bring in time */
+ static const char *const ppsz_upscale_mode[] = {
+-    "linear", "point", "processor", "super" };
++    "linear", "point", "processor", "super", "nis", "auto", "anime" };
+ static const char *const ppsz_upscale_mode_text[] = {
+-    N_("Linear Sampler"), N_("Point Sampler"), N_("Video Processor"), N_("Super Resolution") };
++    N_("Linear Sampler"), N_("Point Sampler"), N_("Video Processor"), N_("Super Resolution"),
++    N_("NVIDIA Image Scaling (any GPU)"), N_("Auto (Super Resolution, else NIS; the anime upscaler on animation)"),
++    N_("Anime upscaler (pushcore) for every picture, else NIS") };
+ 
+ #define HDR_MODE_TEXT N_("HDR Output Mode")
+ #define HDR_MODE_LONGTEXT N_("Use HDR output even if the source is SDR.")
+@@ -87,28 +103,28 @@
+ static const char *const ppsz_hdr_mode_text[] = {
+     N_("Auto"), N_("Never out HDR"), N_("Always output HDR"), N_("Generate HDR from SDR") };
+ 
++/* PushMPC: VLC 3.0.24's Direct3D 11 output with an upscaler for every GPU (NIS), as its own module "pushmpc_d3d11"
++ * (vout=pushmpc_d3d11); options renamed so they do not collide with VLC's own direct3d11 module, whose winrt-* values
++ * this module still reads */
+ vlc_module_begin ()
+-    set_shortname("Direct3D11")
+-    set_description(N_("Direct3D11 video output"))
++    set_shortname("PushMPC Direct3D11")
++    set_description(N_("PushMPC Direct3D11 video output (VLC's, with NIS upscaling on any GPU)"))
+     set_help(D3D11_HELP)
+     set_category(CAT_VIDEO)
+     set_subcategory(SUBCAT_VIDEO_VOUT)
+ 
+-    add_bool("direct3d11-hw-blending", true, HW_BLENDING_TEXT, HW_BLENDING_LONGTEXT, true)
+-
+-    add_integer("winrt-d3dcontext",    0x0, NULL, NULL, true) /* ID3D11DeviceContext* */
+-        change_volatile()
+-    add_integer("winrt-swapchain",     0x0, NULL, NULL, true) /* IDXGISwapChain1*     */
+-        change_volatile()
++    add_bool("pushmpc-d3d11-hw-blending", true, HW_BLENDING_TEXT, HW_BLENDING_LONGTEXT, true)
+ 
+-    add_string("d3d11-upscale-mode", "linear", UPSCALE_MODE_TEXT, UPSCALE_MODE_LONGTEXT, false)
++    add_string("pushmpc-d3d11-upscale", "auto", UPSCALE_MODE_TEXT, UPSCALE_MODE_LONGTEXT, false)
+         change_string_list(ppsz_upscale_mode, ppsz_upscale_mode_text)
++    add_float_with_range("pushmpc-d3d11-sharpness", 0.5, 0.0, 1.0, N_("NIS sharpness"),
++                         N_("0 = no sharpening, 0.5 = NIS's default, 1 = strongest"), false)
+ 
+-    add_string("d3d11-hdr-mode", "auto", HDR_MODE_TEXT, HDR_MODE_LONGTEXT, false)
++    add_string("pushmpc-d3d11-hdr", "auto", HDR_MODE_TEXT, HDR_MODE_LONGTEXT, false)
+         change_string_list(ppsz_hdr_mode, ppsz_hdr_mode_text)
+ 
+-    set_capability("vout display", 300)
+-    add_shortcut("direct3d11")
++    set_capability("vout display", 0)
++    add_shortcut("pushmpc_d3d11")
+     set_callbacks(Open, Close)
+ vlc_module_end ()
+ 
+@@ -118,6 +134,9 @@
+     upscale_PointSampler,
+     upscale_VideoProcessor,
+     upscale_SuperResolution,
++    upscale_Nis,       /* PushMPC */
++    upscale_Auto,      /* PushMPC: Super Resolution, else NIS; the anime upscaler on measured animation */
++    upscale_Anime,     /* PushMPC: pushcore's upscaler on the NIS output for every picture, else NIS */
+ };
+ 
+ enum d3d11_hdr
+@@ -182,6 +201,29 @@
+     // HDR mode
+     enum d3d11_hdr           hdrMode;
+     struct d3d11_tonemapper  *tonemapProc;
++    struct pm_hdr            *pmHdr;           /* PushMPC's curve (display.pm_curve), NULL = not drawn */
++    bool                     pmRtx;            /* PushMPC asked for RTX Video HDR: VLC's "generate" */
++    bool                     pmRtxNot;         /* PushMPC: the card or its driver refused it: not asked for again */
++    struct pm_hdr_watch      *pmWatch;         /* PushMPC: the settings and the screen in the film, NULL = nobody looks */
++    DXGI_FORMAT              pmFormat;         /* PushMPC: the window's pictures after a change, unknown = as the output opened */
++    const d3d_format_t       *pmScaled;        /* PushMPC: the picture's format in front of RTX Video HDR */
++    mtime_t                  pmBack;           /* PushMPC: when the window's pictures are asked for again, if the driver took them away */
++    struct pm_again          pmAgain;          /* PushMPC: the graphics device: gone, nothing is drawn any more, and the film's picture starts anew by itself */
++    bool                     pmDeclared;       /* PushMPC: the screen was told of the curve's light */
++    bool                     pmTells;          /* PushMPC: PM_STATUS_HDR and _SCALER are ours too */
++    int                      pmScaler;         /* PushMPC: what enlarges the film, as told */
++    unsigned                 pmScalerNew;      /* PushMPC: pictures since another one does */
++    video_format_t           pmFilm;           /* PushMPC: the film as its decoder named it last (PM_FilmOf), chroma 0: not found yet */
++    const void               *pmDecoder;       /* PushMPC: ... and that decoder, never looked into */
++    mtime_t                  pmShown;          /* PushMPC: the date of the picture prepared last */
++    video_format_t           pmRefused;        /* PushMPC: the film whose colours the graphics driver refused, chroma 0: none. Not tried again at each of its pictures */
++    int                      pmHdrMode;        /* PushMPC: the HDR mode and the scaler as they were asked for: a film's end or a failure may bring another one */
++    int                      pmUpscale;
++    const d3d_format_t       *pmPlain;         /* PushMPC: the picture's format without a scaler */
++    bool                     pmDriverNot;      /* PushMPC: the driver's scaler failed in this output: not asked for again */
++    unsigned                 pmScalerFails;    /* PushMPC: pictures in a row the scaler could not do */
++    bool                     pmPlays;          /* PushMPC: the output is open: what takes long is made beside the film */
++    bool                     pmNisLater;       /* PushMPC: NIS is wanted and its shaders are being made; no scaler until then (Manage) */
+ };
+ 
+ #define RECTWidth(r)   (int)((r).right - (r).left)
+@@ -200,6 +242,16 @@
+ static int SetupOutputFormat(vout_display_t *, video_format_t *decoder, video_format_t *quad);
+ static int  Direct3D11CreateFormatResources (vout_display_t *, const video_format_t *);
+ static int  Direct3D11CreateGenericResources(vout_display_t *);
++static bool DrawnFullRange(const vout_display_t *);
++static bool LegacyShader(vout_display_t *);
++static int  CreateStaging(vout_display_t *, ID3D11DeviceContext *shared_context);
++static void CallUpdateRects(vout_display_t *);
++static int  CreatePixelShaders(vout_display_t *, const video_format_t *);
++static void SetupHdrStage(vout_display_t *, video_format_t *quad);
++static void PushAgain(vout_display_t *, bool scaler, const video_format_t *before);
++static void PushFilm(vout_display_t *, const picture_t *);
++static bool PushLit(const vout_display_t *, const picture_t *);
++static void PushScalerFailed(vout_display_t *);
+ static void Direct3D11DestroyResources(vout_display_t *);
+ 
+ static void DestroyDisplayPoolPicture(picture_t *);
+@@ -319,6 +371,7 @@
+     vout_display_sys_t *sys = vd->sys = calloc(1, sizeof(vout_display_sys_t));
+     if (unlikely(sys == NULL))
+         return VLC_ENOMEM;
++    sys->pmAgain.opened = mdate(); /* PushMPC */
+     int ret = D3D11_Create(vd, &sys->hd3d, true);
+     if (unlikely(ret != VLC_SUCCESS))
+         goto error;
+@@ -352,7 +405,7 @@
+     vd->info.has_double_click     = true;
+     vd->info.has_pictures_invalid = vd->info.is_slow;
+ 
+-    if (var_InheritBool(vd, "direct3d11-hw-blending") &&
++    if (var_InheritBool(vd, "pushmpc-d3d11-hw-blending") &&
+         vd->sys->d3dregion_format != NULL)
+     {
+         vd->sys->pSubpictureChromas[0] = vd->sys->d3dregion_format->fourcc;
+@@ -388,6 +441,22 @@
+     free(vd->sys);
+ }
+ 
++/* PushMPC: the picture's quad with the constants of the output's colours */
++static int SetupPicQuad(vout_display_t *vd)
++{
++    vout_display_sys_t *sys = vd->sys;
++    if (D3D11_SetupQuad( vd, &sys->d3d_dev, &sys->quad_fmt, &sys->picQuad, &sys->display, &sys->sys.rect_src_clipped,
++                   vd->fmt.projection_mode == PROJECTION_MODE_RECTANGULAR ? sys->flatVSShader : sys->projectionVSShader,
++                   sys->pVertexLayout,
++                   sys->quad_fmt.projection_mode, vd->fmt.orientation ) != VLC_SUCCESS)
++        return VLC_EGENERIC;
++
++    if ( vd->fmt.projection_mode == PROJECTION_MODE_EQUIRECTANGULAR ||
++         vd->fmt.projection_mode == PROJECTION_MODE_CUBEMAP_LAYOUT_STANDARD )
++        SetQuadVSProjection( vd, &sys->picQuad, &vd->cfg->viewpoint );
++    return VLC_SUCCESS;
++}
++
+ static picture_pool_t *Pool(vout_display_t *vd, unsigned pool_size)
+ {
+     /* compensate for extra hardware decoding pulling extra pictures from our pool */
+@@ -404,18 +473,11 @@
+     if (vd->info.is_slow)
+         pool_size = 1;
+ 
+-    if (D3D11_SetupQuad( vd, &sys->d3d_dev, &sys->quad_fmt, &sys->picQuad, &sys->display, &sys->sys.rect_src_clipped,
+-                   vd->fmt.projection_mode == PROJECTION_MODE_RECTANGULAR ? sys->flatVSShader : sys->projectionVSShader,
+-                   sys->pVertexLayout,
+-                   sys->quad_fmt.projection_mode, vd->fmt.orientation ) != VLC_SUCCESS) {
++    if (SetupPicQuad(vd) != VLC_SUCCESS) {
+         msg_Err(vd, "Could not Create the main quad picture.");
+         return NULL;
+     }
+ 
+-    if ( vd->fmt.projection_mode == PROJECTION_MODE_EQUIRECTANGULAR ||
+-         vd->fmt.projection_mode == PROJECTION_MODE_CUBEMAP_LAYOUT_STANDARD )
+-        SetQuadVSProjection( vd, &sys->picQuad, &vd->cfg->viewpoint );
+-
+     if (!vd->info.is_slow) {
+         HRESULT           hr;
+         ID3D10Multithread *pMultithread;
+@@ -533,10 +595,24 @@
+     picture_sys_t *p_sys = picture->p_sys;
+     ReleasePictureSys( p_sys );
+     free(p_sys);
+-    free(picture);
++    VlcFree(picture);
+ }
+ 
+ #if !VLC_WINSTORE_APP
++/* PushMPC: of the window's pictures, by the HDR mode and the source */
++static DXGI_FORMAT SwapChainFormat(const vout_display_t *vd)
++{
++    const vout_display_sys_t *sys = vd->sys;
++    if (sys->hdrMode == hdr_Always || sys->hdrMode == hdr_Fake)
++        return DXGI_FORMAT_R10G10B10A2_UNORM;
++    if (sys->hdrMode == hdr_Auto &&
++        ( vd->source.i_chroma == VLC_CODEC_D3D11_OPAQUE_10B ||
++          vd->source.transfer == TRANSFER_FUNC_SMPTE_ST2084 ||
++          vd->source.transfer == TRANSFER_FUNC_HLG))
++        return DXGI_FORMAT_R10G10B10A2_UNORM;
++    return DXGI_FORMAT_R8G8B8A8_UNORM; /* TODO: use DXGI_FORMAT_NV12 */
++}
++
+ static void FillSwapChainDesc(vout_display_t *vd, DXGI_SWAP_CHAIN_DESC1 *out)
+ {
+     vout_display_sys_t *sys = vd->sys;
+@@ -547,16 +623,7 @@
+     out->SampleDesc.Quality = 0;
+     out->Width = vd->source.i_visible_width;
+     out->Height = vd->source.i_visible_height;
+-    out->Format = DXGI_FORMAT_R8G8B8A8_UNORM; /* TODO: use DXGI_FORMAT_NV12 */
+-    if (sys->hdrMode == hdr_Always || sys->hdrMode == hdr_Fake)
+-        out->Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+-    else if (sys->hdrMode == hdr_Auto)
+-    {
+-        if ( vd->source.i_chroma == VLC_CODEC_D3D11_OPAQUE_10B ||
+-             vd->source.transfer == TRANSFER_FUNC_SMPTE_ST2084 ||
+-             vd->source.transfer == TRANSFER_FUNC_HLG)
+-            out->Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+-    }
++    out->Format = SwapChainFormat(vd);
+     //out->Flags = 512; // DXGI_SWAP_CHAIN_FLAG_YUV_VIDEO;
+ 
+     bool isWin10OrGreater = false;
+@@ -637,7 +704,7 @@
+     ID3D11Texture2D* pDepthStencil;
+     ID3D11Texture2D* pBackBuffer;
+     UINT window_width, window_height;
+-    bool proc_upscale = sys->upscaleMode == upscale_VideoProcessor || sys->upscaleMode == upscale_SuperResolution;
++    bool proc_upscale = sys->upscaleMode == upscale_VideoProcessor || sys->upscaleMode == upscale_SuperResolution || sys->upscaleMode == upscale_Nis;
+     if ((sys->sys.pf_GetWindowSize != GetWinRTSize && !proc_upscale)
+     || !sys->sys.pf_GetWindowSize(&sys->sys, &window_width, &window_height))
+     {
+@@ -670,7 +737,8 @@
+         }
+     }
+ 
+-    if (dsc.Width == window_width && dsc.Height == window_height)
++    if (dsc.Width == window_width && dsc.Height == window_height &&
++        (sys->pmFormat == DXGI_FORMAT_UNKNOWN || dsc.Format == sys->pmFormat))
+         return S_OK; /* nothing changed */
+ 
+     if (sys->d3drenderTargetView) {
+@@ -684,7 +752,7 @@
+ 
+     /* TODO detect is the size is the same as the output and switch to fullscreen mode */
+     hr = IDXGISwapChain_ResizeBuffers(sys->dxgiswapChain, 0, window_width, window_height,
+-        DXGI_FORMAT_UNKNOWN, 0);
++        sys->pmFormat, 0);
+     if (FAILED(hr)) {
+        msg_Err(vd, "Failed to resize the backbuffer. (hr=0x%lX)", hr);
+        return hr;
+@@ -921,7 +989,7 @@
+     RECT before_dest_clipped = sys->sys.rect_dest_clipped;
+     RECT before_dest         = sys->sys.rect_dest;
+ 
+-    if (sys->upscaleMode == upscale_VideoProcessor || sys->upscaleMode == upscale_SuperResolution)
++    if (sys->upscaleMode == upscale_VideoProcessor || sys->upscaleMode == upscale_SuperResolution || sys->upscaleMode == upscale_Nis)
+         switch (query) {
+         case VOUT_DISPLAY_CHANGE_DISPLAY_FILLED:
+         case VOUT_DISPLAY_CHANGE_ZOOM:
+@@ -970,6 +1038,35 @@
+     return res;
+ }
+ 
++/* PushMPC: the driver gave no pictures of the window, at a new size or a switch: asked for again once a second, and the film shows from the next one
++ * on */
++static void PushWindowBack(vout_display_t *vd)
++{
++    vout_display_sys_t *sys = vd->sys;
++    const mtime_t now = mdate();
++    if (now < sys->pmBack)
++        return;
++    sys->pmBack = now + CLOCK_FREQ;
++    d3d11_device_lock( &sys->d3d_dev );
++    if (SUCCEEDED(UpdateBackBuffer(vd)))
++    {
++        IDXGISwapChain3 *chain = NULL;
++        if (SUCCEEDED(IDXGISwapChain_QueryInterface( sys->dxgiswapChain, &IID_IDXGISwapChain3, (void **)&chain)))
++        {
++            IDXGISwapChain3_SetColorSpace1(chain, sys->display.colorspace->dxgi); /* what the shaders were made for */
++            IDXGISwapChain3_Release(chain);
++        }
++        msg_Info(vd, "PushMPC: the window's pictures are there again");
++    }
++    d3d11_device_unlock( &sys->d3d_dev );
++}
++
++/* PushMPC: the whole device may be gone, with the decoder's pictures on it. Asked at each turn of VLC's video thread, also when no picture comes any more */
++static bool PushGone(vout_display_t *vd)
++{
++    return PM_Again(VLC_OBJECT(vd), vd->sys->d3d_dev.d3ddevice, &vd->sys->pmAgain);
++}
++
+ static void Manage(vout_display_t *vd)
+ {
+     vout_display_sys_t *sys = vd->sys;
+@@ -985,6 +1082,14 @@
+     {
+         UpdateSize(vd);
+     }
++    if (PushGone(vd)) /* PushMPC */
++        return;
++    if (sys->d3drenderTargetView == NULL) /* PushMPC */
++        PushWindowBack(vd);
++    if (sys->pmWatch != NULL && PM_HdrNews(sys->pmWatch)) /* PushMPC */
++        PushAgain(vd, false, NULL);
++    if (sys->pmNisLater && PM_NisReady()) /* PushMPC */
++        PushAgain(vd, true, NULL);
+ }
+ 
+ static void CallUpdateRects(vout_display_t *vd)
+@@ -1060,6 +1165,7 @@
+ {
+     vout_display_sys_t *sys = vd->sys;
+ 
++    PushFilm(vd, picture); /* PushMPC */
+     if (sys->picQuad.formatInfo->formatTexture == DXGI_FORMAT_UNKNOWN)
+     {
+         D3D11_MAPPED_SUBRESOURCE mappedResource;
+@@ -1101,19 +1207,33 @@
+     {
+         picture_sys_t *p_sys = ActivePictureSys(picture);
+ 
++        /* PushMPC: pushcore's upscaler takes the picture before the context lock (its bridge takes the lock itself) */
++        if (sys->scaleProc && D3D11_UpscalerUsed(sys->scaleProc))
++            D3D11_UpscalerFeed(VLC_OBJECT(vd), sys->scaleProc, &vd->source, p_sys, picture->date);
++
+         if (is_d3d11_opaque(picture->format.i_chroma))
+             d3d11_device_lock( &sys->d3d_dev );
+ 
+         if (sys->scaleProc && D3D11_UpscalerUsed(sys->scaleProc))
+         {
+             if (D3D11_UpscalerScale(VLC_OBJECT(vd), sys->scaleProc, p_sys) != VLC_SUCCESS)
++            {
++                if (is_d3d11_opaque(picture->format.i_chroma)) /* PushMPC: the lock goes back, or the decoder waits for ever */
++                    d3d11_device_unlock( &sys->d3d_dev );
++                PushScalerFailed(vd);
+                 return;
++            }
++            sys->pmScalerFails = 0;
+             p_sys = D3D11_UpscalerGetOutput(sys->scaleProc);
+         }
+         if (sys->tonemapProc)
+         {
+             if (FAILED(D3D11_TonemapperProcess(VLC_OBJECT(vd), sys->tonemapProc, p_sys)))
++            {
++                if (is_d3d11_opaque(picture->format.i_chroma)) /* PushMPC: the same */
++                    d3d11_device_unlock( &sys->d3d_dev );
+                 return;
++            }
+             p_sys = D3D11_TonemapperGetOutput(sys->tonemapProc);
+         }
+ 
+@@ -1216,9 +1336,18 @@
+         sys->d3dregions      = subpicture_regions;
+     }
+ 
+-    if (picture->format.mastering.max_luminance)
++    if (sys->d3drenderTargetView == NULL) /* PushMPC: the driver gave no picture of the window: nothing to draw on */
++    {
++        if (is_d3d11_opaque(picture->format.i_chroma))
++            d3d11_device_unlock( &sys->d3d_dev );
++        return;
++    }
++
++    if (PushLit(vd, picture)) /* PushMPC: VLC's own, picture->format.mastering.max_luminance, may be the film's before */
+     {
+-        D3D11_UpdateQuadLuminanceScale(vd, &sys->d3d_dev, &sys->picQuad, (float)sys->display.luminance_peak / GetFormatLuminance(VLC_OBJECT(vd), &picture->format));
++        video_format_t lit = picture->format; /* PushMPC: the light by the curve of the film that plays: the pool's pictures are labelled for the first one */
++        lit.transfer = vd->source.transfer;
++        D3D11_UpdateQuadLuminanceScale(vd, &sys->d3d_dev, &sys->picQuad, (float)sys->display.luminance_peak / GetFormatLuminance(VLC_OBJECT(vd), &lit));
+ 
+         if (sys->dxgiswapChain4)
+         {
+@@ -1243,6 +1372,9 @@
+         }
+     }
+ 
++    if (sys->pmHdr != NULL) /* PushMPC: the extra light of this picture */
++        D3D11_UpdateQuadLuminanceScale(vd, &sys->d3d_dev, &sys->picQuad, PM_HdrGain(sys->pmHdr));
++
+     FLOAT blackRGBA[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+     ID3D11DeviceContext_ClearRenderTargetView(sys->d3d_dev.d3dcontext, sys->d3drenderTargetView, blackRGBA);
+ 
+@@ -1272,6 +1404,18 @@
+         memcpy(SRV, p_sys->resourceView, sizeof(SRV));
+     }
+     D3D11_RenderQuad(&sys->d3d_dev, &sys->picQuad, SRV, sys->d3drenderTargetView);
++    if (sys->pmHdr != NULL) /* PushMPC: the picture again, small, for the limiter */
++    {
++        const struct pm_hdr_target tiny = PM_HdrTarget(sys->pmHdr);
++        if (tiny.shader != NULL)
++        {
++            d3d_quad_t quad = sys->picQuad;
++            quad.d3dpixelShader = tiny.shader;
++            quad.cropViewport = tiny.port;
++            D3D11_RenderQuad(&sys->d3d_dev, &quad, SRV, tiny.view);
++            PM_HdrDrawn(sys->pmHdr, &sys->d3d_dev, picture->date);
++        }
++    }
+ 
+     if (subpicture) {
+         // draw the additional vertices
+@@ -1310,6 +1454,21 @@
+         d3d11_device_unlock( &sys->d3d_dev );
+ }
+ 
++/* PushMPC: what enlarges the film, for the status text. Told when it held for some pictures: pushcore's upscaler may miss a single one */
++static void PushScalerSay(vout_display_t *vd)
++{
++    enum { HOLDS = 24 };
++    vout_display_sys_t *sys = vd->sys;
++    const int drew = sys->scaleProc != NULL ? D3D11_UpscalerDrew(sys->scaleProc) : PM_STATUS_SCALER_NONE;
++    if (drew == sys->pmScaler)
++        sys->pmScalerNew = 0;
++    else if (++sys->pmScalerNew >= HOLDS)
++    {
++        sys->pmScaler = drew;
++        var_SetInteger(vd->obj.libvlc, PM_STATUS_SCALER, drew);
++    }
++}
++
+ static void Display(vout_display_t *vd, picture_t *picture, subpicture_t *subpicture)
+ {
+     vout_display_sys_t *sys = vd->sys;
+@@ -1331,6 +1490,7 @@
+         subpicture_Delete(subpicture);
+ 
+     CommonDisplay(vd);
++    PushScalerSay(vd);
+ }
+ 
+ static void Direct3D11Destroy(vout_display_t *vd)
+@@ -1415,6 +1575,77 @@
+     return dxgiOutput;
+ }
+ 
++/* PushMPC: the HDR output mode is open (auto): PushMPC's settings and the window's screen decide for an SDR video. The curve needs the
++ * output VLC opens for "always"; RTX Video HDR (the decoder's own textures only) is VLC's "generate" */
++static void PushHdrTake(vout_display_t *vd, enum pm_hdr_method method, struct pm_hdr *curve)
++{
++    vout_display_sys_t *sys = vd->sys;
++    sys->pmHdr = curve;
++    sys->pmRtx = method == pm_hdr_rtx;
++    if (sys->pmRtx)
++        sys->hdrMode = hdr_Fake;
++    else if (method == pm_hdr_curve)
++    {
++        sys->hdrMode = hdr_Always;
++        sys->display.pm_curve = PM_HdrCurve(sys->pmHdr);
++    }
++}
++
++static enum pm_hdr_method PushHdrMethod(vout_display_t *vd, struct pm_hdr **curve)
++{
++    vout_display_sys_t *sys = vd->sys;
++    return PM_HdrAsk(VLC_OBJECT(vd), &vd->source, sys->sys.hvideownd, is_d3d11_opaque(vd->source.i_chroma) && !sys->pmRtxNot, curve);
++}
++
++static void PushHdrAsk(vout_display_t *vd)
++{
++    vout_display_sys_t *sys = vd->sys;
++    if (sys->hdrMode != hdr_Auto)
++        return;
++    struct pm_hdr *curve = NULL;
++    const enum pm_hdr_method method = PushHdrMethod(vd, &curve);
++    PushHdrTake(vd, method, curve);
++}
++
++/* PushMPC: what the output draws from now on, told to the screen and to the module's status text */
++static void PushHdrSay(vout_display_t *vd)
++{
++    vout_display_sys_t *sys = vd->sys;
++    if (sys->dxgiswapChain4 != NULL && (sys->pmHdr != NULL || sys->pmDeclared))
++    {
++        DXGI_HDR_METADATA_HDR10 light = {0};
++        sys->pmDeclared = sys->pmHdr != NULL;
++        if (sys->pmDeclared)
++        {
++            PM_HdrDeclare(VLC_OBJECT(vd), sys->pmHdr, &light);
++            IDXGISwapChain4_SetHDRMetaData(sys->dxgiswapChain4, DXGI_HDR_METADATA_TYPE_HDR10, sizeof(light), &light);
++        }
++        else
++            IDXGISwapChain4_SetHDRMetaData(sys->dxgiswapChain4, DXGI_HDR_METADATA_TYPE_NONE, 0, NULL);
++    }
++    var_SetInteger(vd->obj.libvlc, PM_STATUS_HDR, sys->pmHdr != NULL || (sys->pmRtx && sys->tonemapProc != NULL));
++}
++
++/* PushMPC: the output shows what the curve writes */
++static bool PushHdrShown(const vout_display_sys_t *sys)
++{
++    return sys->display.colorspace->transfer == TRANSFER_FUNC_SMPTE_ST2084 && sys->display.colorspace->b_full_range &&
++           sys->d3d_dev.feature_level >= D3D_FEATURE_LEVEL_10_0;
++}
++
++static void PushHdrDrop(vout_display_t *vd, const char *why)
++{
++    vout_display_sys_t *sys = vd->sys;
++    if (sys->pmHdr == NULL)
++        return;
++    if (why != NULL)
++        msg_Warn(vd, "PushMPC SDR to HDR: not drawn (%s)", why);
++    PM_HdrDestroy(sys->pmHdr);
++    sys->pmHdr = NULL;
++    sys->display.pm_curve = NULL;
++    sys->hdrMode = hdr_Auto;
++}
++
+ static void D3D11SetColorSpace(vout_display_t *vd)
+ {
+     vout_display_sys_t *sys = vd->sys;
+@@ -1545,6 +1776,12 @@
+ 
+     if (dxgiswapChain3)
+         IDXGISwapChain3_Release(dxgiswapChain3);
++
++    if (sys->pmHdr != NULL && !PushHdrShown(sys))
++    {
++        PushHdrDrop(vd, "this output cannot show full range HDR10");
++        D3D11SetColorSpace(vd);
++    }
+ }
+ 
+ static const d3d_format_t *GetDirectRenderingFormat(vout_display_t *vd, vlc_fourcc_t i_src_chroma)
+@@ -1659,22 +1896,84 @@
+     if (sys->tonemapProc == NULL)
+     {
+         sys->hdrMode = hdr_Auto;
++        sys->pmRtxNot = true; /* PushMPC */
+         msg_Dbg(vd, "failed to create the tone mapper, using default HDR mode");
++        if (sys->pmRtx && PushHdrShown(sys)) /* PushMPC: the card or its driver refused: the curve */
++            PushHdrAsk(vd);
+         return;
+     }
+ 
+     msg_Dbg(vd, "Using tonemapper");
+ }
+ 
++/* PushMPC: NIS is wanted while a film plays and its shaders are not made yet, which takes about a second: the picture has its own colours and plain scaling until they are */
++static bool PushNisLater(vout_display_t *vd)
++{
++    vout_display_sys_t *sys = vd->sys;
++    if (sys->pmPlays && !sys->pmNisLater)
++        sys->pmNisLater = !PM_NisReady();
++    return sys->pmNisLater;
++}
++
+ static void InitScaleProcessor(vout_display_t *vd)
+ {
+     vout_display_sys_t *sys = vd->sys;
+-    if (sys->upscaleMode != upscale_VideoProcessor && sys->upscaleMode != upscale_SuperResolution)
++    if (sys->upscaleMode != upscale_VideoProcessor && sys->upscaleMode != upscale_SuperResolution &&
++        sys->upscaleMode != upscale_Nis && sys->upscaleMode != upscale_Auto && sys->upscaleMode != upscale_Anime)
+         return;
+ 
+-    sys->scaleProc = D3D11_UpscalerCreate(VLC_OBJECT(vd), &sys->d3d_dev, sys->quad_fmt.i_chroma,
+-                                          sys->upscaleMode == upscale_SuperResolution,
+-                                          &sys->picQuad.formatInfo);
++    /* PushMPC: the rule is fidelity to the source. Auto: the driver's Super Resolution (RTX VSR, Intel VSR), else NIS, for
++     * every picture; pushcore's upscaler with the anime model drawn into that scaler's texture only while the picture
++     * is measured as drawn animation (pm_pcsr_d3d11.h). Anime: NIS, with pushcore's upscaler for every picture. */
++    const bool pm_auto = sys->upscaleMode == upscale_Auto;
++    sys->pmNisLater = false;
++    if (sys->upscaleMode == upscale_Anime && is_d3d11_opaque(sys->quad_fmt.i_chroma) && !PushNisLater(vd))
++    {
++        const d3d_format_t *keep = sys->picQuad.formatInfo;
++        sys->scaleProc = D3D11_UpscalerCreateNis(VLC_OBJECT(vd), &sys->d3d_dev,
++                                                 var_InheritFloat(vd, "pushmpc-d3d11-sharpness"),
++                                                 &sys->picQuad.formatInfo);
++        if (sys->scaleProc == NULL)
++            sys->picQuad.formatInfo = keep;
++        else
++        {
++            D3D11_UpscalerAddPushcore(VLC_OBJECT(vd), sys->scaleProc, &sys->d3d_dev, &vd->source, sys->quad_fmt.i_chroma,
++                                      vd->cfg->display.width, vd->cfg->display.height, sys->sys.hvideownd, 1);
++            sys->upscaleMode = upscale_Nis;   /* the NIS scaler's window-size output, drawn 1:1 */
++        }
++    }
++    if (sys->upscaleMode == upscale_Anime)
++        sys->upscaleMode = upscale_Nis;
++
++    /* PushMPC: Auto tries the driver's Super Resolution first (RTX VSR, Intel VSR), then NIS */
++    if (sys->upscaleMode != upscale_Nis && !sys->pmDriverNot)
++    {
++        const d3d_format_t *keep = sys->picQuad.formatInfo;
++        sys->scaleProc = D3D11_UpscalerCreate(VLC_OBJECT(vd), &sys->d3d_dev, sys->quad_fmt.i_chroma,
++                                              sys->upscaleMode != upscale_VideoProcessor, &vd->source,
++                                              &sys->picQuad.formatInfo);
++        if (sys->scaleProc == NULL)
++            sys->picQuad.formatInfo = keep;
++        else if (sys->upscaleMode == upscale_Auto)
++            sys->upscaleMode = upscale_SuperResolution;
++    }
++    /* NIS reads the decoder's own textures: hardware-decoded (opaque) pictures only; CPU pictures keep VLC's quad */
++    if (sys->scaleProc == NULL && (sys->upscaleMode == upscale_Nis || sys->upscaleMode == upscale_Auto || sys->upscaleMode == upscale_SuperResolution || sys->pmDriverNot) &&
++        is_d3d11_opaque(sys->quad_fmt.i_chroma) && !PushNisLater(vd))
++    {
++        const d3d_format_t *keep = sys->picQuad.formatInfo;
++        sys->scaleProc = D3D11_UpscalerCreateNis(VLC_OBJECT(vd), &sys->d3d_dev,
++                                                 var_InheritFloat(vd, "pushmpc-d3d11-sharpness"),
++                                                 &sys->picQuad.formatInfo);
++        if (sys->scaleProc == NULL)
++            sys->picQuad.formatInfo = keep;
++        else
++            sys->upscaleMode = upscale_Nis;
++    }
++    /* PushMPC: Auto's anime upscaler on top of whichever scaler runs (hardware-decoded pictures only) */
++    if (pm_auto && sys->scaleProc != NULL && is_d3d11_opaque(sys->quad_fmt.i_chroma))
++        D3D11_UpscalerAddPushcore(VLC_OBJECT(vd), sys->scaleProc, &sys->d3d_dev, &vd->source, sys->quad_fmt.i_chroma,
++                                  vd->cfg->display.width, vd->cfg->display.height, sys->sys.hvideownd, 0);
+     if (sys->scaleProc == NULL)
+         sys->upscaleMode = upscale_LinearSampler;
+ 
+@@ -1682,14 +1981,29 @@
+         sys->picQuad.formatInfo->name);
+ }
+ 
++/* PushMPC: the picture VLC places in the window: the scaler's, else the film's */
++static void PushSourceOfRects(vout_display_t *vd)
++{
++    vout_display_sys_t *sys = vd->sys;
++    const bool scaled = sys->upscaleMode == upscale_VideoProcessor || sys->upscaleMode == upscale_SuperResolution || sys->upscaleMode == upscale_Nis;
++    sys->sys.src_fmt = scaled ? &sys->quad_fmt : &vd->source;
++}
++
+ static int Direct3D11Open(vout_display_t *vd, bool external_device)
+ {
+     vout_display_sys_t *sys = vd->sys;
+     IDXGIFactory2 *dxgifactory;
+ 
+-    char *psz_hdr = var_InheritString(vd, "d3d11-hdr-mode");
+-    sys->hdrMode = HdrModeFromString(VLC_OBJECT(vd), psz_hdr);
++    char *psz_hdr = VlcText(vd, "pushmpc-d3d11-hdr");
++    sys->hdrMode = sys->pmHdrMode = HdrModeFromString(VLC_OBJECT(vd), psz_hdr);
++    PM_FilmOf(VLC_OBJECT(vd), &vd->source, &sys->pmFilm, &sys->pmDecoder);
+     free(psz_hdr);
++    var_Create(vd->obj.libvlc, PM_STATUS_HDR, VLC_VAR_INTEGER);
++    var_Create(vd->obj.libvlc, PM_STATUS_SCALER, VLC_VAR_INTEGER);
++    sys->pmTells = true;
++    if (sys->hdrMode == hdr_Auto)
++        sys->pmWatch = PM_HdrWatch(&vd->source, sys->sys.hvideownd);
++    PushHdrAsk(vd);
+ 
+     if (!external_device)
+     {
+@@ -1726,6 +2040,7 @@
+         if (hr == DXGI_ERROR_INVALID_CALL && scd.Format == DXGI_FORMAT_R10G10B10A2_UNORM)
+         {
+             msg_Warn(vd, "10 bits swapchain failed, try 8 bits");
++            PushHdrDrop(vd, "no 10 bit output");
+             scd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+             hr = IDXGIFactory2_CreateSwapChainForHwnd(dxgifactory, (IUnknown *)sys->d3d_dev.d3ddevice,
+                                                     sys->sys.hvideownd, &scd, NULL, NULL, &sys->dxgiswapChain);
+@@ -1758,7 +2073,7 @@
+ 
+     D3D11SetColorSpace(vd);
+ 
+-    char *psz_upscale = var_InheritString(vd, "d3d11-upscale-mode");
++    char *psz_upscale = VlcText(vd, "pushmpc-d3d11-upscale");
+     if (strcmp("linear", psz_upscale) == 0)
+         sys->upscaleMode = upscale_LinearSampler;
+     else if (strcmp("point", psz_upscale) == 0)
+@@ -1767,11 +2082,18 @@
+         sys->upscaleMode = upscale_VideoProcessor;
+     else if (strcmp("super", psz_upscale) == 0)
+         sys->upscaleMode = upscale_SuperResolution;
++    else if (strcmp("nis", psz_upscale) == 0)
++        sys->upscaleMode = upscale_Nis;
++    else if (strcmp("auto", psz_upscale) == 0)
++        sys->upscaleMode = upscale_Auto;
++    else if (strcmp("anime", psz_upscale) == 0)
++        sys->upscaleMode = upscale_Anime;
+     else
+     {
+         msg_Warn(vd, "unknown upscale mode %s, using linear sampler", psz_upscale);
+         sys->upscaleMode = upscale_LinearSampler;
+     }
++    sys->pmUpscale = sys->upscaleMode;
+     free(psz_upscale);
+ 
+     video_format_Copy(&sys->pool_fmt, &vd->source);
+@@ -1801,8 +2123,7 @@
+             return err;
+     }
+ 
+-    if (sys->upscaleMode == upscale_VideoProcessor || sys->upscaleMode == upscale_SuperResolution)
+-        sys->sys.src_fmt = &sys->quad_fmt;
++    PushSourceOfRects(vd);
+ 
+     if ( sys->picQuad.formatInfo->formatTexture != DXGI_FORMAT_R8G8B8A8_UNORM &&
+          sys->picQuad.formatInfo->formatTexture != DXGI_FORMAT_B5G6R5_UNORM )
+@@ -1816,14 +2137,241 @@
+         return VLC_EGENERIC;
+     }
+ 
+-    video_format_Clean(&vd->fmt);
+-    video_format_Copy(&vd->fmt, &sys->pool_fmt);
++    VlcFormat(&vd->fmt, &sys->pool_fmt); /* PushMPC: VLC's palette stays VLC's */
+ 
+     sys->log_level = var_InheritInteger(vd, "verbose");
++    PushHdrSay(vd);
++    sys->pmPlays = true;
+ 
+     return VLC_SUCCESS;
+ }
+ 
++static int PushMs(mtime_t from, mtime_t to) { return (int)((to - from) * 1000 / CLOCK_FREQ); }
++
++/* PushMPC: the user changed a setting in the film, the screen's HDR was switched or the window is on another screen; or (scaler) the next film has other colours, or
++ * the scaler cannot go on. Another answer is drawn from the next picture on, in the running output: the window's pictures, the colour space, the scaler where it is
++ * asked for anew, RTX Video HDR's own stage in front, the shaders and constants, the subtitles kept from before (they hold the old shader). The decoder's pictures stay.
++ * before: the source's colours that go back in place where the graphics driver refuses the new ones (NULL: they are the same) */
++static void PushAgain(vout_display_t *vd, bool scaler, const video_format_t *before)
++{
++    vout_display_sys_t *sys = vd->sys;
++    const mtime_t start = mdate();
++    const bool rtx = sys->tonemapProc != NULL;
++    struct pm_hdr *curve = NULL;
++    const enum pm_hdr_method method = sys->pmHdrMode == hdr_Auto ? PushHdrMethod(vd, &curve) : pm_hdr_off;
++    if (!scaler && (rtx || method == pm_hdr_rtx ? rtx && method == pm_hdr_rtx : PM_HdrSame(sys->pmHdr, curve)))
++    {
++        PM_HdrDestroy(curve);
++        return;
++    }
++
++    /* what runs is given back when its successor stands: a device that refuses something leaves the film as it is */
++    const mtime_t asked = mdate();
++    d3d11_device_lock(&sys->d3d_dev);
++    const mtime_t locked = mdate();
++    const display_info_t was_display = sys->display;
++    const video_format_t was_fmt = sys->quad_fmt, was_pool = sys->pool_fmt;
++    const bool was_rtx = sys->pmRtx;
++    const int was_mode = sys->hdrMode;
++    struct pm_hdr *const was_hdr = sys->pmHdr;
++    struct d3d11_tonemapper *const was_tonemap = sys->tonemapProc;
++    ID3D11PixelShader *const was_sub = sys->pSPUPixelShader;
++    struct d3d11_scaler *const was_scaler = sys->scaleProc;
++    const int was_upscale = sys->upscaleMode;
++    const bool was_legacy = sys->legacy_shader;
++    const d3d_format_t *const was_scaled = sys->pmScaled;
++    d3d_quad_t was_quad = sys->picQuad;
++    sys->pmHdr = NULL;
++    sys->tonemapProc = NULL;
++    sys->pSPUPixelShader = NULL;
++    sys->display.pm_curve = NULL;
++    sys->hdrMode = sys->pmHdrMode;
++    sys->picQuad.d3dpixelShader = NULL;
++    sys->picQuad.pVertexBuffer = sys->picQuad.pIndexBuffer = sys->picQuad.pVertexShaderConstants = NULL;
++    memset(sys->picQuad.pPixelShaderConstants, 0, sizeof(sys->picQuad.pPixelShaderConstants));
++    memset(&sys->picQuad.picSys, 0, sizeof(sys->picQuad.picSys));
++    if (scaler)
++    {
++        sys->scaleProc = NULL;
++        sys->upscaleMode = sys->pmUpscale;
++        sys->picQuad.formatInfo = sys->pmPlain;
++        sys->quad_fmt = vd->source;
++        sys->quad_fmt.p_palette = was_fmt.p_palette;
++        PM_TakeFilm(&sys->pool_fmt, &was_pool, &vd->source); /* UpdateBackBuffer tells the scaler these */
++        InitScaleProcessor(vd);
++        sys->pmScaled = sys->picQuad.formatInfo;
++        PushSourceOfRects(vd);
++        sys->picQuad.i_width  = sys->quad_fmt.i_width;
++        sys->picQuad.i_height = sys->quad_fmt.i_height;
++        sys->quad_fmt.b_color_range_full = DrawnFullRange(vd);
++        sys->legacy_shader = LegacyShader(vd);
++    }
++    else if (rtx)
++    {
++        sys->picQuad.formatInfo = sys->pmScaled;
++        sys->quad_fmt.i_chroma  = vd->source.i_chroma;
++        sys->quad_fmt.primaries = vd->source.primaries;
++        sys->quad_fmt.transfer  = vd->source.transfer;
++        sys->quad_fmt.space     = vd->source.space;
++        sys->quad_fmt.b_color_range_full = DrawnFullRange(vd);
++    }
++    PushHdrTake(vd, method, curve);
++    const mtime_t scaled = mdate();
++
++    sys->pmFormat = SwapChainFormat(vd);
++    if (FAILED(UpdateBackBuffer(vd)))
++        PushHdrDrop(vd, "no 10 bit output");
++    D3D11SetColorSpace(vd);
++    SetupHdrStage(vd, &sys->quad_fmt);
++    if (sys->pmFormat != SwapChainFormat(vd)) /* not to be had: SDR */
++    {
++        sys->pmFormat = SwapChainFormat(vd);
++        UpdateBackBuffer(vd);
++        D3D11SetColorSpace(vd);
++    }
++
++    const mtime_t windowed = mdate();
++    const bool shaded = sys->d3drenderTargetView != NULL && CreatePixelShaders(vd, &sys->quad_fmt) == VLC_SUCCESS;
++    const mtime_t compiled = mdate();
++    const bool stands = shaded && SetupPicQuad(vd) == VLC_SUCCESS &&
++                        (!sys->legacy_shader || sys->stagingSys.texture[0] != NULL || CreateStaging(vd, NULL) == VLC_SUCCESS);
++    const mtime_t standing = mdate();
++    struct d3d11_scaler *const gone_scaler = !scaler ? NULL : stands ? was_scaler : sys->scaleProc;
++    d3d_quad_t *const gone = stands ? &was_quad : &sys->picQuad;
++    ID3D11PixelShader *const gone_sub = stands ? was_sub : sys->pSPUPixelShader;
++    struct pm_hdr *const gone_hdr = stands ? was_hdr : sys->pmHdr;
++    struct d3d11_tonemapper *const gone_tonemap = stands ? was_tonemap : sys->tonemapProc;
++    if (gone->d3dpixelShader != NULL)
++        ID3D11PixelShader_Release(gone->d3dpixelShader);
++    if (gone_sub != NULL)
++        ID3D11PixelShader_Release(gone_sub);
++    D3D11_ReleaseQuad(gone);
++    if (stands)
++    {
++        if (!scaler) /* another scaler, or none, hands the shader another number of planes (D3D11_SetupQuad) */
++            sys->picQuad.resourceCount = was_quad.resourceCount; /* the pool's */
++        Direct3D11DeleteRegions(sys->d3dregion_count, sys->d3dregions);
++        sys->d3dregions = NULL;
++        sys->d3dregion_count = 0;
++    }
++    else
++    {
++        if (before != NULL)
++            vd->source = *before;
++        sys->pmHdr = was_hdr;
++        sys->pmRtx = was_rtx;
++        sys->hdrMode = was_mode;
++        sys->tonemapProc = was_tonemap;
++        sys->pSPUPixelShader = was_sub;
++        sys->picQuad = was_quad;
++        sys->quad_fmt = was_fmt;
++        sys->pool_fmt = was_pool;
++        sys->display = was_display;
++        sys->scaleProc = was_scaler;
++        sys->upscaleMode = was_upscale;
++        sys->legacy_shader = was_legacy;
++        sys->pmScaled = was_scaled;
++        PushSourceOfRects(vd);
++        sys->pmFormat = SwapChainFormat(vd);
++        UpdateBackBuffer(vd);
++        D3D11SetColorSpace(vd);
++        sys->display = was_display;
++    }
++    if (scaler)
++    {
++        CallUpdateRects(vd);
++        UpdateSize(vd);
++    }
++    PushHdrSay(vd);
++    d3d11_device_unlock(&sys->d3d_dev);
++    const mtime_t unlocked = mdate();
++    /* what ran before goes when the decoder has the device again */
++    PM_HdrDestroy(gone_hdr);
++    if (gone_tonemap != NULL)
++        D3D11_TonemapperDestroy(gone_tonemap);
++    if (gone_scaler != NULL)
++        D3D11_UpscalerDestroy(gone_scaler);
++    if (stands)
++        msg_Info(vd, "PushMPC: the output is switched in the film, SDR to HDR %s, in %d ms (what it needs to know %d, the decoder's lock %d, the scaler %d, the window %d, the shaders %d, the quad %d, the sizes %d, what ran before %d)",
++                 sys->pmHdr != NULL || sys->tonemapProc != NULL ? "on" : "off", PushMs(start, mdate()), PushMs(start, asked), PushMs(asked, locked), PushMs(locked, scaled), PushMs(scaled, windowed),
++                 PushMs(windowed, compiled), PushMs(compiled, standing), PushMs(standing, unlocked), PushMs(unlocked, mdate()));
++    else
++        msg_Err(vd, "PushMPC: the output is not switched, the graphics driver refused the new picture (above); %s", sys->d3drenderTargetView != NULL ?
++                "the film goes on as before" : "it took the window's pictures too: nothing is shown until it gives them again");
++}
++
++/* PushMPC: the next film in the same output, before its first picture is drawn: its colours, matrix, range and light, the curve, the watch and the driver's scaler are
++ * asked for anew, as if the output had opened for it. A picture drawn once more is the old film's: nothing changes for it */
++static void PushFilm(vout_display_t *vd, const picture_t *picture)
++{
++    vout_display_sys_t *sys = vd->sys;
++    video_format_t film;
++    const void *decoder = NULL;
++    if (picture->date == sys->pmShown)
++        return;
++    sys->pmShown = picture->date;
++    if (!PM_FilmOf(VLC_OBJECT(vd), &vd->source, &film, &decoder))
++        return;
++    const bool another = sys->pmDecoder != NULL && sys->pmDecoder != decoder;
++    sys->pmDecoder = decoder;
++    const video_format_t was = sys->pmFilm;
++    if (sys->pmRefused.i_chroma && PM_SameColours(&film, &sys->pmRefused))
++        return;
++    sys->pmRefused.i_chroma = 0;
++    sys->pmFilm = film;
++    const bool dark = was.mastering.max_luminance && !film.mastering.max_luminance;
++    if (!was.i_chroma || !PM_SameColours(&was, &vd->source)) /* the second: a filter in front has colours of its own */
++        return;
++    if (PM_SameColours(&was, &film) && !dark)
++    {
++        if (another && sys->scaleProc != NULL)
++            D3D11_UpscalerFilm(sys->scaleProc);
++        if (another && sys->pmWatch != NULL) /* the curve is asked for once more: it goes by the file's bit rate too */
++            PushAgain(vd, false, NULL);
++        return;
++    }
++    const video_format_t before = vd->source;
++    PM_TakeFilm(&vd->source, &was, &film);
++    if (dark && sys->dxgiswapChain4 != NULL)
++    {
++        memset(&sys->hdr10, 0, sizeof(sys->hdr10));
++        IDXGISwapChain4_SetHDRMetaData(sys->dxgiswapChain4, DXGI_HDR_METADATA_TYPE_NONE, 0, NULL);
++    }
++    msg_Info(vd, "PushMPC: the next film has other colours: matrix %d, transfer %d, primaries %d, %s range", film.space, film.transfer, film.primaries, film.b_color_range_full ? "full" : "limited");
++    PM_HdrWatchEnd(sys->pmWatch);
++    sys->pmWatch = sys->pmHdrMode == hdr_Auto ? PM_HdrWatch(&vd->source, sys->sys.hvideownd) : NULL;
++    PushAgain(vd, true, &before);
++    if (!PM_SameColours(&vd->source, &film)) /* refused: what is drawn is the film before, and the next one is looked at against that */
++    {
++        sys->pmRefused = film;
++        sys->pmFilm = was;
++    }
++}
++
++/* PushMPC: the picture says how bright its film is. VLC's pool hands the same pictures to the next film, with the light of the last one where that film has none */
++static bool PushLit(const vout_display_t *vd, const picture_t *picture)
++{
++    const vout_display_sys_t *sys = vd->sys;
++    return picture->format.mastering.max_luminance && (!sys->pmFilm.i_chroma || sys->pmFilm.mastering.max_luminance || !PM_SameColours(&sys->pmFilm, &vd->source));
++}
++
++/* PushMPC: a scaler that fails draws nothing. One picture may be the picture's fault; after some the driver's gives way to NIS, and NIS to none, for as long as the output is open */
++static void PushScalerFailed(vout_display_t *vd)
++{
++    enum { MANY = 3 };
++    vout_display_sys_t *sys = vd->sys;
++    if (++sys->pmScalerFails < MANY)
++        return;
++    sys->pmScalerFails = 0;
++    const bool nis = sys->upscaleMode == upscale_Nis;
++    if (nis)
++        sys->pmUpscale = upscale_LinearSampler;
++    else
++        sys->pmDriverNot = true;
++    msg_Err(vd, "PushMPC: %s could not draw %d pictures one after the other: %s from here on", ppsz_upscale_mode_text[sys->upscaleMode], MANY, nis ? "no scaler" : "NIS");
++    PushAgain(vd, true, NULL);
++}
++
+ static const d3d_format_t *SelectClosestOutput(vout_display_t *vd, vlc_fourcc_t i_chroma,
+                                                bool from_processor)
+ {
+@@ -1905,6 +2453,31 @@
+     return res;
+ }
+ 
++/* PushMPC: RTX Video HDR's stage, where it was asked for, and what the quad reads behind it: at the open, and as it comes in the film */
++static void SetupHdrStage(vout_display_t *vd, video_format_t *quad_fmt)
++{
++    vout_display_sys_t *sys = vd->sys;
++    const d3d_format_t *decoder_format = NULL;
++    InitTonemapProcessor(vd, quad_fmt);
++
++    if (sys->hdrMode == hdr_Fake)
++    {
++        quad_fmt->i_chroma           = VLC_CODEC_RGBA10;
++        quad_fmt->primaries          = sys->display.colorspace->primaries;
++        quad_fmt->transfer           = sys->display.colorspace->transfer;
++        quad_fmt->space              = sys->display.colorspace->color;
++        quad_fmt->b_color_range_full = sys->display.colorspace->b_full_range;
++        sys->picQuad.formatInfo = SelectOutputFormat(vd, quad_fmt, &decoder_format);
++    }
++}
++
++/* PushMPC: VLC's rule, for the open and the output made anew */
++static bool LegacyShader(vout_display_t *vd)
++{
++    const vout_display_sys_t *sys = vd->sys;
++    return sys->d3d_dev.feature_level < D3D_FEATURE_LEVEL_10_0 || (sys->scaleProc == NULL && !CanUseTextureArray(vd)) || BogusZeroCopy(vd);
++}
++
+ static int SetupOutputFormat(vout_display_t *vd, video_format_t *fmt, video_format_t *quad_fmt)
+ {
+     vout_display_sys_t *sys = vd->sys;
+@@ -1919,6 +2492,7 @@
+        return VLC_EGENERIC;
+     }
+     sys->pool_d3dfmt = decoder_format ? decoder_format : sys->picQuad.formatInfo;
++    sys->pmPlain = sys->picQuad.formatInfo; /* PushMPC */
+ 
+     InitScaleProcessor(vd);
+ 
+@@ -1927,26 +2501,16 @@
+     fmt->i_chroma = sys->pool_d3dfmt->fourcc;
+     DxgiFormatMask( sys->picQuad.formatInfo->formatTexture, fmt );
+ 
+-    InitTonemapProcessor(vd, quad_fmt);
+-
+-    if (sys->hdrMode == hdr_Fake)
+-    {
+-        quad_fmt->i_chroma           = VLC_CODEC_RGBA10;
+-        quad_fmt->primaries          = sys->display.colorspace->primaries;
+-        quad_fmt->transfer           = sys->display.colorspace->transfer;
+-        quad_fmt->space              = sys->display.colorspace->color;
+-        quad_fmt->b_color_range_full = sys->display.colorspace->b_full_range;
+-        sys->picQuad.formatInfo = SelectOutputFormat(vd, quad_fmt, &decoder_format);
+-    }
++    quad_fmt->b_color_range_full = DrawnFullRange(vd); /* PushMPC */
++    sys->pmScaled = sys->picQuad.formatInfo;
++    SetupHdrStage(vd, quad_fmt);
+ 
+     /* check the region pixel format */
+     sys->d3dregion_format = GetBlendableFormat(vd, VLC_CODEC_RGBA);
+     if (!sys->d3dregion_format)
+         sys->d3dregion_format = GetBlendableFormat(vd, VLC_CODEC_BGRA);
+ 
+-    sys->legacy_shader = sys->d3d_dev.feature_level < D3D_FEATURE_LEVEL_10_0 ||
+-            (sys->scaleProc == NULL && !CanUseTextureArray(vd)) ||
+-            BogusZeroCopy(vd);
++    sys->legacy_shader = LegacyShader(vd);
+ 
+     if (Direct3D11CreateFormatResources(vd, quad_fmt)) {
+         msg_Err(vd, "Failed to allocate format resources");
+@@ -1962,6 +2526,17 @@
+     vout_display_sys_t *sys = vd->sys;
+ 
+     Direct3D11DestroyResources(vd);
++    PushHdrDrop(vd, NULL);
++    PM_HdrWatchEnd(sys->pmWatch);
++    sys->pmWatch = NULL;
++    if (sys->pmTells)
++    {
++        var_SetInteger(vd->obj.libvlc, PM_STATUS_HDR, 0);
++        var_Destroy(vd->obj.libvlc, PM_STATUS_HDR);
++        var_SetInteger(vd->obj.libvlc, PM_STATUS_SCALER, PM_STATUS_SCALER_NONE);
++        var_Destroy(vd->obj.libvlc, PM_STATUS_SCALER);
++        sys->pmTells = false;
++    }
+     if (sys->dxgiswapChain4)
+     {
+         IDXGISwapChain_Release(sys->dxgiswapChain4);
+@@ -1997,13 +2572,29 @@
+ #endif
+ }
+ 
+-/* TODO : handle errors better
+-   TODO : seperate out into smaller functions like createshaders */
+-static int Direct3D11CreateFormatResources(vout_display_t *vd, const video_format_t *fmt)
++/* PushMPC: the range of what the picture's shader reads: the scaler's texture, else the decoder's */
++static bool DrawnFullRange(const vout_display_t *vd)
++{
++    const vout_display_sys_t *sys = vd->sys;
++    return sys->scaleProc != NULL ? D3D11_UpscalerFullRange(sys->scaleProc, &vd->source) : vd->source.b_color_range_full;
++}
++
++/* PushMPC: everything the output draws with: the picture, its numbers for the bright-scene limiter, the subtitles */
++static int CreatePixelShaders(vout_display_t *vd, const video_format_t *fmt)
+ {
+     vout_display_sys_t *sys = vd->sys;
+     HRESULT hr;
+ 
++    if (sys->picQuad.d3dpixelShader)
++    {
++        ID3D11PixelShader_Release(sys->picQuad.d3dpixelShader);
++        sys->picQuad.d3dpixelShader = NULL;
++    }
++    if (sys->pSPUPixelShader)
++    {
++        ID3D11PixelShader_Release(sys->pSPUPixelShader);
++        sys->pSPUPixelShader = NULL;
++    }
+     hr = D3D11_CompilePixelShader(vd, &sys->hd3d, sys->legacy_shader, &sys->d3d_dev,
+                                   sys->picQuad.formatInfo, &sys->display, fmt->transfer, fmt->primaries,
+                                   fmt->b_color_range_full,
+@@ -2013,6 +2604,41 @@
+         msg_Err(vd, "Failed to create the pixel shader. (hr=0x%lX)", hr);
+         return VLC_EGENERIC;
+     }
++    if (sys->pmHdr != NULL)
++    {
++        display_info_t sums = sys->display;
++        ID3D11PixelShader *shader = NULL;
++        sums.pm_curve = PM_HdrSums(sys->pmHdr);
++        D3D11_CompilePixelShader(vd, &sys->hd3d, sys->legacy_shader, &sys->d3d_dev, sys->picQuad.formatInfo, &sums,
++                                 fmt->transfer, fmt->primaries, fmt->b_color_range_full, &shader);
++        PM_HdrLimit(VLC_OBJECT(vd), sys->pmHdr, &sys->d3d_dev, shader);
++    }
++    if (sys->d3dregion_format != NULL)
++    {
++        hr = D3D11_CompilePixelShader(vd, &sys->hd3d, sys->legacy_shader, &sys->d3d_dev,
++                                      sys->d3dregion_format, &sys->display, TRANSFER_FUNC_SRGB, COLOR_PRIMARIES_SRGB, true, &sys->pSPUPixelShader);
++        if (FAILED(hr))
++        {
++            if (sys->picQuad.d3dpixelShader)
++            {
++                ID3D11PixelShader_Release(sys->picQuad.d3dpixelShader);
++                sys->picQuad.d3dpixelShader = NULL;
++            }
++            msg_Err(vd, "Failed to create the SPU pixel shader. (hr=0x%lX)", hr);
++            return VLC_EGENERIC;
++        }
++    }
++    return VLC_SUCCESS;
++}
++
++/* TODO : handle errors better
++   TODO : seperate out into smaller functions like createshaders */
++static int Direct3D11CreateFormatResources(vout_display_t *vd, const video_format_t *fmt)
++{
++    vout_display_sys_t *sys = vd->sys;
++
++    if (CreatePixelShaders(vd, fmt) != VLC_SUCCESS)
++        return VLC_EGENERIC;
+ 
+     sys->picQuad.i_width  = fmt->i_width;
+     sys->picQuad.i_height = fmt->i_height;
+@@ -2135,22 +2761,6 @@
+ 
+     CallUpdateRects(vd);
+ 
+-    if (sys->d3dregion_format != NULL)
+-    {
+-        hr = D3D11_CompilePixelShader(vd, &sys->hd3d, sys->legacy_shader, &sys->d3d_dev,
+-                                      sys->d3dregion_format, &sys->display, TRANSFER_FUNC_SRGB, COLOR_PRIMARIES_SRGB, true, &sys->pSPUPixelShader);
+-        if (FAILED(hr))
+-        {
+-            if (sys->picQuad.d3dpixelShader)
+-            {
+-                ID3D11PixelShader_Release(sys->picQuad.d3dpixelShader);
+-                sys->picQuad.d3dpixelShader = NULL;
+-            }
+-            msg_Err(vd, "Failed to create the SPU pixel shader. (hr=0x%lX)", hr);
+-            return VLC_EGENERIC;
+-        }
+-    }
+-
+     ID3DBlob *pVSBlob = D3D11_CompileShader(vd, &sys->hd3d, &sys->d3d_dev, globVertexShaderFlat, false);
+     if (!pVSBlob)
+         return VLC_EGENERIC;
+@@ -2300,7 +2910,7 @@
+ static void DestroyPictureQuad(picture_t *p_picture)
+ {
+     D3D11_ReleaseQuad( (d3d_quad_t *) p_picture->p_sys );
+-    free( p_picture );
++    VlcFree( p_picture );
+ }
+ 
+ static int Direct3D11MapSubpicture(vout_display_t *vd, int *subpicture_region_count,
+--- a/modules/video_output/win32/d3d11_scaler.cpp
++++ b/modules/video_output/win32/d3d11_scaler.cpp
+@@ -16,6 +16,13 @@
+ #include <assert.h>
+ 
+ #include "d3d11_scaler.h"
++#include "pm_nis_d3d11.h"   /* PushMPC: NIS for every GPU */
++#include "pm_status.h"      /* PushMPC: PM_STATUS_SCALER_* */
++#include "pm_yuv_d3d11.h"   /* PushMPC: the film's matrix */
++#include <d3d11_1.h>
++#include "pm_pcsr_d3d11.h"  /* PushMPC: pushcore's upscaler (the anime upscaler) */
++#include "../../../../../../../platform/gpu/driver_colours.h" /* PushMPC: what the driver is told of the film */
++#include "../../../../../../../platform/gpu/driver_scaler.h" /* PushMPC: whether the driver's draws */
+ #ifdef HAVE_AMF_SCALER
+ #include "../../hw/amf/amf_helper.h"
+ #include <AMF/components/HQScaler.h>
+@@ -25,6 +32,15 @@
+ #include <wrl/client.h>
+ using Microsoft::WRL::ComPtr;
+ 
++/* PushMPC: what the driver is told of the film's colours (driver_colours.h); false: it cannot be told, and such a film is not for its scaler */
++static bool ChooseTold(vlc_object_t *vd, ID3D11VideoDevice *dev, const video_format_t *film, DXGI_FORMAT from, DXGI_FORMAT to, pm_told &told)
++{
++    told = pm_told_of(dev, PM_YuvMatrix(film), film->b_color_range_full, from, to, film->i_width, film->i_height);
++    if (told.by == PM_TOLD_NOT)
++        msg_Warn(vd, "PushMPC: the graphics driver cannot be told this film's colours (BT.2020%s): its scaler is not used", film->b_color_range_full ? ", full range" : "");
++    return told.by != PM_TOLD_NOT;
++}
++
+ struct d3d11_scaler
+ {
+     bool                            usable = false;
+@@ -41,6 +57,17 @@
+     ComPtr<ID3D11VideoProcessorOutputView>  outputView;
+     ID3D11ShaderResourceView                *SRVs[D3D11_MAX_SHADER_VIEW] = {};
+     picture_sys_t                           picsys{};
++    /* PushMPC: the NIS path (no video processor needed) */
++    struct pm_nis                   *nis = nullptr;
++    float                           sharpness = 0.5f;
++    d3d11_device_t                  *nis_dev = nullptr;
++    video_format_t                  srcfmt{};
++    struct pm_pcsr                  *pcsr = nullptr;   /* pushcore's upscaler into this scaler's output texture */
++    d3d11_device_t                  *pcsr_dev = nullptr;
++    unsigned                        pcsr_w = 0, pcsr_h = 0;   /* the picture it draws: the whole film's */
++    bool                            pcsr_whole = true;        /* ... which is what is shown: the user has not cropped it */
++    pm_told                         told{};   /* by: PM_TOLD_NOT = no video processor runs */
++    int                             driver = PM_STATUS_SCALER_NONE, drew = PM_STATUS_SCALER_NONE;
+ 
+ #ifdef HAVE_AMF_SCALER
+     vlc_amf_context                 amf = {};
+@@ -57,8 +84,152 @@
+     return (FindD3D11Format)( vd, d3d_dev, i_src_chroma, false, 0, 0, 0, is_d3d11_opaque(i_src_chroma), supportFlags );
+ }
+ 
++/* the driver's own upscaler on a video processor, on or off. PushMPC: a function of its own, so that the check below asks as the film's does */
++static HRESULT SetSuperResolution(vlc_object_t *vd, ID3D11VideoContext *ctx, ID3D11VideoProcessor *processor, UINT vendor, bool on)
++{
++    HRESULT hr = S_OK;
++    if (vendor == GPU_MANUFACTURER_NVIDIA)
++    {
++        constexpr GUID kNvidiaPPEInterfaceGUID{ 0xd43ce1b3, 0x1f4b, 0x48ac, {0xba, 0xee, 0xc3, 0xc2, 0x53, 0x75, 0xe6, 0xf7} };
++        constexpr UINT kStreamExtensionVersionV1 = 0x1;
++        constexpr UINT kStreamExtensionMethodRTXVSR = 0x2;
++        struct {
++            UINT version;
++            UINT method;
++            UINT enable;
++        } stream_extension_info = {
++            kStreamExtensionVersionV1,
++            kStreamExtensionMethodRTXVSR,
++            on ? 1u : 0u,
++        };
++
++        hr = ctx->VideoProcessorSetStreamExtension(
++            processor,
++            0, &kNvidiaPPEInterfaceGUID, sizeof(stream_extension_info),
++            &stream_extension_info);
++
++        if (FAILED(hr)) {
++            msg_Err(vd, "Failed to set the NVIDIA video process stream extension. (hr=0x%lX)", hr);
++            return hr;
++        }
++    }
++    else if (vendor == GPU_MANUFACTURER_INTEL)
++    {
++        constexpr GUID GUID_INTEL_VPE_INTERFACE{ 0xedd1d4b9, 0x8659, 0x4cbc, {0xa4, 0xd6, 0x98, 0x31, 0xa2, 0x16, 0x3a, 0xc3}};
++
++        constexpr UINT kIntelVpeFnVersion = 0x01;
++        constexpr UINT kIntelVpeFnMode    = 0x20;
++        constexpr UINT kIntelVpeFnScaling = 0x37;
++
++        // values for kIntelVpeFnVersion
++        constexpr UINT kIntelVpeVersion3 = 0x0003;
++
++        // values for kIntelVpeFnMode
++        constexpr UINT kIntelVpeModeNone    = 0x0;
++        constexpr UINT kIntelVpeModePreproc = 0x1;
++
++        // values for kIntelVpeFnScaling
++        constexpr UINT kIntelVpeScalingDefault         = 0x0;
++        constexpr UINT kIntelVpeScalingSuperResolution = 0x2;
++
++        UINT param;
++        struct {
++            UINT function;
++            void *param;
++        } ext = {
++            0,
++            &param,
++        };
++
++        ext.function = kIntelVpeFnVersion;
++        param = kIntelVpeVersion3;
++        hr = ctx->VideoProcessorSetOutputExtension(
++            processor,
++            &GUID_INTEL_VPE_INTERFACE, sizeof(ext), &ext);
++
++        if (FAILED(hr)) {
++            msg_Err(vd, "Failed to set the Intel VPE version. (hr=0x%lX)", hr);
++            return hr;
++        }
++
++        ext.function = kIntelVpeFnMode;
++        param = on ? kIntelVpeModePreproc : kIntelVpeModeNone;
++        hr = ctx->VideoProcessorSetOutputExtension(
++            processor,
++            &GUID_INTEL_VPE_INTERFACE, sizeof(ext), &ext);
++        if (FAILED(hr)) {
++            msg_Err(vd, "Failed to set the Intel VPE mode. (hr=0x%lX)", hr);
++            return hr;
++        }
++
++        ext.function = kIntelVpeFnScaling;
++        param = on ? kIntelVpeScalingSuperResolution : kIntelVpeScalingDefault;
++        hr = ctx->VideoProcessorSetStreamExtension(
++            processor, 0,
++            &GUID_INTEL_VPE_INTERFACE, sizeof(ext), &ext);
++        if (FAILED(hr)) {
++            msg_Err(vd, "Failed to set the Intel VPE scaling type. (hr=0x%lX)", hr);
++            return hr;
++        }
++    }
++    else if (vendor == GPU_MANUFACTURER_MTGPU)
++    {
++        constexpr GUID kMtvsrGUID{ 0x28D65B12, 0x957F, 0x4C0C, {0xA9, 0x34, 0x3B, 0x5D, 0xBE, 0xB4, 0x31, 0x0F} };
++        constexpr UINT kMtvsrVersion = 0x1;
++        constexpr UINT kMtvsrMethod  = 0x1;
++        constexpr UINT kMtvsrLevel   = 1;
++        struct ExtInfo
++        {
++            UINT version;
++            UINT method;
++            UINT level;
++            UINT enable;
++        } extInfo = {
++            kMtvsrVersion,
++            kMtvsrMethod,
++            kMtvsrLevel,
++            on ? 1u : 0u,
++        };
++        hr = ctx->VideoProcessorSetStreamExtension(
++            processor, 0,
++            &kMtvsrGUID, sizeof(extInfo), &extInfo);
++
++        if (FAILED(hr)) {
++            msg_Err(vd, "Failed to set the Mthreads video super resolution extension. (hr=0x%lX)", hr);
++            return hr;
++        }
++    }
++    return hr;
++}
++
++/* PushMPC: whether the driver's upscaler draws at all, at sizes and in formats a film has (driver_scaler.h) */
++static bool SuperResolutionDraws(vlc_object_t *vd, d3d11_scaler *scaleProc, d3d11_device_t *d3d_dev, DXGI_FORMAT in, DXGI_FORMAT out)
++{
++    constexpr UINT W = 1280, H = 720, TIMES = 2;
++    const mtime_t start = mdate();
++    D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc{};
++    desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
++    desc.InputFrameRate = desc.OutputFrameRate = { 24, 1 };
++    desc.InputWidth  = W;         desc.InputHeight  = H;
++    desc.OutputWidth = W * TIMES; desc.OutputHeight = H * TIMES;
++    desc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
++    std::string note = "no video processor";
++    ComPtr<ID3D11VideoProcessorEnumerator> sizes;
++    d3d11_device_lock(d3d_dev);
++    const bool draws = SUCCEEDED(scaleProc->d3dviddev->CreateVideoProcessorEnumerator(&desc, &sizes)) &&
++        pm::DriverScalerDraws({ d3d_dev->d3ddevice, d3d_dev->d3dcontext, sizes.Get(), in, out, W, H, W * TIMES, H * TIMES },
++            [&](ComPtr<ID3D11VideoProcessor> &by, bool wish) {
++                const HRESULT hr = scaleProc->d3dviddev->CreateVideoProcessor(sizes.Get(), 0, &by);
++                if (SUCCEEDED(hr)) pm_tell(&scaleProc->told, scaleProc->d3dvidctx.Get(), by.Get());
++                return FAILED(hr) ? hr : SetSuperResolution(vd, scaleProc->d3dvidctx.Get(), by.Get(), d3d_dev->adapterDesc.VendorId, wish);
++            }, note);
++    d3d11_device_unlock(d3d_dev);
++    msg_Info(vd, "PushMPC: the driver's Super Resolution %s (%s; asked in %d ms)", draws ? "draws" : "does not draw", note.c_str(), (int)((mdate() - start) * 1000 / CLOCK_FREQ));
++    return draws;
++}
++
+ d3d11_scaler *D3D11_UpscalerCreate(vlc_object_t *vd, d3d11_device_t *d3d_dev, vlc_fourcc_t i_chroma,
+-                                   bool super_res, const d3d_format_t **out_fmt)
++                                   bool super_res, const video_format_t *source, const d3d_format_t **out_fmt)
+ {
+     if ((*out_fmt)->formatTexture == DXGI_FORMAT_UNKNOWN)
+     {
+@@ -203,12 +374,24 @@
+         msg_Err(vd, "Could not Query ID3D11VideoContext Interface. (hr=0x%lX)", hr);
+         goto error;
+     }
++    if (!ChooseTold(vd, scaleProc->d3dviddev.Get(), source, (*out_fmt)->formatTexture, fmt->formatTexture, scaleProc->told))
++        goto error;
++    if (super_res && !SuperResolutionDraws(vd, scaleProc, d3d_dev, (*out_fmt)->formatTexture, fmt->formatTexture))
++    {
++        /* PushMPC: the driver takes the wish and scales plainly */
++        msg_Warn(vd, "PushMPC: the graphics driver only scales plainly: \"RTX Video Super Resolution\" is switched off in it, or it has none. On an "
++                     "NVIDIA RTX card switch it on in the NVIDIA app or the NVIDIA Control Panel; the next video takes it");
++        goto error;
++    }
+ #ifdef HAVE_AMF_SCALER
+     }
+ #endif
+ 
+     scaleProc->d3d_fmt = fmt;
+     scaleProc->super_res = super_res;
++    if (super_res)
++        scaleProc->driver = d3d_dev->adapterDesc.VendorId == GPU_MANUFACTURER_NVIDIA ? PM_STATUS_SCALER_RTX :
++                            d3d_dev->adapterDesc.VendorId == GPU_MANUFACTURER_INTEL ? PM_STATUS_SCALER_INTEL : PM_STATUS_SCALER_NONE;
+     *out_fmt = scaleProc->d3d_fmt;
+     return scaleProc;
+ error:
+@@ -276,6 +459,41 @@
+ 
+     scaleProc->usable = false;
+ 
++    if (scaleProc->nis)
++    {
++        /* PushMPC: NIS into a window-size texture; the quad then draws it 1:1 */
++        ID3D11Texture2D *tex = nullptr;
++        ID3D11ShaderResourceView *srv = nullptr;
++        if (PM_NisResize(vd, scaleProc->nis, d3d_dev, out_width, out_height, &tex, &srv) != VLC_SUCCESS)
++            return VLC_EGENERIC;
++        ReleaseSRVs(scaleProc);
++        for (size_t i = 0; i < ARRAY_SIZE(scaleProc->SRVs); i++)
++        {
++            scaleProc->SRVs[i] = i == 0 ? srv : nullptr;
++            if (scaleProc->SRVs[i])
++                scaleProc->SRVs[i]->AddRef();
++        }
++        if (scaleProc->picsys.context)
++        {
++            scaleProc->picsys.context->Release();
++            scaleProc->picsys.context = nullptr;
++        }
++        scaleProc->picsys.texture[0] = tex;
++        for (size_t i = 0; i < ARRAY_SIZE(scaleProc->picsys.resourceView); i++)
++            scaleProc->picsys.resourceView[i] = scaleProc->SRVs[i];
++        scaleProc->picsys.formatTexture = scaleProc->d3d_fmt->formatTexture;
++        scaleProc->picsys.context = d3d_dev->d3dcontext;
++        scaleProc->picsys.context->AddRef();
++        scaleProc->Width = out_width;
++        scaleProc->Height = out_height;
++        scaleProc->srcfmt = *fmt;
++        scaleProc->usable = true;   /* the quad's shader is made for this texture: every picture comes through it */
++        scaleProc->upscaling = place.width >= fmt->i_visible_width && place.height >= fmt->i_visible_height;
++        msg_Dbg(vd, "PushMPC NIS: %ux%u -> %ux%u in a %ux%u output%s", fmt->i_visible_width, fmt->i_visible_height,
++                place.width, place.height, out_width, out_height, scaleProc->upscaling ? "" : " (not enlarged)");
++        return VLC_SUCCESS;
++    }
++
+ #ifdef HAVE_AMF_SCALER
+     if (!scaleProc->amf_scaler)
+ #endif
+@@ -313,6 +531,7 @@
+             msg_Dbg(vd, "failed to create the processor (error 0x%lx).", hr);
+             goto done_super;
+         }
++        pm_tell(&scaleProc->told, scaleProc->d3dvidctx.Get(), scaleProc->processor.Get()); /* PushMPC */
+     }
+ 
+     if (scaleProc->Width != out_width || scaleProc->Height != out_height )
+@@ -494,121 +713,10 @@
+         upscale = fmt->i_visible_width < place.width
+                || fmt->i_visible_height < place.height;
+ 
+-        if (d3d_dev->adapterDesc.VendorId == GPU_MANUFACTURER_NVIDIA)
++        if (FAILED(SetSuperResolution(vd, scaleProc->d3dvidctx.Get(), scaleProc->processor.Get(), d3d_dev->adapterDesc.VendorId, upscale)))
+         {
+-            constexpr GUID kNvidiaPPEInterfaceGUID{ 0xd43ce1b3, 0x1f4b, 0x48ac, {0xba, 0xee, 0xc3, 0xc2, 0x53, 0x75, 0xe6, 0xf7} };
+-            constexpr UINT kStreamExtensionVersionV1 = 0x1;
+-            constexpr UINT kStreamExtensionMethodRTXVSR = 0x2;
+-            struct {
+-                UINT version;
+-                UINT method;
+-                UINT enable;
+-            } stream_extension_info = {
+-                kStreamExtensionVersionV1,
+-                kStreamExtensionMethodRTXVSR,
+-                upscale ? 1u : 0u,
+-            };
+-
+-            hr = scaleProc->d3dvidctx->VideoProcessorSetStreamExtension(
+-                scaleProc->processor.Get(),
+-                0, &kNvidiaPPEInterfaceGUID, sizeof(stream_extension_info),
+-                &stream_extension_info);
+-
+-            if (FAILED(hr)) {
+-                msg_Err(vd, "Failed to set the NVIDIA video process stream extension. (hr=0x%lX)", hr);
+-                d3d11_device_unlock(d3d_dev);
+-                goto done_super;
+-            }
+-        }
+-        else if (d3d_dev->adapterDesc.VendorId == GPU_MANUFACTURER_INTEL)
+-        {
+-            constexpr GUID GUID_INTEL_VPE_INTERFACE{ 0xedd1d4b9, 0x8659, 0x4cbc, {0xa4, 0xd6, 0x98, 0x31, 0xa2, 0x16, 0x3a, 0xc3}};
+-
+-            constexpr UINT kIntelVpeFnVersion = 0x01;
+-            constexpr UINT kIntelVpeFnMode    = 0x20;
+-            constexpr UINT kIntelVpeFnScaling = 0x37;
+-
+-            // values for kIntelVpeFnVersion
+-            constexpr UINT kIntelVpeVersion3 = 0x0003;
+-
+-            // values for kIntelVpeFnMode
+-            constexpr UINT kIntelVpeModeNone    = 0x0;
+-            constexpr UINT kIntelVpeModePreproc = 0x1;
+-
+-            // values for kIntelVpeFnScaling
+-            constexpr UINT kIntelVpeScalingDefault         = 0x0;
+-            constexpr UINT kIntelVpeScalingSuperResolution = 0x2;
+-
+-            UINT param;
+-            struct {
+-                UINT function;
+-                void *param;
+-            } ext = {
+-                0,
+-                &param,
+-            };
+-
+-            ext.function = kIntelVpeFnVersion;
+-            param = kIntelVpeVersion3;
+-            hr = scaleProc->d3dvidctx->VideoProcessorSetOutputExtension(
+-                scaleProc->processor.Get(),
+-                &GUID_INTEL_VPE_INTERFACE, sizeof(ext), &ext);
+-
+-            if (FAILED(hr)) {
+-                msg_Err(vd, "Failed to set the Intel VPE version. (hr=0x%lX)", hr);
+-                d3d11_device_unlock(d3d_dev);
+-                goto done_super;
+-            }
+-
+-            ext.function = kIntelVpeFnMode;
+-            param = upscale ? kIntelVpeModePreproc : kIntelVpeModeNone;
+-            hr = scaleProc->d3dvidctx->VideoProcessorSetOutputExtension(
+-                scaleProc->processor.Get(),
+-                &GUID_INTEL_VPE_INTERFACE, sizeof(ext), &ext);
+-            if (FAILED(hr)) {
+-                msg_Err(vd, "Failed to set the Intel VPE mode. (hr=0x%lX)", hr);
+-                d3d11_device_unlock(d3d_dev);
+-                goto done_super;
+-            }
+-
+-            ext.function = kIntelVpeFnScaling;
+-            param = upscale ? kIntelVpeScalingSuperResolution : kIntelVpeScalingDefault;
+-            hr = scaleProc->d3dvidctx->VideoProcessorSetStreamExtension(
+-                scaleProc->processor.Get(), 0,
+-                &GUID_INTEL_VPE_INTERFACE, sizeof(ext), &ext);
+-            if (FAILED(hr)) {
+-                msg_Err(vd, "Failed to set the Intel VPE scaling type. (hr=0x%lX)", hr);
+-                d3d11_device_unlock(d3d_dev);
+-                goto done_super;
+-            }
+-        }
+-        else if (d3d_dev->adapterDesc.VendorId == GPU_MANUFACTURER_MTGPU)
+-        {
+-            constexpr GUID kMtvsrGUID{ 0x28D65B12, 0x957F, 0x4C0C, {0xA9, 0x34, 0x3B, 0x5D, 0xBE, 0xB4, 0x31, 0x0F} };
+-            constexpr UINT kMtvsrVersion = 0x1;
+-            constexpr UINT kMtvsrMethod  = 0x1;
+-            constexpr UINT kMtvsrLevel   = 1;
+-            struct ExtInfo
+-            {
+-                UINT version;
+-                UINT method;
+-                UINT level;
+-                UINT enable;
+-            } extInfo = {
+-                kMtvsrVersion,
+-                kMtvsrMethod,
+-                kMtvsrLevel,
+-                upscale ? 1u : 0u,
+-            };
+-            hr = scaleProc->d3dvidctx->VideoProcessorSetStreamExtension(
+-                scaleProc->processor.Get(), 0,
+-                &kMtvsrGUID, sizeof(extInfo), &extInfo);
+-
+-            if (FAILED(hr)) {
+-                msg_Err(vd, "Failed to set the Mthreads video super resolution extension. (hr=0x%lX)", hr);
+-                d3d11_device_unlock(d3d_dev);
+-                goto done_super;
+-            }
++            d3d11_device_unlock(d3d_dev);
++            goto done_super;
+         }
+     }
+     d3d11_device_unlock(d3d_dev);
+@@ -634,6 +742,16 @@
+ void D3D11_UpscalerDestroy(d3d11_scaler *scaleProc)
+ {
+     ReleaseSRVs(scaleProc);
++    if (scaleProc->pcsr)
++    {
++        PM_PcsrDestroy(scaleProc->pcsr);
++        scaleProc->pcsr = nullptr;
++    }
++    if (scaleProc->nis)
++    {
++        PM_NisDestroy(scaleProc->nis);
++        scaleProc->nis = nullptr;
++    }
+ 
+     // D3D11_UpscalerUpdate() AddRefs the context stored in picsys.
+     // Release the final retained reference when destroying the scaler.
+@@ -689,10 +807,135 @@
+     return VLC_SUCCESS;
+ }
+ 
++/* PushMPC: the NIS scaler, for any GPU (the video processor's super resolution is NVIDIA / Intel / AMD only); its output
++ * RGB10A2 for sources of more than 8 bits (P010, HDR10 / HLG: RGBA8 would cut them to 8 bits), else RGBA8 */
++d3d11_scaler *D3D11_UpscalerCreateNis(vlc_object_t *vd, d3d11_device_t *d3d_dev, float sharpness, const d3d_format_t **out_fmt)
++{
++    const d3d_format_t *fmt = nullptr, *fmt8 = nullptr, *fmt10 = nullptr;
++    for (const d3d_format_t *f = GetRenderFormatList(); f->name != nullptr; ++f)
++    {
++        if (f->formatTexture == DXGI_FORMAT_R8G8B8A8_UNORM && f->fourcc == VLC_CODEC_RGBA && fmt8 == nullptr) fmt8 = f;
++        if (f->formatTexture == DXGI_FORMAT_R10G10B10A2_UNORM && f->fourcc == VLC_CODEC_RGBA10 && fmt10 == nullptr) fmt10 = f;
++    }
++    const bool deep = *out_fmt != nullptr && (*out_fmt)->bitsPerChannel > 8;
++    if (deep && fmt10 != nullptr && PM_NisFormatOk(d3d_dev, DXGI_FORMAT_R10G10B10A2_UNORM))
++        fmt = fmt10;
++    else
++    {
++        if (deep)
++            msg_Warn(vd, "PushMPC NIS: this GPU cannot write RGB10A2 from a compute shader: 8 bits per channel");
++        fmt = fmt8;
++    }
++    if (fmt == nullptr)
++    {
++        msg_Warn(vd, "PushMPC NIS: no RGBA output format");
++        return nullptr;
++    }
++    d3d11_scaler *scaleProc = new (std::nothrow) d3d11_scaler;
++    if (unlikely(scaleProc == nullptr))
++        return nullptr;
++    scaleProc->nis = PM_NisCreateFormat(vd, d3d_dev, fmt->formatTexture);
++    if (scaleProc->nis == nullptr)
++    {
++        delete scaleProc;
++        return nullptr;
++    }
++    scaleProc->sharpness = sharpness;
++    scaleProc->nis_dev = d3d_dev;
++    scaleProc->d3d_fmt = fmt;
++    *out_fmt = fmt;
++    return scaleProc;
++}
++
++int D3D11_UpscalerDrew(const d3d11_scaler *scaleProc)
++{
++    return scaleProc->drew;
++}
++
++/* PushMPC: the range of the R'G'B' in the scaler's texture, one answer for all who write or read it: NIS converts the decoder's picture
++ * itself, to the full range; the driver's processor gives it where it was told the film's colours, else keeps the source's (measured on an RTX card) */
++bool D3D11_UpscalerFullRange(const d3d11_scaler *scaleProc, const video_format_t *source)
++{
++    return scaleProc->nis != nullptr || scaleProc->told.by != PM_TOLD_NOT || source->b_color_range_full;
++}
++
++/* PushMPC: pushcore's upscaler draws here: not where NIS enlarges nothing, and not a part of the picture */
++static bool PushcoreDraws(const d3d11_scaler *scaleProc)
++{
++    return scaleProc->pcsr != nullptr && scaleProc->pcsr_whole && (scaleProc->nis == nullptr || scaleProc->upscaling);
++}
++
++/* PushMPC: pushcore's upscaler drawn into this scaler's window-size output texture (the same quad contract) for the
++ * pictures it has: the NIS scaler's or the video processor's (driver Super Resolution); not on AMD's AMF scaler (its
++ * output texture changes per picture) */
++bool D3D11_UpscalerAddPushcore(vlc_object_t *vd, d3d11_scaler *scaleProc, d3d11_device_t *d3d_dev, const video_format_t *source,
++                               vlc_fourcc_t chroma, unsigned display_width, unsigned display_height, HWND wnd, int mode)
++{
++    if (scaleProc->pcsr)
++        return true;
++#ifdef HAVE_AMF_SCALER
++    if (scaleProc->amf_scaler)
++    {
++        msg_Info(vd, "PushMPC anime upscaler not used (AMD's scaler runs)");
++        return false;
++    }
++#endif
++    scaleProc->pcsr = PM_PcsrCreate(vd, d3d_dev, source, chroma, display_width, display_height, wnd, mode, scaleProc->nis == nullptr,
++                                     D3D11_UpscalerFullRange(scaleProc, source));
++    scaleProc->pcsr_dev = scaleProc->pcsr ? d3d_dev : nullptr;
++    scaleProc->pcsr_w = source->i_visible_width;
++    scaleProc->pcsr_h = source->i_visible_height;
++    return scaleProc->pcsr != nullptr;
++}
++
++void D3D11_UpscalerFilm(d3d11_scaler *scaleProc)
++{
++    if (scaleProc->pcsr)
++        PM_PcsrFilm(scaleProc->pcsr);
++}
++
++/* PushMPC: outside the context lock (pushcore's bridge takes it itself); when pushcore does not keep up, the scaler
++ * stays for the stream */
++void D3D11_UpscalerFeed(vlc_object_t *vd, d3d11_scaler *scaleProc, const video_format_t *source, picture_sys_t *p_sys, mtime_t date)
++{
++    scaleProc->pcsr_whole = !source->i_x_offset && !source->i_y_offset && source->i_visible_width == scaleProc->pcsr_w && source->i_visible_height == scaleProc->pcsr_h;
++    if (scaleProc->pcsr != nullptr)
++        PM_PcsrAsk(scaleProc->pcsr, scaleProc->upscaling && scaleProc->pcsr_whole);
++    if (PushcoreDraws(scaleProc) && PM_PcsrFeed(vd, scaleProc->pcsr, scaleProc->pcsr_dev, p_sys, date) != VLC_SUCCESS)
++    {
++        PM_PcsrDestroy(scaleProc->pcsr);
++        scaleProc->pcsr = nullptr;
++    }
++}
++
+ int D3D11_UpscalerScale(vlc_object_t *vd, d3d11_scaler *scaleProc, picture_sys_t *p_sys)
+ {
+     HRESULT hr;
+ 
++    scaleProc->drew = PM_STATUS_SCALER_NONE;
++    /* PushMPC: pushcore's picture when it has one for this picture, else the scaler's own */
++    if (PushcoreDraws(scaleProc) && scaleProc->picsys.texture[0] &&
++        PM_PcsrDraw(vd, scaleProc->pcsr, scaleProc->pcsr_dev, scaleProc->picsys.texture[0], &scaleProc->place) == VLC_SUCCESS)
++        return VLC_SUCCESS;
++
++    if (scaleProc->upscaling)
++        scaleProc->drew = scaleProc->nis ? PM_STATUS_SCALER_NIS : scaleProc->driver;
++
++    if (scaleProc->nis)
++    {
++        int count = 0;
++        if (p_sys->formatTexture == DXGI_FORMAT_NV12 || p_sys->formatTexture == DXGI_FORMAT_P010 ||
++            p_sys->formatTexture == DXGI_FORMAT_P016)
++            count = 2;
++        else
++            while (count < 3 && p_sys->resourceView[count]) count++;
++        if (p_sys->formatTexture != DXGI_FORMAT_NV12 && p_sys->formatTexture != DXGI_FORMAT_P010 &&
++            p_sys->formatTexture != DXGI_FORMAT_P016 && count != 3 && count != 1)
++            return VLC_EGENERIC;
++        return PM_NisProcess(vd, scaleProc->nis, scaleProc->nis_dev, p_sys->resourceView, count,
++                             &scaleProc->srcfmt, &scaleProc->place, scaleProc->sharpness);
++    }
++
+ #ifdef HAVE_AMF_SCALER
+     if (scaleProc->amf_scaler)
+     {
+--- a/modules/video_output/win32/d3d11_scaler.h
++++ b/modules/video_output/win32/d3d11_scaler.h
+@@ -20,13 +20,23 @@
+ 
+ struct d3d11_scaler;
+ 
+-struct d3d11_scaler *D3D11_UpscalerCreate(vlc_object_t *, d3d11_device_t*, vlc_fourcc_t i_chroma, bool super_res, const d3d_format_t **);
++struct d3d11_scaler *D3D11_UpscalerCreate(vlc_object_t *, d3d11_device_t*, vlc_fourcc_t i_chroma, bool super_res, const video_format_t *source, const d3d_format_t **);
+ void D3D11_UpscalerDestroy(struct d3d11_scaler *);
+ int D3D11_UpscalerUpdate(vlc_object_t *, struct d3d11_scaler *, d3d11_device_t*,
+                          const video_format_t *, video_format_t *,
+                          const vout_display_cfg_t *);
+ int D3D11_UpscalerScale(vlc_object_t *, struct d3d11_scaler *, picture_sys_t *);
+ bool D3D11_UpscalerUsed(const struct d3d11_scaler *);
++/* PushMPC: NIS (any GPU) */
++struct d3d11_scaler *D3D11_UpscalerCreateNis(vlc_object_t *, d3d11_device_t *, float sharpness, const d3d_format_t **);
++int D3D11_UpscalerDrew(const struct d3d11_scaler *); /* what enlarged the last picture (PM_STATUS_SCALER_*): not pushcore's upscaler, whose engine says so itself */
++bool D3D11_UpscalerFullRange(const struct d3d11_scaler *, const video_format_t *source); /* the R'G'B' of its texture */
++/* PushMPC: pushcore's upscaler (the anime upscaler on drawn pictures) drawn into the scaler's output, the scaler for any
++ * picture it misses; mode: 0 Auto (only on measured animation), 1 Anime (every picture) */
++bool D3D11_UpscalerAddPushcore(vlc_object_t *, struct d3d11_scaler *, d3d11_device_t *, const video_format_t *source,
++                               vlc_fourcc_t chroma, unsigned display_width, unsigned display_height, HWND, int mode);
++void D3D11_UpscalerFilm(struct d3d11_scaler *); /* PushMPC: the next film in the same output, of the same colours; outside the context lock */
++void D3D11_UpscalerFeed(vlc_object_t *, struct d3d11_scaler *, const video_format_t *source, picture_sys_t *, mtime_t date); /* source: what is shown now, cropped or not */
+ struct picture_sys_t *D3D11_UpscalerGetOutput(struct d3d11_scaler *);
+ void D3D11_UpscalerGetSRV(const struct d3d11_scaler *, ID3D11ShaderResourceView *SRV[D3D11_MAX_SHADER_VIEW]);
+ void D3D11_UpscalerGetSize(const struct d3d11_scaler *, unsigned *i_width, unsigned *i_height);
+--- a/modules/video_output/win32/d3d11_shaders.c
++++ b/modules/video_output/win32/d3d11_shaders.c
+@@ -37,9 +37,12 @@
+ #include <d3d11.h>
+ 
+ #include "d3d11_shaders.h"
++#include "pm_shaders_d3d11.h" /* PushMPC */
+ 
+ #if !VLC_WINSTORE_APP
+-# define D3DCompile(args...)                    hd3d->OurD3DCompile(args)
++# define PM_D3DCOMPILE                          hd3d->OurD3DCompile
++#else
++# define PM_D3DCOMPILE                          D3DCompile
+ #endif
+ 
+ #define ST2084_PQ_CONSTANTS  "const float ST2084_m1 = 2610.0 / (4096.0 * 4);\n\
+@@ -51,7 +54,7 @@
+ #define STRINGIZE2(s) #s
+ #define STRINGIZE(s) STRINGIZE2(s)
+ 
+-static const char* globPixelShaderDefault = "\
++static const char* globPixelShaderDefault = "%s\n\
+   cbuffer PS_CONSTANT_BUFFER : register(b0)\n\
+   {\n\
+     float Opacity;\n\
+@@ -105,7 +108,7 @@
+       %s;\n\
+   }\n\
+   \n\
+-  inline float4 toneMapping(float4 rgb) {\n\
++  inline float4 toneMapping(float4 rgb, float4 at) {\n\
+       %s;\n\
+   }\n\
+   \n\
+@@ -132,7 +135,7 @@
+     float4 rgb = rgba; rgb.a = 0;\n\
+     rgb = sourceToLinear(rgb);\n\
+     rgb = transformPrimaries(rgb);\n\
+-    rgb = toneMapping(rgb);\n\
++    rgb = toneMapping(rgb, In.Position);\n\
+     rgb = linearToDisplay(rgb);\n\
+     rgb = adjustRange(rgb);\n\
+     return float4(rgb.rgb, saturate(opacity));\n\
+@@ -270,7 +273,9 @@
+ 
+     video_transfer_func_t src_transfer;
+ 
+-    if (transfer != display->colorspace->transfer)
++    if (display->pm_curve != NULL) /* PushMPC: the curve decodes, maps and encodes by itself */
++        psz_tone_mapping = "return float4(PmCurve(rgb.rgb, at.xy, LuminanceScale), 0)";
++    else if (transfer != display->colorspace->transfer)
+     {
+         /* we need to go in linear mode */
+         switch (transfer)
+@@ -355,7 +360,7 @@
+         }
+     }
+ 
+-    if (display->colorspace->primaries != primaries)
++    if (display->colorspace->primaries != primaries && display->pm_curve == NULL)
+     {
+         switch (primaries)
+         {
+@@ -448,7 +453,16 @@
+         }
+     }
+ 
+-    char *shader = malloc(strlen(globPixelShaderDefault) + 32 + strlen(psz_sampler) +
++    const char *psz_curve = "";
++    if (display->pm_curve != NULL)
++    {
++        /* PushMPC: the curve takes full range values, so a studio range source is raised before it */
++        psz_curve = display->pm_curve;
++        psz_src_transform = psz_adjust_range;
++        psz_adjust_range = DEFAULT_NOOP;
++    }
++
++    char *shader = malloc(strlen(globPixelShaderDefault) + 32 + strlen(psz_curve) + strlen(psz_sampler) +
+                           strlen(psz_src_transform) + strlen(psz_primaries_transform) + strlen(psz_display_transform) +
+                           strlen(psz_tone_mapping) + strlen(psz_adjust_range));
+     if (!shader)
+@@ -457,7 +471,7 @@
+         free(psz_range);
+         return E_OUTOFMEMORY;
+     }
+-    sprintf(shader, globPixelShaderDefault, legacy_shader ? "" : "Array", psz_src_transform,
++    sprintf(shader, globPixelShaderDefault, psz_curve, legacy_shader ? "" : "Array", psz_src_transform,
+             psz_display_transform, psz_primaries_transform, psz_tone_mapping, psz_adjust_range, psz_sampler);
+     if (var_InheritInteger(o, "verbose") >= 4)
+         msg_Dbg(o, "shader %s", shader);
+@@ -511,9 +525,7 @@
+             target = "vs_4_0_level_9_1";
+     }
+ 
+-    HRESULT hr = D3DCompile(psz_shader, strlen(psz_shader),
+-                            NULL, NULL, NULL, "main", target,
+-                            0, 0, &pShaderBlob, &pErrBlob);
++    HRESULT hr = PM_ShaderOnce((void *)PM_D3DCOMPILE, psz_shader, target, &pShaderBlob, &pErrBlob); /* PushMPC: once for each text, the output is made anew in the film */
+ 
+     if (FAILED(hr)) {
+         char *err = pErrBlob ? ID3D10Blob_GetBufferPointer(pErrBlob) : NULL;
+--- a/modules/video_output/win32/d3d11_shaders.h
++++ b/modules/video_output/win32/d3d11_shaders.h
+@@ -49,6 +49,7 @@
+ typedef struct {
+     const dxgi_color_space   *colorspace;
+     unsigned                 luminance_peak;
++    const char               *pm_curve;        /* PushMPC: HLSL of PmCurve (pm_hdr_d3d11.h): an SDR picture drawn as HDR10; NULL = VLC's own conversion */
+ } display_info_t;
+ 
+ /* structures passed to the pixel shader */
+--- a/modules/video_output/win32/d3d11_quad.c
++++ b/modules/video_output/win32/d3d11_quad.c
+@@ -36,6 +36,7 @@
+ #include <d3d11.h>
+ 
+ #include "d3d11_quad.h"
++#include "pm_yuv_d3d11.h"
+ 
+ #define SPHERE_SLICES 128
+ #define nbLatBands SPHERE_SLICES
+@@ -831,7 +832,9 @@
+     HRESULT hr;
+     const bool RGB_shader = IsRGBShader(quad->formatInfo);
+ 
+-    quad->shaderConstants.LuminanceScale = (float)displayFormat->luminance_peak / GetFormatLuminance(o, fmt);
++    /* PushMPC: with its curve the constant is the extra light: none until the picture's is set (Prepare), never for a subtitle */
++    quad->shaderConstants.LuminanceScale = displayFormat->pm_curve ? 0.f :
++                                           (float)displayFormat->luminance_peak / GetFormatLuminance(o, fmt);
+ 
+     /* pixel shader constant buffer */
+     quad->shaderConstants.Opacity = 1.0;
+@@ -858,35 +861,6 @@
+         goto error;
+     }
+ 
+-    FLOAT itu_black_level = 0.f;
+-    FLOAT itu_achromacy   = 0.f;
+-    if (!RGB_shader)
+-    {
+-        switch (quad->formatInfo->bitsPerChannel)
+-        {
+-        case 8:
+-            /* Rec. ITU-R BT.709-6 §4.6 */
+-            itu_black_level  =              16.f / 255.f;
+-            itu_achromacy    =             128.f / 255.f;
+-            break;
+-        case 10:
+-            /* Rec. ITU-R BT.709-6 §4.6 */
+-            itu_black_level  =              64.f / 1023.f;
+-            itu_achromacy    =             512.f / 1023.f;
+-            break;
+-        case 12:
+-            /* Rec. ITU-R BT.2020-2 Table 5 */
+-            itu_black_level  =               256.f / 4095.f;
+-            itu_achromacy    =              2048.f / 4095.f;
+-            break;
+-        default:
+-            /* unknown bitdepth, use approximation for infinite bit depth */
+-            itu_black_level  =              16.f / 256.f;
+-            itu_achromacy    =             128.f / 256.f;
+-            break;
+-        }
+-    }
+-
+     static const FLOAT IDENTITY_4X4[4 * 4] = {
+         1.f, 0.f, 0.f, 0.f,
+         0.f, 1.f, 0.f, 0.f,
+@@ -894,63 +868,27 @@
+         0.f, 0.f, 0.f, 1.f,
+     };
+ 
+-    /* matrices for studio range */
+-    /* see https://en.wikipedia.org/wiki/YCbCr#ITU-R_BT.601_conversion, in studio range */
+-    static const FLOAT COLORSPACE_BT601_YUV_TO_FULL_RGBA[4*4] = {
+-        1.164383561643836f,                 0.f,  1.596026785714286f, 0.f,
+-        1.164383561643836f, -0.391762290094914f, -0.812967647237771f, 0.f,
+-        1.164383561643836f,  2.017232142857142f,                 0.f, 0.f,
+-                       0.f,                 0.f,                 0.f, 1.f,
+-    };
+-    /* see https://en.wikipedia.org/wiki/YCbCr#ITU-R_BT.709_conversion, in studio range */
+-    static const FLOAT COLORSPACE_BT709_YUV_TO_FULL_RGBA[4*4] = {
+-        1.164383561643836f,                 0.f,  1.792741071428571f, 0.f,
+-        1.164383561643836f, -0.213248614273730f, -0.532909328559444f, 0.f,
+-        1.164383561643836f,  2.112401785714286f,                 0.f, 0.f,
+-                       0.f,                 0.f,                 0.f, 1.f,
+-    };
+-    /* see https://en.wikipedia.org/wiki/YCbCr#ITU-R_BT.2020_conversion, in studio range */
+-    static const FLOAT COLORSPACE_BT2020_YUV_TO_FULL_RGBA[4*4] = {
+-        1.164383561643836f,  0.000000000000f,  1.678674107143f, 0.f,
+-        1.164383561643836f, -0.127007098661f, -0.440987687946f, 0.f,
+-        1.164383561643836f,  2.141772321429f,  0.000000000000f, 0.f,
+-                       0.f,              0.f,              0.f, 1.f,
+-    };
+-
+     PS_COLOR_TRANSFORM colorspace;
+ 
+     memcpy(colorspace.WhitePoint, IDENTITY_4X4, sizeof(colorspace.WhitePoint));
+ 
+-    const FLOAT *ppColorspace;
+-    if (RGB_shader)
+-        ppColorspace = IDENTITY_4X4;
+-    else {
+-        switch (fmt->space){
+-            case COLOR_SPACE_BT709:
+-                ppColorspace = COLORSPACE_BT709_YUV_TO_FULL_RGBA;
+-                break;
+-            case COLOR_SPACE_BT2020:
+-                ppColorspace = COLORSPACE_BT2020_YUV_TO_FULL_RGBA;
+-                break;
+-            case COLOR_SPACE_BT601:
+-                ppColorspace = COLORSPACE_BT601_YUV_TO_FULL_RGBA;
+-                break;
+-            default:
+-            case COLOR_SPACE_UNDEF:
+-                if( fmt->i_height > 576 )
+-                    ppColorspace = COLORSPACE_BT709_YUV_TO_FULL_RGBA;
+-                else
+-                    ppColorspace = COLORSPACE_BT601_YUV_TO_FULL_RGBA;
+-                break;
+-        }
+-        /* all matrices work in studio range and output in full range */
+-        colorspace.WhitePoint[0*4 + 3] = -itu_black_level;
+-        colorspace.WhitePoint[1*4 + 3] = -itu_achromacy;
+-        colorspace.WhitePoint[2*4 + 3] = -itu_achromacy;
++    memcpy(colorspace.Colorspace, IDENTITY_4X4, sizeof(colorspace.Colorspace));
++    if (!RGB_shader)
++    {
++        /* PushMPC: the film's own matrix and range, to full range */
++        const pm_yuv yuv = PM_YuvOf(fmt, quad->formatInfo->bitsPerChannel);
++        const FLOAT to_rgb[3][3] = {
++            { yuv.luma, 0.f,                   yuv.rv * yuv.chroma },
++            { yuv.luma, yuv.gu * yuv.chroma,   yuv.gv * yuv.chroma },
++            { yuv.luma, yuv.bu * yuv.chroma,   0.f                 },
++        };
++        for (size_t i = 0; i < 3; i++)
++            memcpy(&colorspace.Colorspace[i*4], to_rgb[i], sizeof(to_rgb[i]));
++        colorspace.WhitePoint[0*4 + 3] = -yuv.black;
++        colorspace.WhitePoint[1*4 + 3] = -yuv.mid;
++        colorspace.WhitePoint[2*4 + 3] = -yuv.mid;
+     }
+ 
+-    memcpy(colorspace.Colorspace, ppColorspace, sizeof(colorspace.Colorspace));
+-
+     if (fmt->primaries != displayFormat->colorspace->primaries)
+     {
+         GetPrimariesTransform(colorspace.Primaries, fmt->primaries,
+--- a/modules/video_output/win32/events.c
++++ b/modules/video_output/win32/events.c
+@@ -45,6 +45,7 @@
+ #define vout_display_sys_win32_t vout_display_sys_t
+ 
+ #include "common.h"
++#include "../../../../../src/vlc_owned.h"     /* PushMPC: what VLC made goes back to VLC */
+ 
+ /*****************************************************************************
+  * Local prototypes.
+@@ -408,7 +409,7 @@
+ 
+ void EventThreadUpdateTitle( event_thread_t *p_event, const char *psz_fallback )
+ {
+-    char *psz_title = var_InheritString( p_event->vd, "video-title" );
++    char *psz_title = VlcText( p_event->vd, "video-title" );
+     if( !psz_title )
+         psz_title = strdup( psz_fallback );
+     if( !psz_title )

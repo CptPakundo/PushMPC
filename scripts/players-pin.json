@@ -1,0 +1,13 @@
+{
+  "note": "The players' own versions this project builds against or tests with. Each version stands where its build reads it; here is only which page of its maker names the newest (scripts/upstream-check.py). A path before # is from this folder; a file that is not JSON is read as text by pinnedPattern.",
+  "upstream": [
+    {"name": "VLC 3 (sources of the output forks)", "pinned": "../routes/vlc/display/vlc3/fetch-vlc-sources.sh", "pinnedPattern": "\\nver=(?P<v>\\S+)", "feed": "https://download.videolan.org/pub/videolan/vlc/", "form": "text", "pattern": "href=\"(?P<v>3(?:\\.\\d+)+)/\"", "note": "the 3.x line"},
+    {"name": "Kodi 21", "pinned": "../.github/workflows/kodi-addon.yml", "pinnedPattern": "KODI21_TAG: '(?P<v>[^']+)'", "feed": "https://api.github.com/repos/xbmc/xbmc/git/matching-refs/tags/21", "form": "tags", "pattern": "(?P<v>21\\.\\d+(?:(?:a|b|rc)\\d+)?-Omega)"},
+    {"name": "Kodi 22", "pinned": "../.github/workflows/kodi-addon.yml", "pinnedPattern": "KODI22_TAG: '(?P<v>[^']+)'", "feed": "https://api.github.com/repos/xbmc/xbmc/git/matching-refs/tags/22", "form": "tags", "pattern": "(?P<v>22\\.\\d+(?:(?:a|b|rc)\\d+)?-Piers)"},
+    {"name": "mpv", "pinned": "../routes/mpv/pins.json#/mpv/tag", "feed": "https://api.github.com/repos/mpv-player/mpv/releases?per_page=30", "form": "releases", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)"},
+    {"name": "FFmpeg (mpv's)", "pinned": "../routes/mpv/pins.json#/ffmpeg/tag", "pinnedPattern": "n(?P<v>.+)", "feed": "https://api.github.com/repos/FFmpeg/FFmpeg/git/matching-refs/tags/n", "form": "tags", "pattern": "n(?P<v>\\d+(?:\\.\\d+)+)"},
+    {"name": "libplacebo (mpv's)", "pinned": "../routes/mpv/pins.json#/libplacebo/tag", "feed": "https://api.github.com/repos/haasn/libplacebo/git/matching-refs/tags/v", "form": "tags", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)"},
+    {"name": "Vulkan-Headers (mpv's)", "pinned": "../routes/mpv/pins.json#/vulkanHeaders/tag", "pinnedPattern": "vulkan-sdk-(?P<v>.+)", "feed": "https://api.github.com/repos/KhronosGroup/Vulkan-Headers/git/matching-refs/tags/vulkan-sdk-", "form": "tags", "pattern": "vulkan-sdk-(?P<v>\\d+(?:\\.\\d+)+)"},
+    {"name": "Mesa for the Arm tests", "pinned": "../routes/mpv/ci/winarm64-pins.json#/mesa/url", "pinnedPattern": "mesa-(?P<v>\\d+(?:\\.\\d+)+-\\d+)-any", "feed": "https://mirror.msys2.org/mingw/clangarm64/", "form": "text", "pattern": "mingw-w64-clang-aarch64-mesa-(?P<v>\\d+(?:\\.\\d+)+-\\d+)-any\\.pkg\\.tar\\.zst\""}
+  ]
+}

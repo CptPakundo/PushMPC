@@ -103,14 +103,21 @@ class Archive:
         self.handle.close()
 
 
-def extract(archive: Path, patterns: list[str], dest: Path, flatten: bool = True, strip: str | None = None) -> list[str]:
+def extract(archive: Path, patterns: list[str], dest: Path, flatten: bool = True, strip: str | None = None,
+            keep_dirs: list[str] | None = None) -> list[str]:
+    """keep_dirs (the pin's keepDirs): a flattened member whose folder is named there keeps that one folder
+    (onnxruntime-ep-webgpu 0.6.0: onnxruntime_ep_webgpu/D3D12/*.dll -> D3D12/, the layout its PyPI description documents)."""
     dest.mkdir(parents=True, exist_ok=True)
     got = []
     a = Archive(archive)
     for name, member, _ in a.members:
         if not any(fnmatch.fnmatch(name, pat) or fnmatch.fnmatch(name, pat.replace("**/", "")) for pat in patterns):
             continue
-        rel = PurePosixPath(name).name if flatten else (name[len(strip):] if strip and name.startswith(strip) else name)
+        p = PurePosixPath(name)
+        if flatten and keep_dirs and len(p.parts) >= 2 and p.parts[-2] in keep_dirs:
+            rel = f"{p.parts[-2]}/{p.name}"
+        else:
+            rel = p.name if flatten else (name[len(strip):] if strip and name.startswith(strip) else name)
         out = dest / rel
         out.parent.mkdir(parents=True, exist_ok=True)
         with a.open(member) as src, out.open("wb") as dst:
@@ -155,7 +162,7 @@ def soname_links(dest: Path, files: list[str]) -> list[str]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pin", required=True)
-    ap.add_argument("--platform", required=True, help="win-x64, win-arm64, linux-x64, linux-arm64, osx-arm64, osx-x64")
+    ap.add_argument("--platform", required=True, help="win-x64, win-arm64, linux-x64, linux-arm64, osx-arm64")
     ap.add_argument("--out", required=True)
     ap.add_argument("--cache")
     ap.add_argument("--flavors", default="core")
@@ -183,15 +190,8 @@ def main() -> int:
             print(f"skip    ort/{flavor}: no {plat} build")
             continue
         dest = out / "ort" / flavor
-        version, alg = entry["version"], "sha256"
-        if isinstance(spec, dict):
-            # a platform with its own package: its own version (osx-x64: the last x86_64 macOS build), its own hash
-            # (sha512 when that is what nuget.org publishes for the package) and size
-            version = spec.get("version", version)
-            alg = "sha512" if spec.get("sha512") else "sha256"
-            arc, digest = download(spec["url"], spec.get(alg), cache, a.allow_unpinned, alg)
-            if spec.get("size") and arc.stat().st_size != spec["size"]:
-                raise SystemExit(f"::error::{arc.name}: {arc.stat().st_size} bytes, the pin says {spec['size']}")
+        if isinstance(spec, dict):   # a platform with a package of its own
+            arc, digest = download(spec["url"], spec.get("sha256"), cache, a.allow_unpinned)
             pattern = [spec["extract"]]
         else:
             arc, digest = download(entry["url"], entry.get("sha256"), cache, a.allow_unpinned)
@@ -210,9 +210,6 @@ def main() -> int:
         headers = spec.get("headers") if isinstance(spec, dict) else entry.get("headers")
         if a.headers and headers:
             extract(arc, [headers], dest / "include")
-        elif a.headers and isinstance(spec, dict) and spec.get("headersFrom") == "nupkg":
-            harc, _ = download(entry["url"], entry.get("sha256"), cache, a.allow_unpinned)
-            extract(harc, [entry["headers"]], dest / "include")
         if flavor == "directml":
             rt = pin["onnxruntime"]["directmlRuntime"]
             rarc, rdig = download(rt["url"], rt["sha256"], cache, a.allow_unpinned)
@@ -220,8 +217,8 @@ def main() -> int:
             licence_files(rarc, dest)
             if a.headers:
                 extract(rarc, ["include/*.h"], dest / "include")
-        record["ort"][flavor] = {"version": version, alg: digest, "files": files}
-        print(f"ok      ort/{flavor} {version}: {', '.join(files)}")
+        record["ort"][flavor] = {"version": entry["version"], "sha256": digest, "files": files}
+        print(f"ok      ort/{flavor} {entry['version']}: {', '.join(files)}")
 
     for ep in [e for e in a.eps.split(",") if e]:
         entry = pin["eps"].get(ep)
@@ -235,7 +232,7 @@ def main() -> int:
         if a.list:
             list_archive(arc)
         dest = out / "eps" / ep
-        files = extract(arc, spec.get("extract", entry["extract"]), dest)
+        files = extract(arc, spec.get("extract", entry["extract"]), dest, keep_dirs=spec.get("keepDirs"))
         files += soname_links(dest, files)
         # the pin's patterns in priority order (pattern first, then file): in file order a dependency fitting a later
         # pattern wins (onnxruntime-qnn 2.8.0: QnnHtpPrepare.dll fitted *qnn*ep*, CI run 45940733396)

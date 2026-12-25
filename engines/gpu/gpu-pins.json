@@ -1,0 +1,36 @@
+{
+  "note": "Pins of the portable GPU engine (engines/gpu). Vulkan-Headers and volk are fetched by CMake at configure time when -DPMVS_FETCH_GPU_DEPS=ON (CI); glslang compiles the shaders on CI (the SPIR-V in engines/gpu/spv is what it made, checked in for builds without glslang); MoltenVK is the Vulkan driver of the macOS CI job (users get it from Homebrew's molten-vk). Licences: Apache-2.0 / MIT (Vulkan-Headers), MIT (volk, NIS, FidelityFX), Apache-2.0 (MoltenVK), BSD-3 / Apache-2.0 (glslang, a build tool only); all GPL-3.0 compatible.",
+  "vulkanHeaders": { "repository": "KhronosGroup/Vulkan-Headers", "tag": "vulkan-sdk-1.4.363.0", "commit": "6802bb4733b63ed5efd3adb308a6c885ef180ea1", "url": "https://github.com/KhronosGroup/Vulkan-Headers/archive/6802bb4733b63ed5efd3adb308a6c885ef180ea1.tar.gz", "sha256": "9044fbb356160e43201dc2094acb44c8a906722a63a35f48fc0f051579db9bb6" },
+  "volk": { "repository": "zeux/volk", "tag": "vulkan-sdk-1.4.363.0", "commit": "54fc0d7a72887cbfc5b030d26897b2b40ac53fb8", "url": "https://github.com/zeux/volk/archive/54fc0d7a72887cbfc5b030d26897b2b40ac53fb8.tar.gz", "sha256": "4944450dc3943871a28ce993eaf995309eb29e7000e091309968dba4cd321648" },
+  "glslang": {
+    "version": "16.6.0",
+    "linux": { "url": "https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-linux-x86_64-release.tar.gz", "sha256": "2c34071f56ecf39d16233294d3739cf43f981fd39080f2fd9dccb782101191ce" },
+    "macos": { "url": "https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-macos-universal-release.tar.gz", "sha256": "4f8c05f2888a73ed0b7b274bc524af9130e09ae94b43c0f3f9ed83cfae852834" },
+    "windows": { "url": "https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-windows-x86_64-release.zip", "sha256": "82bf434e69b9bb4829de7e2b4bc2c5e7a7861e53d66cf75e5cc70f5f694a8d9b" },
+    "flags": "-V --target-env vulkan1.2"
+  },
+  "moltenvk": { "version": "v1.4.2", "url": "https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar", "sha256": "f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e" },
+  "ffmpegVmaf": { "what": "BtbN static ffmpeg (GPL, with libvmaf) for the CI benchmark's VMAF only; never shipped", "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n8.1.3-27-g8dca1586f4-linux64-gpl-8.1.tar.xz", "sha256": "41e9c565594c390622cf968d82fa4135d9e9a11d06c1515644288cbc844e3380" },
+  "mesaWindows": { "what": "Mesa lavapipe for Windows (pal1000/mesa-dist-win, MIT): the Vulkan driver of the Windows CI job (ICD registered in the runner's HKLM); never shipped", "version": "26.2.4", "url": "https://github.com/pal1000/mesa-dist-win/releases/download/26.2.4/mesa3d-26.2.4-release-msvc.7z", "sha256": "351fc8c8b695878ffb3eaa044b3ead08672a48b1a045e3c3e3975811df0f6695" },
+  "cutset": {
+    "what": "CC-BY films for the cut-guard test set (routes/vapoursynth/tests/ci/cutset.py, CI only; fetched on the runner, never committed)",
+    "films": {
+      "tos": { "title": "Tears of Steel (Blender Foundation, CC-BY 3.0), 720p", "url": "https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov", "bytes": 372178639 },
+      "sintel": { "title": "Sintel (Blender Foundation, CC-BY 3.0), 1080p", "url": "https://download.blender.org/demo/movies/Sintel.2010.1080p.mkv", "bytes": 1172428172 },
+      "bbb": { "title": "Big Buck Bunny 60 fps (Blender Foundation, CC-BY 3.0), 1080p", "url": "http://distribution.bbb3d.renderfarming.net/video/mp4/bbb_sunflower_1080p_60fps_normal.mp4", "bytes": 0 }
+    },
+    "transnetv2": { "repository": "soCzech/TransNetV2", "commit": "85cef72af9a916bdfd7cc94a670c9cdfbf12d1ed", "license": "MIT" },
+    "pip": "scenedetect==0.6.7 opencv-python-headless==4.10.0.84 tensorflow-cpu==2.17.1 ffmpeg-python==0.2.0"
+  },
+  "lavapipe": { "how": "Mesa's mesa-vulkan-drivers from the ubuntu-24.04 runner's apt (the version is logged by the job)" },
+  "nis": { "version": "1.0.3", "commit": "35e13ba316c98eeecf16f37eae70ce88019911f6", "where": "routes/vapoursynth/third_party/nis (from PushFPS v4.5.3 third_party/nis)" },
+  "fidelityfxFsr1": { "version": "FidelityFX SDK 1.1.4, FSR1 1.2.0", "where": "routes/vapoursynth/third_party/fidelityfx-fsr1" },
+  "upstream": [
+    {"name": "Vulkan-Headers", "pinned": "/vulkanHeaders/tag", "pinnedPattern": "vulkan-sdk-(?P<v>.+)", "feed": "https://api.github.com/repos/KhronosGroup/Vulkan-Headers/git/matching-refs/tags/vulkan-sdk-", "form": "tags", "pattern": "vulkan-sdk-(?P<v>\\d+(?:\\.\\d+)+)"},
+    {"name": "volk", "pinned": "/volk/tag", "pinnedPattern": "vulkan-sdk-(?P<v>.+)", "feed": "https://api.github.com/repos/zeux/volk/git/matching-refs/tags/vulkan-sdk-", "form": "tags", "pattern": "vulkan-sdk-(?P<v>\\d+(?:\\.\\d+)+)"},
+    {"name": "glslang (build tool)", "pinned": "/glslang/version", "feed": "https://api.github.com/repos/KhronosGroup/glslang/releases?per_page=30", "form": "releases", "pattern": "v?(?P<v>\\d+(?:\\.\\d+)+)", "hold": "16.7.0 gives the same SPIR-V words as 16.6.0 for all 21 headers (measured 2026-12-25); the version stands in the first line of each checked-in header, so it moves together with engines/gpu/spv and routes/capture/spv in one commit"},
+    {"name": "MoltenVK (macOS test)", "pinned": "/moltenvk/version", "feed": "https://api.github.com/repos/KhronosGroup/MoltenVK/releases?per_page=30", "form": "releases", "pattern": "v?(?P<v>\\d+(?:\\.\\d+)+)"},
+    {"name": "Mesa lavapipe for Windows (test)", "pinned": "/mesaWindows/version", "feed": "https://api.github.com/repos/pal1000/mesa-dist-win/releases?per_page=30", "form": "releases", "pattern": "v?(?P<v>\\d+(?:\\.\\d+)+)", "hold": "26.3.3 starts on Windows (vulkaninfo, 2026-12-25); it moves when the Windows GPU test that uses it is green again, so that one thing changes at a time"},
+    {"name": "FFmpeg with VMAF, the test films and their tools", "none": "used by one measuring job alone, each fixed by hash or version"}
+  ]
+}

@@ -20,9 +20,27 @@ class Pushmpc < Formula
   license "GPL-3.0-or-later"
   head "https://github.com/CptPakundo/PushMPC.git", branch: "main"
 
+  # an Intel Mac is refused before Homebrew fetches or compiles anything (it has no ready packages for these Macs any
+  # more, so all of mpv would be compiled first). Declared for them alone (on_intel below): nobody else meets it.
+  # setup.sh says the same words (its tests compare)
+  class AppleChipRequirement < Requirement
+    fatal true
+    satisfy(build_env: false) { false }
+
+    def message
+      if Hardware::CPU.in_rosetta2?
+        return "This is Homebrew for Intel Macs, translated on an Apple chip: PushMPC needs Homebrew for Apple's " \
+               "chips, from https://brew.sh in a Terminal that isn't opened with Rosetta"
+      end
+
+      "PushMPC needs a Mac with one of Apple's chips (M1 or newer); for an Intel Mac there is its upscaling plug-in " \
+        "for IINA, the .iinaplgz file at https://github.com/CptPakundo/PushMPC/releases/latest"
+    end
+  end
+
   # the FFmpeg majors Homebrew bottles besides its ffmpeg, for the IINA bridge's extra builds: only the names this
-  # Homebrew knows (a Homebrew from before ffmpeg@8, whose ffmpeg was 8, had none: apple run 45971462911 on
-  # macos-15-intel; a later one may drop ffmpeg@4). Its own ffmpeg covers the newest major either way.
+  # Homebrew knows (a Homebrew from before ffmpeg@8, whose ffmpeg was 8, had none: apple run 45971462911; a later one
+  # may drop ffmpeg@4). Its own ffmpeg covers the newest major either way.
   IINA_FFMPEG_EXTRA = %w[ffmpeg@4 ffmpeg@6 ffmpeg@7 ffmpeg@8].select do |f|
     Formulary.factory(f)
     true
@@ -39,9 +57,12 @@ class Pushmpc < Formula
   depends_on "onnxruntime"
   depends_on "vapoursynth"
   # capture mode on macOS (pushmpc-capture: QuickTime Player, Infuse, browsers): its shaders, and Vulkan on Metal;
-  # the portable GPU engine's Vulkan driver (Apple silicon and Intel Macs): the engine finds Homebrew's
+  # the portable GPU engine's Vulkan driver: the engine finds Homebrew's
   # libMoltenVK.dylib by itself
   on_macos do
+    on_intel do
+      depends_on AppleChipRequirement
+    end
     # the IINA bridge for apps that bundle an older FFmpeg (Stremio 5.1: FFmpeg 7): headers only, at build time; the
     # versioned FFmpeg formulae this Homebrew knows (IINA_FFMPEG_EXTRA), one line each (an on_macos block takes no
     # loop)
@@ -55,7 +76,7 @@ class Pushmpc < Formula
     # (one on_macos block per formula, before the resources: the Mac-only archives sit here too; update-formula.py
     # replaces or removes each part between its >>> / <<< markers)
     # >>> plex-mac
-    # PushMPC for Plex for Mac / Plex HTPC (mpv-native.yml builds it, release.yml attaches it): the universal proxy
+    # PushMPC for Plex for Mac / Plex HTPC (mpv.yml builds it, release.yml attaches it): the universal proxy
     # libavfilter.8.dylib, the vf_pushmpc builds, the engines (VideoToolbox, Vulkan on MoltenVK, CPU), the
     # self-test and pushmpc-plex-mac.sh. Kept as the archive (Homebrew does not relocate or re-sign what goes into
     # Plex); pushmpc-setup unpacks it and puts it into the Plex apps. A release without that asset leaves it out
@@ -64,15 +85,6 @@ class Pushmpc < Formula
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
     # <<< plex-mac
-    # >>> kodi-mac
-    # PushMPC for Kodi on the Mac (kodi-addon.yml builds it, release.yml attaches it): the add-on
-    # inputstream.pushmpc (universal, for Kodi 21 and 22) and its installer. Kept as the archive; pushmpc-setup
-    # unpacks it and puts the add-on into Kodi. A release without that asset leaves it out
-    resource "kodi-mac" do
-      url "https://github.com/CptPakundo/PushMPC/releases/download/v0.6.0/pushmpc-kodi-macos-0.6.0.tar.gz"
-      sha256 "0000000000000000000000000000000000000000000000000000000000000000"
-    end
-    # <<< kodi-mac
   end
 
   # pmml's graphs (pmml/scripts/make_graphs.py output, GPL-3.0), a release asset: release.yml builds it; at release
@@ -82,18 +94,32 @@ class Pushmpc < Formula
     sha256 "0000000000000000000000000000000000000000000000000000000000000000"
   end
 
-  # the portable GPU engine (vsplugin/engines/gpu): Vulkan-Headers and volk, the commits
-  # vsplugin/engines/gpu/gpu-pins.json pins
-  resource "vulkan-headers" do
-    url "https://github.com/KhronosGroup/Vulkan-Headers/archive/b5c8f996196ba4aa6d8f97e52b5d3b6e70f7e4e2.tar.gz"
-    sha256 "7937d8ec21785736436d9ff52564db7d55992070b5ac98324472cce6e425a7ba"
-  end
-  resource "volk" do
-    url "https://github.com/zeux/volk/archive/d979819fd03de3a7606d6e23d6ff4968942599da.tar.gz"
-    sha256 "ff6facfca90161325a1f817c08c7edb6f892bd3bf4745449b735d7e13585ec4c"
+  # VFG-EMA frame generation (Experimental on the Mac): its weight table, cut at install from NVIDIA's
+  # frame-generation library in NVIDIA's own nvidia-vfx wheel (scripts/nvidia-vfx-pin.json, linux_x86_64: same file
+  # and SHA-256 as Linux); only the table (about 190 MB) is installed, the library is not
+  resource "nvidia-vfx-wheel" do
+    url "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.2.1.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+    sha256 "ade6f9191d43cf9d94d9e950cc11e38c3a790788f85b4565df8ceb578baf37e8"
   end
 
-  # ArtCNN (MIT, github.com/Artoriuz/ArtCNN), pinned to one commit (vsplugin/models/artcnn.lock.json)
+  # the portable GPU engine (engines/gpu): Vulkan-Headers and volk, the commits
+  # engines/gpu/gpu-pins.json pins
+  resource "vulkan-headers" do
+    url "https://github.com/KhronosGroup/Vulkan-Headers/archive/6802bb4733b63ed5efd3adb308a6c885ef180ea1.tar.gz"
+    sha256 "9044fbb356160e43201dc2094acb44c8a906722a63a35f48fc0f051579db9bb6"
+  end
+  resource "volk" do
+    url "https://github.com/zeux/volk/archive/54fc0d7a72887cbfc5b030d26897b2b40ac53fb8.tar.gz"
+    sha256 "4944450dc3943871a28ce993eaf995309eb29e7000e091309968dba4cd321648"
+  end
+
+  # the settings app's web view library (scripts/app-webview-pin.json; the install below refuses another one)
+  resource "webview" do
+    url "https://github.com/webview/webview/archive/refs/tags/0.12.0.tar.gz"
+    sha256 "e2c8d0bed3fcd13e624074448b7d3b1d0b0d03546a15839f17ee0013f2cba1db"
+  end
+
+  # ArtCNN (MIT, github.com/Artoriuz/ArtCNN), pinned to one commit (routes/vapoursynth/models/artcnn.lock.json)
   resource "artcnn-c4f16-onnx" do
     url "https://raw.githubusercontent.com/Artoriuz/ArtCNN/0837e5326e710f49e2ab0a8d995da0708047442e/ONNX/ArtCNN_C4F16.onnx"
     sha256 "7a6436299b8c757dbb7084ac39a25c310db1941133e73d1ee3e74c8b3bddc1ca"
@@ -129,7 +155,8 @@ class Pushmpc < Formula
     end
     inc = File.join(inc, "vapoursynth") if !inc.empty? && !File.exist?(File.join(inc, "VapourSynth4.h"))
     if inc.empty? || !File.exist?(File.join(inc, "VapourSynth4.h"))
-      hdr = Dir["#{formula_opt_prefix("vapoursynth").realpath}/**/VapourSynth4.h"].first
+      vs_prefix_real = formula_opt_prefix("vapoursynth").realpath
+      hdr = Dir["#{vs_prefix_real}/**/VapourSynth4.h"].first
       odie "VapourSynth4.h not found in the vapoursynth formula" unless hdr
       inc = File.dirname(hdr)
     end
@@ -141,9 +168,10 @@ class Pushmpc < Formula
     # pushmpc-iina-av<libavutil major>.so; a bridge
     # refuses to patch anything when the app's FFmpeg majors differ from its own, so pushmpc-apps-mac.sh picks per app
     bridge = if OS.mac?
+      iina_ffmpeg_includes = IINA_FFMPEG_EXTRA.map { |f| formula_opt_include(f) }.join(";")
       ["-DPUSHMPC_IINA_BRIDGE=ON", "-DFFMPEG_INCLUDE=#{formula_opt_include("ffmpeg")}",
        "-DMPV_INCLUDE=#{formula_opt_include("mpv")}",
-       "-DPUSHMPC_IINA_FFMPEG_INCLUDES=#{IINA_FFMPEG_EXTRA.map { |f| formula_opt_include(f) }.join(";")}"]
+       "-DPUSHMPC_IINA_FFMPEG_INCLUDES=#{iina_ffmpeg_includes}"]
     else
       []
     end
@@ -155,7 +183,7 @@ class Pushmpc < Formula
     resource("vulkan-headers").stage(gpu/"vulkan-headers")
     resource("volk").stage(gpu/"volk")
     gpu_args = ["-DPMVS_GPU=ON", "-DPMVS_VULKAN_HEADERS_DIR=#{gpu}/vulkan-headers", "-DPMVS_VOLK_DIR=#{gpu}/volk"]
-    system "cmake", "-S", "vsplugin", "-B", "build", "-DVAPOURSYNTH_SDK=#{inc}", "-DPUSHMPC_APPLE=#{apple}",
+    system "cmake", "-S", "routes/vapoursynth", "-B", "build", "-DVAPOURSYNTH_SDK=#{inc}", "-DPUSHMPC_APPLE=#{apple}",
            "-DPMML_ORT_INCLUDE=#{ort}", *bridge, *gpu_args, *std_cmake_args
     system "cmake", "--build", "build", "--target", "pushmpc_vs", "--parallel"
     system "cmake", "--build", "build", "--target", "pushmpc_apple", "pushmpc_iina", "--parallel" if OS.mac?
@@ -182,7 +210,8 @@ class Pushmpc < Formula
     # to an app ("PushMPC Capture" in System Settings > Privacy & Security). Its own build folder with the GPU engine.
     if OS.mac?
       # the same pinned Vulkan-Headers and volk as the plugin's GPU engine (staged above)
-      system "cmake", "-S", "vsplugin", "-B", "build-capture", "-DPUSHMPC_APPLE=ON", "-DPMML_ORT_INCLUDE=#{ort}",
+      system "cmake", "-S", "routes/vapoursynth", "-B", "build-capture", "-DPUSHMPC_APPLE=ON",
+             "-DPMML_ORT_INCLUDE=#{ort}",
              "-DPMVS_VULKAN_HEADERS_DIR=#{gpu}/vulkan-headers", "-DPMVS_VOLK_DIR=#{gpu}/volk",
              "-DPMVS_GLSLANG=#{formula_opt_bin("glslang")}/glslangValidator", *std_cmake_args
       system "cmake", "--build", "build-capture", "--target", "pushmpc_capture", "capture_test", "--parallel"
@@ -213,7 +242,7 @@ class Pushmpc < Formula
       # itself, the x86_64 one does not)
       system "codesign", "--force", "--sign", "-", app/"MacOS/pushmpc-vulkan-probe"
       system "codesign", "--force", "--sign", "-", libexec/"PushMPC Capture.app"
-      libexec.install "scripts/pushmpc-capture.sh"
+      libexec.install "scripts/pushmpc-capture.sh", "scripts/pm_names.sh"
       # the app itself must start the capture (macOS asks the starting app for the permission, not the terminal): open
       # starts it as the app; --list / --help / --selftest need no permission and run here
       (bin/"pushmpc-capture").write <<~SH
@@ -223,16 +252,25 @@ class Pushmpc < Formula
         for a in "$@"; do case $a in --list|--help|-h|--selftest|--no-present) exec "$exe" "$@" ;; esac; done
         exec open -W -n -a "#{opt_libexec}/PushMPC Capture.app" --args "$@"
       SH
+      # the settings app: its own build makes the bundle and signs it ad hoc (app/host/CMakeLists.txt)
+      pin = JSON.parse(File.read("scripts/app-webview-pin.json"))["webview"]["sha256"]
+      odie "resource webview is not the pinned one" if resource("webview").checksum.hexdigest != pin
+      resource("webview").stage(buildpath/"webview")
+      system "cmake", "-S", "app/host", "-B", "build-app", "-DPM_APP_VERSION=#{version}",
+             "-DFETCHCONTENT_SOURCE_DIR_WEBVIEW=#{buildpath}/webview", "-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3",
+             "-DFETCHCONTENT_FULLY_DISCONNECTED=ON", *std_cmake_args
+      system "cmake", "--build", "build-app", "--parallel"
+      prefix.install Dir["build-app/bin/*.app"]
     end
 
     # VapourSynth autoloads plugins from <site-packages>/vapoursynth/plugins (Homebrew links it into its prefix)
-    plugin = Dir["vsplugin/bin/pushmpc_vs.*"].reject { |f| f.end_with?(".pdb") }.first
+    plugin = Dir["routes/vapoursynth/bin/pushmpc_vs.*"].reject { |f| f.end_with?(".pdb") }.first
     (prefix/vs_site_packages/"vapoursynth/plugins").install plugin
     # macOS: MoltenVK's first instance runs in this helper before the plugin uses Vulkan (Metal can abort a process
     # inside vkCreateInstance on some GPUs; mac_vk_probe.h); it must sit next to the plugin
-    probe = "vsplugin/bin/pushmpc-vulkan-probe"
+    probe = "routes/vapoursynth/bin/pushmpc-vulkan-probe"
     (prefix/vs_site_packages/"vapoursynth/plugins").install probe if OS.mac? && File.exist?(probe)
-    pkgshare.install "vsplugin/scripts/pushmpc.vpy"
+    pkgshare.install "routes/vapoursynth/scripts/pushmpc.vpy"
     # pushmpc.lua adds the filter at run time (the mpv.conf block names it, next to pushmpc.vpy)
     pkgshare.install "integrations/mpv/pushmpc.lua"
     pkgshare.install "build-content/pushmpc-content" # next to pushmpc.lua (it looks there)
@@ -244,26 +282,31 @@ class Pushmpc < Formula
       # packed again as it came (an archive in the keg is neither relocated nor re-signed by Homebrew)
       resource("plex-mac").stage { system "tar", "-czf", pkgshare/"plex-mac/pushmpc-plex-mac.tar.gz", "." }
     end
-    if OS.mac? && resources.any? { |r| r.name == "kodi-mac" }
-      (pkgshare/"kodi-mac").mkpath
-      resource("kodi-mac").stage { system "tar", "-czf", pkgshare/"kodi-mac/pushmpc-kodi-mac.tar.gz", "." }
-    end
     resource("pmml-graphs").stage { (pkgshare/"pmml/graphs").install Dir["*.onnx", "**/*.onnx"].uniq }
-    (pkgshare/"pmml").install "scripts/ml-runtime-pin.json"
-    libexec.install "packaging/homebrew/pmml-models.py"
+    (pkgshare/"pmml").install "scripts/runtime-pins.json"
+    libexec.install "pmml/scripts/pmml-models.py"
+    # VFG-EMA's weight table (Experimental): packaging/homebrew/vfg-table.py makes the same cut as pmml_cli
+    # vfg-weights --extract; pushmpc-setup links it into the pmml models folder, where pmml looks first
+    vfg_py = formula_opt_bin(vs_python)/"python#{vs_python.delete_prefix("python@")}"
+    resource("nvidia-vfx-wheel").stage do
+      # Homebrew stages a .whl as is (copied, not unpacked): take only the library out of it first
+      vfg_lib = "nvvfx/libs/libnvVFXVideoFrameGeneration.so"
+      system "/usr/bin/unzip", "-q", "-o", Dir["*.whl"].first, vfg_lib unless File.exist?(vfg_lib)
+      system vfg_py, "-I", buildpath/"packaging/homebrew/vfg-table.py", vfg_lib, pkgshare/"pmml/models/fgxema32.table"
+    end
 
     # ArtCNN (MIT): the pinned ONNX files become the Metal engine's .pmnn weights (next to the plugin, where the
     # apple backend looks first) and fragment-shader GLSL (OpenGL-only renderers); the upstream compute GLSL is used
-    # by the gpu-next / Vulkan profile below. vsplugin/models/artcnn.lock.json has the same pins.
+    # by the gpu-next / Vulkan profile below. routes/vapoursynth/models/artcnn.lock.json has the same pins.
     py = formula_opt_bin(vs_python)/"python#{vs_python.delete_prefix("python@")}"
     models = prefix/vs_site_packages/"vapoursynth/plugins/pushmpc-models"
     models.mkpath
     (pkgshare/"shaders").mkpath
     %w[C4F16 C4F32].each do |m|
       resource("artcnn-#{m.downcase}-onnx").stage do
-        system py, "-I", buildpath/"vsplugin/tools/artcnn_tool.py", "pmnn", "ArtCNN_#{m}.onnx",
+        system py, "-I", buildpath/"routes/vapoursynth/tools/artcnn_tool.py", "pmnn", "ArtCNN_#{m}.onnx",
                models/"ArtCNN_#{m}.pmnn"
-        system py, "-I", buildpath/"vsplugin/tools/artcnn_tool.py", "glsl", "ArtCNN_#{m}.onnx",
+        system py, "-I", buildpath/"routes/vapoursynth/tools/artcnn_tool.py", "glsl", "ArtCNN_#{m}.onnx",
                pkgshare/"shaders/ArtCNN_#{m}_fragment.glsl", "--name", "ArtCNN #{m}"
       end
       resource("artcnn-#{m.downcase}-glsl").stage { (pkgshare/"shaders").install "ArtCNN_#{m}.glsl" }
@@ -296,8 +339,15 @@ class Pushmpc < Formula
     vs_real = formula_opt_prefix("vapoursynth").realpath
     # VapourSynth R7x+ names it libvsscript (mpv tries libvsscript first, then libvapoursynth-script)
     vsscript = Dir["#{vs_real}/**/lib{vsscript,vapoursynth-script}.{dylib,so}"].min_by(&:length)
-    opoo "no VSScript library in vapoursynth: #{Dir["#{vs_real}/**/*.{dylib,so}"].join(", ")}" unless vsscript
-    vsscript_opt = vsscript ? formula_opt_prefix("vapoursynth")/Pathname(vsscript).relative_path_from(vs_real) : ""
+    unless vsscript
+      vs_libs = Dir["#{vs_real}/**/*.{dylib,so}"].join(", ")
+      opoo "no VSScript library in vapoursynth: #{vs_libs}"
+    end
+    vsscript_opt = if vsscript
+      formula_opt_prefix("vapoursynth")/Pathname(vsscript).relative_path_from(vs_real)
+    else
+      ""
+    end
     ohai "VSScript library: #{vsscript_opt}"
     (pkgshare/"mpv/pushmpc-vsscript.lua").write <<~LUA
       -- PushMPC (Homebrew): tells mpv's vf=vapoursynth where Homebrew's VSScript library is. Inert when PushMPC or
@@ -328,7 +378,8 @@ class Pushmpc < Formula
       #              uninstall takes it out again
       #   Plex       on macOS, install also puts PushMPC into Plex for Mac / Plex HTPC when they are in /Applications
       #              (pushmpc-plex-mac.sh: Plex's original library backed up, a self-test with Plex's own player, a
-      #              LaunchAgent that re-applies it after Plex updates); uninstall gives Plex back exactly
+      #              re-check that puts it back after a Plex update when a PushMPC player starts; no LaunchAgent);
+      #              uninstall gives Plex back exactly
       #   IINA, VLC  on macOS, install also sets up IINA (the PushMPC plugin and the bridge into IINA's own player) and VLC
       #              (frame generation and FSR upscaling) when they are installed, each with a self-test; neither app
       #              is modified, and uninstall takes both out again
@@ -344,19 +395,24 @@ class Pushmpc < Formula
         if [ "$a" = --no-artcnn ]; then artcnn=0; elif [ "$a" = --no-pmml ]; then pmml=0; else set -- "$@" "$a"; fi
       done
       data=${XDG_DATA_HOME:-$HOME/.local/share}; pm="$data/pushmpc/pmml"
+      drop_pmml() { rm -rf "$pm/ort" "$pm/models" "$pm/graphs" "$pm/.pushmpc-setup"; rmdir "$pm" 2>/dev/null || true; }   # ours only: the content model there is setup.sh's
       if [ "$action" = install ] && [ "$pmml" = 1 ]; then
         mkdir -p "$pm/ort/core" "$pm/models"
         ln -sf "#{formula_opt_lib("onnxruntime")}/libonnxruntime.dylib" "$pm/ort/core/libonnxruntime.dylib"
         rm -rf "$pm/graphs"; ln -s "#{opt_pkgshare}/pmml/graphs" "$pm/graphs"
-        if "#{formula_opt_bin(vs_python)}/python#{vs_python.delete_prefix("python@")}" -I "#{opt_libexec}/pmml-models.py" "$pm/models" "#{opt_pkgshare}/pmml/ml-runtime-pin.json" "$data/pushmpc/pmml-download"; then
+        if "#{formula_opt_bin(vs_python)}/python#{vs_python.delete_prefix("python@")}" -I "#{opt_libexec}/pmml-models.py" "$pm/models" "#{opt_pkgshare}/pmml/runtime-pins.json" "$data/pushmpc/pmml-download"; then
           echo "PushFlow for the ml backend: $pm"; : > "$pm/.pushmpc-setup"
+          if [ -f "#{opt_pkgshare}/pmml/models/fgxema32.table" ]; then
+            ln -sf "#{opt_pkgshare}/pmml/models/fgxema32.table" "$pm/models/fgxema32.table"
+            echo "VFG-EMA frame generation (Experimental): weights linked into $pm/models"
+          fi
         else
-          echo "PushFlow's models could not be fetched: the ml backend stays off (run pushmpc-setup install again later)"; rm -rf "$pm"
+          echo "PushFlow's models could not be fetched: the ml backend stays off (run pushmpc-setup install again later)"; drop_pmml
         fi
         rm -rf "$data/pushmpc/pmml-download"
       fi
       # Stremio, Jellyfin Desktop and the Jellyfin / Plex MPV shims on macOS (pushmpc-apps-mac.sh in the Mac bundle): the
-      # bridge inside the apps' own player (a small stand-in libmpv in the app, self-tested; a LaunchAgent puts it back
+      # bridge inside the apps' own player (a small stand-in libmpv in the app, self-tested; a re-check when a PushMPC player starts puts it back
       # after an app update), the shims switched to Homebrew's mpv with the PushMPC block beside their conf.json
       appsdir="$data/pushmpc/plex-mac"; appstgz="#{opt_pkgshare}/plex-mac/pushmpc-plex-mac.tar.gz"
       if [ "$(uname -s)" = Darwin ]; then
@@ -365,7 +421,7 @@ class Pushmpc < Formula
         fi
         if [ -f "$appsdir/pushmpc-apps-mac.sh" ]; then
           ax=''; [ "$artcnn" = 0 ] || ax="include=\\"#{opt_pkgshare}/mpv/pushmpc-artcnn.conf\\""
-          ag=''; [ "$action" != install ] || ag=--agent
+          ag=''   # no LaunchAgent (nothing runs without an open PushMPC player): install removes one left by an earlier build
           aout=$(/bin/sh "$appsdir/pushmpc-apps-mac.sh" "$action" --from "$appsdir" --bridge "#{opt_lib}/pushmpc/pushmpc-iina.so" \\
             --mpv "#{formula_opt_bin("mpv")}/mpv" --integration "#{opt_libexec}/mpv-integration.sh" --vpy "#{opt_pkgshare}/pushmpc.vpy" \\
             --vsscript "#{HOMEBREW_PREFIX}/etc/mpv/scripts/pushmpc-vsscript.lua" ${ax:+--extra "$ax"} $ag 2>&1); arc=$?
@@ -375,27 +431,35 @@ class Pushmpc < Formula
         fi
       fi
       if [ "$action" = uninstall ] && [ -f "$pm/.pushmpc-setup" ]; then
-        rm -rf "$pm"; rmdir "$data/pushmpc" "$data" 2>/dev/null || true; echo "PushFlow for the ml backend removed"
+        drop_pmml; rmdir "$data/pushmpc" "$data" 2>/dev/null || true; echo "PushFlow for the ml backend removed"
       fi
       # The Mac bundle (resource plex-mac, unpacked into $data/pushmpc/plex-mac): Plex for Mac / Plex HTPC (the proxy
-      # libavfilter in the app, pushmpc-plex-mac.sh, with a LaunchAgent that puts it back after a Plex update), and IINA and
-      # VLC (pushmpc-mac-players.sh: the IINA plugin and bridge, the VLC module with FSR; neither app is modified)
+      # libavfilter in the app, pushmpc-plex-mac.sh, put back after a Plex update when a PushMPC player starts), and IINA and
+      # VLC (pushmpc-mac-players.sh: the IINA plugin and bridge, the VLC module with FSR; neither app is modified), and Kodi
+      # (the bundle's own setup.sh: the add-on inputstream.pushmpc for Kodi 21 or 22)
       plextgz="#{opt_pkgshare}/plex-mac/pushmpc-plex-mac.tar.gz"; plexdir="$data/pushmpc/plex-mac"
       bridge="#{opt_lib}/pushmpc/pushmpc-iina.so"
       has_plex() { [ -d /Applications/Plex.app ] || [ -d "/Applications/Plex HTPC.app" ]; }
       has_players() { [ -d /Applications/IINA.app ] || [ -d "$HOME/Applications/IINA.app" ] || [ -d /Applications/VLC.app ] || [ -d "$HOME/Applications/VLC.app" ]; }
+      # (started by setup.sh itself, its brew-setup part: Kodi is a part of its own there)
+      has_kodi() { [ -z "${PUSHMPC_PART_OPTS+x}" ] && { [ -d /Applications/Kodi.app ] || [ -d "$HOME/Library/Application Support/Kodi" ]; }; }
       if [ "$(uname -s)" = Darwin ]; then
         case $action in
           install)
-            if [ -f "$plextgz" ] && { has_plex || has_players; }; then
+            if [ -f "$plextgz" ] && { has_plex || has_players || has_kodi; }; then
               if rm -rf "$plexdir.new" && mkdir -p "$plexdir.new" && tar -xzf "$plextgz" -C "$plexdir.new" && rm -rf "$plexdir" && mv "$plexdir.new" "$plexdir"; then
+                # this copy is Homebrew's: its parts' own update leaves it alone (logic/components/own_parts.h)
+                if [ -f "$plexdir/bundle.json" ]; then sed 's/^{/{"owner": "Homebrew", /' "$plexdir/bundle.json" > "$plexdir/bundle.new" && mv "$plexdir/bundle.new" "$plexdir/bundle.json"; fi
                 if has_plex; then
                   echo "Plex for Mac:"
-                  /bin/sh "$plexdir/pushmpc-plex-mac.sh" install --from "$plexdir" --agent || echo "  Plex: not set up (see above); the rest of PushMPC is"
+                  /bin/sh "$plexdir/pushmpc-plex-mac.sh" install --from "$plexdir" || echo "  Plex: not set up (see above); the rest of PushMPC is"
                 fi
                 if has_players && [ -f "$plexdir/pushmpc-mac-players.sh" ]; then
                   echo "IINA and VLC:"
                   /bin/sh "$plexdir/pushmpc-mac-players.sh" install --from "$plexdir" --bridge "$bridge" | sed 's/^/  /'
+                fi
+                if has_kodi && [ -f "$plexdir/setup.sh" ]; then
+                  /bin/sh "$plexdir/setup.sh" only kodi-addon || echo "  Kodi: not set up (see above); the rest of PushMPC is"
                 fi
                 # the image model's runtime for IINA / VLC (pinned ONNX Runtime + the content model into
                 # ~/Library/Application Support/PushMPC/pmml; without it the hand-built cues decide); --no-pmml skips it
@@ -409,30 +473,14 @@ class Pushmpc < Formula
             if [ -f "$plexdir/pushmpc-plex-mac.sh" ]; then
               if has_plex || [ -d "$HOME/Library/Application Support/PushMPC/plex-native" ]; then echo "Plex for Mac:"; /bin/sh "$plexdir/pushmpc-plex-mac.sh" uninstall; fi
               if [ -f "$plexdir/pushmpc-mac-players.sh" ]; then echo "IINA and VLC:"; /bin/sh "$plexdir/pushmpc-mac-players.sh" uninstall --from "$plexdir" | sed 's/^/  /'; fi
+              [ ! -f "$plexdir/setup.sh" ] || /bin/sh "$plexdir/setup.sh" uninstall --only kodi-addon
+              [ ! -f "$plexdir/setup.sh" ] || /bin/sh "$plexdir/setup.sh" uninstall --pmml | sed 's/^/  /'
               rm -rf "$plexdir"; rmdir "$data/pushmpc" 2>/dev/null
             fi
             rm -rf "$HOME/Library/Application Support/PushMPC/pmml"; rmdir "$HOME/Library/Application Support/PushMPC" 2>/dev/null ;;
           status)
             [ ! -f "$plexdir/pushmpc-plex-mac.sh" ] || /bin/sh "$plexdir/pushmpc-plex-mac.sh" status --from "$plexdir"
             [ ! -f "$plexdir/pushmpc-mac-players.sh" ] || /bin/sh "$plexdir/pushmpc-mac-players.sh" status --from "$plexdir" ;;
-        esac
-      fi
-      # Kodi: the add-on inputstream.pushmpc in Kodi's own player (install.sh from the package, unpacked into
-      # $data/pushmpc/kodi-mac; it picks the Kodi 21 or 22 build and enables the add-on)
-      koditgz="#{opt_pkgshare}/kodi-mac/pushmpc-kodi-mac.tar.gz"; kodidir="$data/pushmpc/kodi-mac"
-      if [ "$(uname -s)" = Darwin ]; then
-        case $action in
-          install)
-            if [ -f "$koditgz" ] && { [ -d /Applications/Kodi.app ] || [ -d "$HOME/Library/Application Support/Kodi" ]; }; then
-              echo "Kodi:"
-              if rm -rf "$kodidir.new" && mkdir -p "$kodidir.new" && tar -xzf "$koditgz" -C "$kodidir.new" && rm -rf "$kodidir" && mv "$kodidir.new" "$kodidir"; then
-                PUSHMPC_KODI_DIR="$kodidir" /bin/sh "$kodidir/install.sh" install || echo "  Kodi: not set up (see above); the rest of PushMPC is"
-              fi
-            fi ;;
-          uninstall)
-            if [ -f "$kodidir/install.sh" ]; then echo "Kodi:"; PUSHMPC_KODI_DIR="$kodidir" /bin/sh "$kodidir/install.sh" uninstall; rm -rf "$kodidir"; rmdir "$data/pushmpc" 2>/dev/null; fi ;;
-          status)
-            [ ! -f "$kodidir/install.sh" ] || PUSHMPC_KODI_DIR="$kodidir" /bin/sh "$kodidir/install.sh" status ;;
         esac
       fi
       script_dir="#{HOMEBREW_PREFIX}/etc/mpv/scripts"
@@ -470,6 +518,13 @@ class Pushmpc < Formula
           echo "VSScript helper: $([ -f "$script_dir/pushmpc-vsscript.lua" ] && echo "$script_dir/pushmpc-vsscript.lua" || echo absent)"
           [ -x "$tool" ] && echo "editing-grade super-resolution model: $("$tool" model-status 2>/dev/null)" ;;
       esac
+      for a in "#{opt_prefix}"/*.app; do   # the settings app, linked where a Mac keeps a user's own apps
+        [ -d "$a" ] || continue; l="$HOME/Applications/$(basename "$a")"
+        case $action in
+          install) mkdir -p "$HOME/Applications"; if [ -L "$l" ] || [ ! -e "$l" ]; then ln -sfn "$a" "$l"; echo "Settings app: $l"; fi ;;
+          uninstall) [ ! -L "$l" ] || rm -f "$l" ;;
+        esac
+      done
       exec /bin/sh "#{opt_libexec}/mpv-integration.sh" "$action" --script "#{opt_pkgshare}/pushmpc.vpy" "$@"
     SH
   end

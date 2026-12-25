@@ -244,6 +244,11 @@ Run 'Install' $r @{ RuntimeOnPath = $true } | Out-Null
 Check ([IO.File]::ReadAllText("$r\user-path.txt") -eq "C:\Tools;C:\Other;$r\AppData\Local\PushMPC\vapoursynth") 'runtime appended after a trailing separator'
 Run 'Uninstall' $r | Out-Null
 Check ([IO.File]::ReadAllText("$r\user-path.txt") -eq 'C:\Tools;C:\Other;') 'user PATH restored exactly, trailing separator kept'
+Run 'Install' $r @{ RuntimeOnPath = $true } | Out-Null
+Run 'Install' $r @{ RuntimeOnPath = $true; PartsDir = "$r\Own" } | Out-Null
+Check ([IO.File]::ReadAllText("$r\user-path.txt") -eq "C:\Tools;C:\Other;$r\Own\vapoursynth") 'another install folder: its runtime takes the place of the old entry'
+Run 'Uninstall' $r | Out-Null
+Check ([IO.File]::ReadAllText("$r\user-path.txt") -eq 'C:\Tools;C:\Other;') 'and the user PATH comes back exactly'
 # 14. Jellyfin Desktop: one mpv.conf per profile
 $r = New-Root; $roots += $r
 $jp = "$r\AppData\Local\Jellyfin Desktop\profiles"; New-Item -ItemType Directory "$jp\abc123", "$jp\def456" -Force | Out-Null

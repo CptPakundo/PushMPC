@@ -1,5 +1,5 @@
 {
-  "note": "Pins of pmml, PushMPC's ML runtime layer (pmml/). Everything here is fetched from its official source (nuget.org, pypi.org, GitHub releases of the upstream project) by pmml/scripts/fetch_runtime.py, at install time on the user's machine and on CI, and checked against the SHA-256 below. An entry whose sha256 is TODO is fetched only with --allow-unpinned (CI prints the hash; nothing unpinned ships). Wheels are used as archives: only their native libraries (and licence files) are extracted; Python is never needed to run them. Layout under the runtime folder: ort/<flavor>/ (one ONNX Runtime per flavor, one flavor per process), eps/<ep>/ (plugin execution providers with an ep.json), ncnn/, models/.",
+  "note": "Pins of pmml, PushMPC's ML runtime layer (pmml/). 'windows' = the component rows' files for Setup and the updater, written by scripts/pin-members.py from these pins. Everything here is fetched from its official source (nuget.org, pypi.org, GitHub releases of the upstream project) by pmml/scripts/fetch_runtime.py, at install time on the user's machine and on CI, and checked against the SHA-256 below. An entry whose sha256 is TODO is fetched only with --allow-unpinned (CI prints the hash; nothing unpinned ships). Wheels are used as archives: only their native libraries (and licence files) are extracted; Python is never needed to run them. Layout under the runtime folder: ort/<flavor>/ (one ONNX Runtime per flavor, one flavor per process), eps/<ep>/ (plugin execution providers with an ep.json), ncnn/, models/.",
   "schema": 1,
   "onnxruntime": {
     "core": {
@@ -12,18 +12,10 @@
         "win-arm64": "runtimes/win-arm64/native/*",
         "linux-x64": "runtimes/linux-x64/native/*",
         "linux-arm64": "runtimes/linux-arm64/native/*",
-        "osx-arm64": "runtimes/osx-arm64/native/*",
-        "osx-x64": {
-          "version": "1.23.2",
-          "url": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.23.2/microsoft.ml.onnxruntime.1.23.2.nupkg",
-          "sha512": "b15027986e717e2e095bb614ef48d8eb3e24496682b77f6d9f24479eacbb4252c81c0e1167e981067cca50a0238496324f23c33f2f765ae8bb318fe4160b3698",
-          "size": 123371574,
-          "extract": "runtimes/osx-x64/native/*",
-          "headersFrom": "nupkg"
-        }
+        "osx-arm64": "runtimes/osx-arm64/native/*"
       },
       "headers": "build/native/include/*.h",
-      "macosNote": "macOS arm64 comes from the same NuGet package (runtimes/osx-arm64/native/libonnxruntime.dylib, CoreML EP inside; seen in CI run 45623071458's package listing). ONNX Runtime's GitHub release has no osx archive for 1.30.0. Intel Macs (osx-x64): ONNX Runtime stopped publishing x86_64 macOS builds after 1.23. nuget.org's catalog entries list runtimes/osx-x64/native/libonnxruntime.dylib for 1.22.0 and 1.23.2, but for 1.24.1, 1.24.4 and every later version up to 1.32.0 only osx-arm64; pypi.org's onnxruntime wheels for macOS x86_64 also stop at 1.23.2. So osx-x64 takes 1.23.2, the newest x86_64 build (C API 23: pmml asks for the newest API both sides know, from its header version down to 14, and calls the plugin-EP functions only from API 22/23 on; CoreML through the generic SessionOptionsAppendExecutionProvider). Its pin is the SHA-512 nuget.org publishes for the package (catalog entry packageHash sVAnmG5x...Fgs2mA==, packageHashAlgorithm SHA512, packageSize 123371574, read from the catalog API without downloading; the entry lists runtimes/osx-x64/native/libonnxruntime.dylib, 39742608 bytes). Builds keep the core version's C API headers (headersFrom nupkg)."
+      "macosNote": "macOS arm64 comes from the same NuGet package (runtimes/osx-arm64/native/libonnxruntime.dylib, CoreML EP inside; seen in CI run 45623071458's package listing). ONNX Runtime's GitHub release has no osx archive for 1.30.0."
     },
     "directml": {
       "what": "ONNX Runtime with the DirectML EP (any D3D12 GPU; zero-copy with D3D12 resources). 1.24.4 is the last DirectML build Microsoft published (DirectML is 'legacy' in Windows ML); it still has the plugin-EP ABI v24. MIT.",
@@ -61,37 +53,38 @@
   },
   "winmlCatalog": {
     "what": "Windows ML (Microsoft.Windows.AI.MachineLearning, standalone, unpackaged; reg-free WinRT, no Windows App SDK runtime) for its ExecutionProviderCatalog flat C API (WinMLEpCatalog*), which pmml_winml_ep.exe uses to get the EPs that exist only through the catalog (eps with \"version\": \"catalog\": AMD's AMDGPUExecutionProvider, min. 2.5.96). Extracted into <Out>\\winml only when such an EP is asked for; ONNX Runtime from this package is NOT used by pmml (ort/core is). MIT.",
-    "version": "2.5.96",
-    "url": "https://api.nuget.org/v3-flatcontainer/microsoft.windows.ai.machinelearning/2.5.96/microsoft.windows.ai.machinelearning.2.5.96.nupkg",
-    "sha512": "0903efa70c5c829593d6c99251e974fe91184f9b42737d6c6731a0b3d23907e77587b7258eab1de47394484206f6e91e6fdb36e589d9bcc88726cc06c3209c99",
-    "size": 52171134,
+    "version": "2.6.93",
+    "url": "https://api.nuget.org/v3-flatcontainer/microsoft.windows.ai.machinelearning/2.6.93/microsoft.windows.ai.machinelearning.2.6.93.nupkg",
+    "sha256": "219bd7862a617f63f95e598c1c7e3b7c21c1e0fa28bf54ff9e6484d72ff6eba6",
+    "sha512": "f0e7cac072b04d889784063423a42d21d6f7c486d4a6ab4739b5dc87f17265720cd13df58bf46ed7d2c0eaff4ed08a5e7fb67d5a8881c0d2276990713335d480",
+    "size": 53218683,
     "platforms": {
       "win-x64": "runtimes/win-x64/native/*",
       "win-arm64": "runtimes/win-arm64/native/*"
     },
-    "note": "Pinned by SHA-512, the hash nuget.org publishes for the package (catalog entry packageHash, base64 CQPvpwxc...yCcmQ==, packageHashAlgorithm SHA512, packageSize 52171134; read from the catalog API without downloading the package). The catalog entry lists runtimes/win-x64, win-arm64 and win-arm64ec native/{Microsoft.Windows.AI.MachineLearning,onnxruntime,DirectML}.dll."
+    "note": "Pinned by SHA-512, the hash nuget.org publishes for the package (catalog entry packageHash, base64 8OfKwHKw...MzXUgA==, packageHashAlgorithm SHA512, packageSize 53218683; read from the catalog API without downloading the package). The catalog entry lists runtimes/win-x64, win-arm64 and win-arm64ec native/{Microsoft.Windows.AI.MachineLearning,onnxruntime,DirectML}.dll."
   },
   "eps": {
     "trt-rtx": {
-      "what": "NVIDIA TensorRT for RTX as an ONNX Runtime plugin EP (NVIDIA/TensorRT-RTX-EP-ABI 0.5.0; bundles the TensorRT-RTX 1.7 runtime). RTX GPUs; JIT engine build on the user's GPU, cached. Host: ort/core.",
+      "what": "NVIDIA TensorRT for RTX as an ONNX Runtime plugin EP (NVIDIA/TensorRT-RTX-EP-ABI 0.5.1; bundles the TensorRT-RTX 1.8 runtime; the EP 0.5 line is tested with ONNX Runtime 1.25.0-1.30.0). RTX GPUs; JIT engine build on the user's GPU, cached. Host: ort/core.",
       "epName": "NvTensorRTRTXExecutionProvider",
-      "version": "0.5.0",
+      "version": "0.5.1",
       "platforms": {
         "win-x64": {
-          "url": "https://files.pythonhosted.org/packages/ef/64/6a704b972f2c6806b3a13abce3e0d827deb0e4192e7f4240ffdafa8d099c/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.0-py3-none-win_amd64.whl",
-          "sha256": "609b19f7236c8522ef005a9f763003a78f492e5d871afad39fe1b247760eb3c7"
+          "url": "https://files.pythonhosted.org/packages/95/f0/9e95f800336a33d74161a2a03c5130928c1150d77a4438e759952bc6c5d1/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.1-py3-none-win_amd64.whl",
+          "sha256": "0c07ab437d27711f92bd7caa57f7a23659d6e71124743ccfe5463f5cdc8c708a"
         },
         "win-arm64": {
-          "url": "https://files.pythonhosted.org/packages/bc/ce/466b4bf509bea2fc3e21fb72edb0233d02fdad4d1a362c591ba25bb7029d/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.0-py3-none-win_arm64.whl",
-          "sha256": "b60932e1acd243722915953e3dc6714327038d4f1db6b728de20cead0bc7c4ac"
+          "url": "https://files.pythonhosted.org/packages/47/27/722d2b0e061b49bce332c2b212ad29677ff82f87a7c07c69920cc9c993e2/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.1-py3-none-win_arm64.whl",
+          "sha256": "e6e05242db9b99685106260940301567016ed967c669d7411dc500c34a26dc13"
         },
         "linux-x64": {
-          "url": "https://files.pythonhosted.org/packages/6b/ea/033a6d73b74a443cbf67247e3700b2a2f5076b37af4b00e433fbbd46fa6d/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.0-py3-none-manylinux_2_28_x86_64.whl",
-          "sha256": "32f575c633d171b4edf4b53d3bb22b72a6c9c0a850d2982ce9a788a5d40d3298"
+          "url": "https://files.pythonhosted.org/packages/f1/ea/0a3745665c0ee6ffda61120622a146936303a92a22e005216fa3dd02e0b4/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.1-py3-none-manylinux_2_28_x86_64.whl",
+          "sha256": "bc3cc1e7bf58ccd6d7255eb15d61cac81c3e4517974bac025f9252bb8433bcee"
         },
         "linux-arm64": {
-          "url": "https://files.pythonhosted.org/packages/9c/5e/9b63610651a0f5d2c8712b84f64c8cee3b3b83564cc20be207d00272d982/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.0-py3-none-manylinux_2_35_aarch64.whl",
-          "sha256": "1f0bb2b89bb3dfd43096fccb8ec1f581c266c5852c4e6ba672b7bf790c8c96c2"
+          "url": "https://files.pythonhosted.org/packages/65/01/9abf3a8fcd958a41b39ae31e3f65dad372f23eb6941bbce0835d8ef011d9/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.1-py3-none-manylinux_2_35_aarch64.whl",
+          "sha256": "e6119dcfa3b49793bed3f7be542bfe3b8d55e68acf68b6e9af54e2d2e0c6badc"
         }
       },
       "extract": [
@@ -108,17 +101,17 @@
       ]
     },
     "openvino": {
-      "what": "Intel OpenVINO as an ONNX Runtime plugin EP (Intel.ML.OnnxRuntime.EP.OpenVINO 1.8.1): Arc / Xe iGPU (XMX), Intel NPU, CPU. Host: ort/core. Apache-2.0.",
+      "what": "Intel OpenVINO as an ONNX Runtime plugin EP (Intel.ML.OnnxRuntime.EP.OpenVINO 1.9.0): Arc / Xe iGPU (XMX), Intel NPU, CPU. Host: ort/core. Apache-2.0.",
       "epName": "OpenVINOExecutionProvider",
-      "version": "1.8.1",
+      "version": "1.9.0",
       "platforms": {
         "win-x64": {
-          "url": "https://files.pythonhosted.org/packages/75/98/224ead07344390258ae0515ed285ba2951e9c1405f4507443a03bb7dd5c7/onnxruntime_ep_openvino-1.8.1-py3-none-win_amd64.whl",
-          "sha256": "1acd878be173b02bb8b953460f2f59b121e5f6e47ebc6aad490c0590cf6718fb"
+          "url": "https://files.pythonhosted.org/packages/56/6f/b841c536a08957bbad08690eb96de434cb2f73d0aa23a11cb9a394aea290/onnxruntime_ep_openvino-1.9.0-py3-none-win_amd64.whl",
+          "sha256": "b972a7f4f8fe1221b51aab8b4caf05b64a88e281e78455357b116eae0d44ddd2"
         },
         "linux-x64": {
-          "url": "https://files.pythonhosted.org/packages/88/01/4e72a8a65b584f01d6e59eb453bae397b82b2e51df1b5c94efa05e17800b/onnxruntime_ep_openvino-1.8.1-py3-none-manylinux_2_28_x86_64.whl",
-          "sha256": "3832643158c8c187fcab6db661cde2a8c06a2b3559d95d0f2411ac0e51c5e924"
+          "url": "https://files.pythonhosted.org/packages/d8/01/456c195870a76af4e035046042910b4974d52ea5a8fb268765eea14e1766/onnxruntime_ep_openvino-1.9.0-py3-none-manylinux_2_28_x86_64.whl",
+          "sha256": "dc354a128868312a98bce8adf2540b8eb4c40190f307d55f2227d8979b28bc40"
         }
       },
       "extract": [
@@ -133,20 +126,34 @@
         "*onnxruntime*providers*openvino*",
         "*openvino*ep*"
       ],
-      "note": "On Windows every OpenVINO DLL carries an embedded manifest that depends on the private side-by-side assembly 'openvino_runtime' 1.8.1.0, described by openvino_runtime.manifest next to them: without that file each LoadLibrary fails with error 14001 (sxstrace: 'Resolving reference openvino_runtime ... Activation Context generation failed', CI run 45643575147). The .manifest files are extracted with the DLLs."
+      "note": "On Windows every OpenVINO DLL carries an embedded manifest that depends on the private side-by-side assembly 'openvino_runtime' 1.9.0.0, described by openvino_runtime.manifest next to them: without that file each LoadLibrary fails with error 14001 (sxstrace: 'Resolving reference openvino_runtime ... Activation Context generation failed', CI run 45643575147). The .manifest files are extracted with the DLLs."
     },
     "webgpu": {
-      "what": "ONNX Runtime's WebGPU EP as a plugin EP (onnxruntime-ep-webgpu 0.5.0; Dawn on Vulkan on Linux): any Vulkan GPU, the second ONNX Runtime candidate next to ncnn where no vendor EP runs (AMD without ROCm, Intel next to OpenVINO, other Vulkan GPUs). Needs ORT >= 1.24.4 and the system's libvulkan.so.1. Host: ort/core. MIT.",
+      "what": "ONNX Runtime's WebGPU EP as a plugin EP (onnxruntime-ep-webgpu 0.6.0; Dawn on Vulkan on Linux): any Vulkan GPU, the second ONNX Runtime candidate next to ncnn where no vendor EP runs (AMD without ROCm, Intel next to OpenVINO, other Vulkan GPUs). Needs ORT >= 1.24.4 and the system's libvulkan.so.1. Host: ort/core. MIT.",
       "epName": "WebGpuExecutionProvider",
-      "version": "0.5.0",
+      "version": "0.6.0",
       "platforms": {
         "linux-x64": {
-          "url": "https://files.pythonhosted.org/packages/e2/1d/ac0ccbe8bd6435b6e1946fea964790ffa3d73ee2513775e90958fd6b860e/onnxruntime_ep_webgpu-0.5.0-py3-none-manylinux_2_28_x86_64.whl",
-          "sha256": "b6baa3e223d9a679023388b1179e5597b6bc0d282ba72f2afe38d46ef37deeb4"
+          "url": "https://files.pythonhosted.org/packages/98/57/656e7b4071d754674fc9f749bcd9dc0229efc685b084ca71932a34d7cad4/onnxruntime_ep_webgpu-0.6.0-py3-none-manylinux_2_28_x86_64.whl",
+          "sha256": "791d991f2779ae23cdd273d4689413e798080cfa4b736012ec53da8cd14a7c79"
         },
         "linux-arm64": {
-          "url": "https://files.pythonhosted.org/packages/93/ca/71f305dc822d62ef33d7f3862ba7058a0099086112d9ab679d8252e7b77d/onnxruntime_ep_webgpu-0.5.0-py3-none-manylinux_2_28_aarch64.whl",
-          "sha256": "d39e0769f8b2ff7a4b04a492ef882510474d52cf722408d393569b36558b2829"
+          "url": "https://files.pythonhosted.org/packages/0b/03/9386f307447c5805774f8a870bd1eb0e853db0848a3213d419e17f6f113c/onnxruntime_ep_webgpu-0.6.0-py3-none-manylinux_2_28_aarch64.whl",
+          "sha256": "974d8d2cdc280bdb962ef19a306e5bd98ed17bfdfd40c8f540010fb48283740a"
+        },
+        "osx-arm64": {
+          "url": "https://files.pythonhosted.org/packages/b7/36/87398c782af00f7f49efbff0b2e17f650b22788939e9b440a3e576ff73db/onnxruntime_ep_webgpu-0.6.0-py3-none-macosx_14_0_universal2.whl",
+          "sha256": "a4cb7f57f74dcebf6b420413dbc6c7624fa8153ff546dbff2a21109935274cc5",
+          "size": 5069045,
+          "extract": ["**/*.dylib", "**/LICENSE*", "**/ThirdPartyNotices*"]
+        },
+        "win-x64": {
+          "url": "https://files.pythonhosted.org/packages/0e/12/25312b2220bdf969a6cdc937e0faad9d6456cadbd602e88bced36f1011af/onnxruntime_ep_webgpu-0.6.0-py3-none-win_amd64.whl",
+          "sha256": "00853e242f74f4b9072e1620bce9222547c2f988265eb674b5749680c8d62fb9",
+          "size": 18122790,
+          "extract": ["**/*.dll", "**/LICENSE*", "**/ThirdPartyNotices*"],
+          "keepDirs": ["D3D12"],
+          "note": "Checks only (VFG-EMA parity on a Windows PC): Windows playback uses pushcore. Holds onnxruntime_providers_webgpu.dll, dxcompiler.dll and, in onnxruntime_ep_webgpu/D3D12/, a preview D3D12 Agility SDK runtime (D3D12Core.dll, d3d12SDKLayers.dll). keepDirs keeps that D3D12 folder next to the provider (eps/webgpu/D3D12/), the only layout the PyPI description documents; the rest is flattened. The provider uses the Agility runtime only with Windows Developer Mode on (it logs an Info line and uses the system D3D12 otherwise); the Agility path is untested here, the system-D3D12 path gives identical results in both layouts."
         }
       },
       "extract": [
@@ -157,16 +164,16 @@
       "library": [
         "*onnxruntime_providers_webgpu*"
       ],
-      "note": "The wheel holds one library, onnxruntime_ep_webgpu/libonnxruntime_providers_webgpu.so (its zip directory, 0.5.0). 0.5.0 (2026-10-29) rather than 0.6.0 (2026-11-16): the newer one was under two weeks old at pin time."
+      "note": "The Linux wheels hold one library, onnxruntime_ep_webgpu/libonnxruntime_providers_webgpu.so (its zip directory, 0.5.0); macOS (universal2, Metal; needs macOS 14) the .dylib, untested so far. Intel Macs get no WebGPU: their ONNX Runtime host is 1.23.2. 0.6.0 (2026-11-16; 0.5.0 until 2026-12-06): the same ONNX Runtime floor (>= 1.24.4) per its PyPI description, so the ort/core host stays."
     },
     "qnn": {
-      "what": "Qualcomm QNN (Hexagon NPU, Adreno GPU backend) as an ONNX Runtime plugin EP (onnxruntime-qnn 2.8.0, needs ORT >= 1.24.2). Snapdragon X on Windows ARM64. Host: ort/core.",
+      "what": "Qualcomm QNN (Hexagon NPU, Adreno GPU backend) as an ONNX Runtime plugin EP (onnxruntime-qnn 2.9.0, needs ORT >= 1.24.2). Snapdragon X on Windows ARM64. Host: ort/core.",
       "epName": "QNNExecutionProvider",
-      "version": "2.8.0",
+      "version": "2.9.0",
       "platforms": {
         "win-arm64": {
-          "url": "https://files.pythonhosted.org/packages/33/6c/e1bcbd4469e104d54e8ddafac06ee53e28353d2996ec92d1f879e1aae933/onnxruntime_qnn-2.8.0-cp312-cp312-win_arm64.whl",
-          "sha256": "ab39a35a2691d7a4dfaaceca92990d59a5ef362c596c49ea317c4dd65c7bfe14",
+          "url": "https://files.pythonhosted.org/packages/58/e1/11928f69b03bac2cfd912e1f2e8e387d1c6aa9a6c7e4410eab095fdc10f3/onnxruntime_qnn-2.9.0-cp312-cp312-win_arm64.whl",
+          "sha256": "3ee077a1a873cd5b2752b9f08845883c9fcc2ac6b1f44d593dd4d8e68470281c",
           "extract": [
             "onnxruntime_qnn/libs/arm64/*",
             "onnxruntime_qnn/onnxruntime_providers_qnn.dll",
@@ -178,8 +185,8 @@
           ]
         },
         "win-x64": {
-          "url": "https://files.pythonhosted.org/packages/55/1f/0fcc1afd8e80cd22b1a10986a33aa3c7d52966e2a3fad05f1bd9afb280df/onnxruntime_qnn-2.8.0-cp312-cp312-win_amd64.whl",
-          "sha256": "4f7d29204ea732ccbbb935a4aed214db828e0bfd8ac1d416f2e926f89dfb9d96",
+          "url": "https://files.pythonhosted.org/packages/73/e0/8902a90419ebb3854ef1a146ffa992a93770c2ef2085177c2bc50b30807b/onnxruntime_qnn-2.9.0-cp312-cp312-win_amd64.whl",
+          "sha256": "d405b074e4607073ac1096e98e248a54e6994ed7100a11e080dd6aaf161d1a76",
           "extract": [
             "onnxruntime_qnn/libs/amd64/*"
           ]
@@ -196,7 +203,7 @@
         "*onnxruntime*providers*qnn*",
         "*onnxruntime*qnn*ep*"
       ],
-      "note": "The win_amd64 wheel carries both amd64 and arm64ec libraries under libs/<arch>/: only the platform's own folder is extracted (a flat extract let arm64ec overwrite amd64, CI run 45603367125). The win-arm64 wheel (onnxruntime-qnn v2.8.0 setup.py: package_data of onnxruntime_qnn, flat): onnxruntime_providers_qnn.dll, Genie.dll, HtpPrepare.dll, Qnn*.dll, libQnnHtpV68/73/81Skel.so, libqnnhtpv73/81.cat in the package folder (the first patterns, libs/arm64/* + capi/*.dll, matched nothing in run 45934374176); libs/arm64/* stays for a wheel laid out as the win_amd64 one. Each flat pattern starts with a name, so no libs/<arch> file matches it. Run 45940733396 extracted 17 files with these patterns, but the old second library pattern '*qnn*ep*' (matched file first) picked QnnHtpPrepare.dll, which has no CreateEpFactories: the library patterns are now tried in order (pattern first), and the second names onnxruntime. pmml-fetch lists the archive's libraries when nothing matches."
+      "note": "The win_amd64 wheel carries both amd64 and arm64ec libraries under libs/<arch>/: only the platform's own folder is extracted (a flat extract let arm64ec overwrite amd64, CI run 45603367125). The win-arm64 wheel (onnxruntime-qnn v2.8.0 setup.py: package_data of onnxruntime_qnn, flat; the 2.9.0 wheel holds the same file names): onnxruntime_providers_qnn.dll, Genie.dll, HtpPrepare.dll, Qnn*.dll, libQnnHtpV68/73/81Skel.so, libqnnhtpv73/81.cat in the package folder (the first patterns, libs/arm64/* + capi/*.dll, matched nothing in run 45934374176); libs/arm64/* stays for a wheel laid out as the win_amd64 one. Each flat pattern starts with a name, so no libs/<arch> file matches it. Run 45940733396 extracted 17 files with these patterns, but the old second library pattern '*qnn*ep*' (matched file first) picked QnnHtpPrepare.dll, which has no CreateEpFactories: the library patterns are now tried in order (pattern first), and the second names onnxruntime. pin-members.py stops when nothing matches."
     },
     "amdgpu": {
       "what": "AMD's AMDGPUExecutionProvider exists only through the Windows ML ExecutionProviderCatalog (Windows 11 24H2+, Adrenalin 24.12.1+); PyPI has a 0.0.0 placeholder only. pmml registers whatever EP library the catalog reports (PMML_EP_LIBRARY / eps/amdgpu/ep.json written by the installer); until then AMD on Windows runs DirectML.",
@@ -263,16 +270,12 @@
   },
   "models": {
     "pushflow": {
-      "what": "PushFlow's RIFE models exactly as PushFPS ships them: scripts/pushflow/prepare_runtime.py at the PushFPS tag in scripts/pushfps-pin.json (vs-mlrt external-models rife_v4.25_lite / rife_v4.26, MIT weights by hzwer, with the grid and mask outputs added). An installed PushFPS (runtime/experimental/pushflow) is used as is when its models.json hashes match.",
+      "what": "PushFlow's RIFE models exactly as PushFPS ships them: scripts/pushflow/prepare_runtime.py at the PushFPS layer tag in scripts/engine-pin.json (pushfpsLayer) (vs-mlrt external-models rife_v4.25_lite / rife_v4.26, MIT weights by hzwer, with the grid and mask outputs added). An installed PushFPS (runtime/experimental/pushflow) is used as is when its models.json hashes match. The files (pushflow-<role>.onnx) and their SHA-256 live in scripts/runtime-pins.json PushFlow.files (models/pushflow-<role>.onnx), their one home; here only where each came from (from, archiveSha256).",
       "fast": {
-        "file": "pushflow-fast.onnx",
-        "sha256": "d352aa847c9a88cdc006616d5727c5f57d470caf2352673eda813bc4bebef111",
         "from": "rife_v4.25_lite.7z",
         "archiveSha256": "7d53e29fff5e67345b19f4ce97dfd1e34b490eedc752df2236904fda1a13842c"
       },
       "quality": {
-        "file": "pushflow-quality.onnx",
-        "sha256": "c0b5803ba07da68643760094ed0a84988a39237b506b82c851f73e681a4d0d5f",
         "from": "rife_v4.26.7z",
         "archiveSha256": "dfdabd84a2a3db773f87604b8cc255e94a6a72f13550d910ccd3b4ee2606cd4f"
       }
@@ -281,14 +284,149 @@
       "what": "pmml's own small graphs (pmml/scripts/make_graphs.py, GPL-3.0): pack (full-size frames -> the network's padded input), synth (rebuild at full size from the network's grids and mask, and 'flow once, synthesize many' for further timesteps). Generated at build time; deterministic."
     }
   },
-  "clips": {
-    "what": "Public test clips for the correctness and quality checks (CI only): Xiph derf 720p50 Y4M (the first 24 frames by an HTTP range; one frame is 1382406 bytes)",
-    "frames": 24,
-    "names": [
-      "ducks_take_off",
-      "park_joy",
-      "in_to_tree"
-    ],
-    "url": "https://media.xiph.org/video/derf/y4m/{name}_420_720p50.y4m"
-  }
+  "windows": {
+    "winml": {"url": "https://api.nuget.org/v3-flatcontainer/microsoft.windows.ai.machinelearning/2.6.93/microsoft.windows.ai.machinelearning.2.6.93.nupkg", "sha256": "219bd7862a617f63f95e598c1c7e3b7c21c1e0fa28bf54ff9e6484d72ff6eba6", "files": [
+      {"name": "runtimes/win-x64/native/DirectML.dll", "to": "DirectML.dll", "sha256": "F81905A5FEB4DFBAE53A07DA8B82EA9C52103A60A6D69ED747D84101C6B9C7CF", "size": 18700608},
+      {"name": "license.txt", "to": "licenses/microsoft.windows.ai.machinelearning-license.txt", "sha256": "49EBDDB80055D5A634B9A0B5F517B1E619E45379668E15BE90B89FEC2FE71BD3", "size": 14695},
+      {"name": "ThirdPartyNotices.txt", "to": "licenses/microsoft.windows.ai.machinelearning-ThirdPartyNotices.txt", "sha256": "C53A76501EF60DB6F865F20599F220761201AC4057683ACEFDAB37D861B86622", "size": 344457},
+      {"name": "runtimes/win-x64/native/Microsoft.Windows.AI.MachineLearning.dll", "to": "Microsoft.Windows.AI.MachineLearning.dll", "sha256": "A10D8B8AB76FFD8D4A74698413B36AEC0D4E6DB143F9A9030369839F6097D01B", "size": 1103176},
+      {"name": "runtimes/win-x64/native/onnxruntime.dll", "to": "onnxruntime.dll", "sha256": "BE92027B29E6336605F481448E62D65EB182E396CFFC01251508AA8D027822E4", "size": 24267472}
+    ]},
+    "directml": {"url": "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg", "sha256": "4e7cb7ddce8cf837a7a75dc029209b520ca0101470fcdf275c1f49736a3615b9", "files": [
+      {"name": "bin/x64-win/DirectML.dll", "to": "DirectML.dll", "sha256": "9C9E6D822561C6C41B90E6994B3E8857CF1D66DBFB1E0C4C799C7C89B4E92DA1", "size": 18527776},
+      {"name": "LICENSE-CODE.txt", "to": "licenses/microsoft.ai.directml-LICENSE-CODE.txt", "sha256": "903DF5512F7D02609FED0C780A9B704F5A3EEB6E4D84EBE42A29845C81899A3C", "size": 1093},
+      {"name": "LICENSE.txt", "to": "licenses/microsoft.ai.directml-LICENSE.txt", "sha256": "A05138E3A085FF60A44881EEDFA58DCCB03ECC1D7B1F6AE888418E8C2FEC4B8D", "size": 10439},
+      {"name": "ThirdPartyNotices.txt", "to": "licenses/microsoft.ai.directml-ThirdPartyNotices.txt", "sha256": "2C95795C13FF48A58B6ED916F37901C23D964B5D9D601AF422F17AD2172E7950", "size": 4577}
+    ]},
+    "onnxruntime": {"url": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.30.0/microsoft.ml.onnxruntime.1.30.0.nupkg", "sha256": "30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2", "files": [
+      {"name": "LICENSE", "to": "licenses/microsoft.ml.onnxruntime-LICENSE", "sha256": "C250D6278F0B47A6439FB7592B08B58A55EB9F535AA49A1DB63211C3F982B674", "size": 1094},
+      {"name": "ThirdPartyNotices.txt", "to": "licenses/microsoft.ml.onnxruntime-ThirdPartyNotices.txt", "sha256": "C53A76501EF60DB6F865F20599F220761201AC4057683ACEFDAB37D861B86622", "size": 344457},
+      {"name": "runtimes/win-x64/native/onnxruntime.dll", "to": "onnxruntime.dll", "sha256": "7E39E2BDBBA836D98071EF28620735BA36A47C554CF794585269AECC50FAB0DA", "size": 16462648},
+      {"name": "runtimes/win-x64/native/onnxruntime.lib", "to": "onnxruntime.lib", "sha256": "B9FC3CD678257D88A111B0773EDE4BFCEAF0FE95DAAB4379F2B2B37348A68781", "size": 2124},
+      {"name": "runtimes/win-x64/native/onnxruntime_providers_shared.dll", "to": "onnxruntime_providers_shared.dll", "sha256": "B9B7AB9E2A8B08EE7AE4A7AC1C8BFD44A741F17AD8D0F764953140A57DE0B796", "size": 21816},
+      {"name": "runtimes/win-x64/native/onnxruntime_providers_shared.lib", "to": "onnxruntime_providers_shared.lib", "sha256": "8F8EE251580EABD4374C11F59DF8B4BFE397B638A78F0F438DF68442E95030A7", "size": 2314}
+    ]},
+    "onnxruntime-directml": {"url": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg", "sha256": "57e9f11b73437bef7a309496135d4c1f96b1a8e9ddba60013fa27bfc1d788681", "files": [
+      {"name": "LICENSE", "to": "licenses/microsoft.ml.onnxruntime.directml-LICENSE", "sha256": "C250D6278F0B47A6439FB7592B08B58A55EB9F535AA49A1DB63211C3F982B674", "size": 1094},
+      {"name": "ThirdPartyNotices.txt", "to": "licenses/microsoft.ml.onnxruntime.directml-ThirdPartyNotices.txt", "sha256": "FB0AF774B4D7CFFC5B9D046F2AAEADE2F37DF2F80ABF8033C95DFFFCC77A8866", "size": 331175},
+      {"name": "runtimes/win-x64/native/onnxruntime.dll", "to": "onnxruntime.dll", "sha256": "E7EEDEC6A6F26DC39DC948276A75EF6D2BEE3FFF944D874CEED0BBD3B97BFF40", "size": 17328152},
+      {"name": "runtimes/win-x64/native/onnxruntime.lib", "to": "onnxruntime.lib", "sha256": "281D55C95107AD75AC060569C005031BAF1BB7FE1011BDC07A6BEF1DEE8792B5", "size": 2834},
+      {"name": "runtimes/win-x64/native/onnxruntime_providers_shared.dll", "to": "onnxruntime_providers_shared.dll", "sha256": "265C8DAF29637CB259CAC8BE9F08F2CD45F3883F0F0E4949CBFDDD5B4CBEC3B6", "size": 22040}
+    ]},
+    "trt-rtx": {"url": "https://files.pythonhosted.org/packages/95/f0/9e95f800336a33d74161a2a03c5130928c1150d77a4438e759952bc6c5d1/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.1-py3-none-win_amd64.whl", "sha256": "0c07ab437d27711f92bd7caa57f7a23659d6e71124743ccfe5463f5cdc8c708a", "files": [
+      {"name": "onnxruntime_ep_nv_tensorrt_rtx/cudart64_13.dll", "to": "cudart64_13.dll", "sha256": "16AB35D8150B6105B7E49DA264D360DB4ECE090157AD48D226C1DC7254136008", "size": 551024},
+      {"name": "onnxruntime_ep_nv_tensorrt_rtx/onnxruntime_providers_nv_tensorrt_rtx.dll", "to": "onnxruntime_providers_nv_tensorrt_rtx.dll", "sha256": "23EEE8C949357DEE9CAE20C5C302CE42CFD6F4641BFFF391BBFD0FC16D987423", "size": 2392688},
+      {"name": "onnxruntime_ep_nv_tensorrt_rtx/tensorrt_onnxparser_rtx_1_8.dll", "to": "tensorrt_onnxparser_rtx_1_8.dll", "sha256": "D84710943EB8F505147FB8658E057C5699656BD211621556E6BF52D12BD7765A", "size": 2344560},
+      {"name": "onnxruntime_ep_nv_tensorrt_rtx/tensorrt_plugins.dll", "to": "tensorrt_plugins.dll", "sha256": "974BFC83F7217F7FADE689E812D3A312D511992823BAF653926ED494E68DD2B9", "size": 51294320},
+      {"name": "onnxruntime_ep_nv_tensorrt_rtx/tensorrt_rtx_1_8.dll", "to": "tensorrt_rtx_1_8.dll", "sha256": "DF48523E0CF7C134B76E6F1FDCEFA69DDB87762D65B7F7FA9ACB5232F98CD993", "size": 207450736},
+      {"name": "ep.json", "to": "ep.json", "text": "{\"name\": \"trt-rtx\", \"epName\": \"NvTensorRTRTXExecutionProvider\", \"library\": \"onnxruntime_providers_nv_tensorrt_rtx.dll\", \"version\": \"0.5.1\"}", "sha256": "A9FAF9AD265635629498D525E5D2C8E3C226439B01378DDEF2C4F9DB3631FDC7", "size": 139}
+    ]},
+    "openvino": {"url": "https://files.pythonhosted.org/packages/56/6f/b841c536a08957bbad08690eb96de434cb2f73d0aa23a11cb9a394aea290/onnxruntime_ep_openvino-1.9.0-py3-none-win_amd64.whl", "sha256": "b972a7f4f8fe1221b51aab8b4caf05b64a88e281e78455357b116eae0d44ddd2", "files": [
+      {"name": "onnxruntime_ep_openvino/onnxruntime_providers_openvino_plugin.dll", "to": "onnxruntime_providers_openvino_plugin.dll", "sha256": "FB9A21F0D5DEF1AE3AFC3F7FEAA86DC22A6049A684AA79353B0A24D811244EF7", "size": 1779992},
+      {"name": "onnxruntime_ep_openvino/openvino.dll", "to": "openvino.dll", "sha256": "54DC9565F75D5754BCA9EA308D03E488A420C470F1EDD9423D51327ACF82329D", "size": 17249048},
+      {"name": "onnxruntime_ep_openvino/openvino_auto_batch_plugin.dll", "to": "openvino_auto_batch_plugin.dll", "sha256": "BC64AA385860EB1B0944F3CEB000A8E4F0E27ADF03F18429A9400B935D9AF926", "size": 321816},
+      {"name": "onnxruntime_ep_openvino/openvino_auto_plugin.dll", "to": "openvino_auto_plugin.dll", "sha256": "2AED45916286D37CA079B92B0C77A38DFE84A5FD15BFCF3036D896B2F144257E", "size": 950040},
+      {"name": "onnxruntime_ep_openvino/openvino_hetero_plugin.dll", "to": "openvino_hetero_plugin.dll", "sha256": "209A7B2C5F3067BBD96231DA7F023AD9DD77C1B574C13C53E3DEA90798D52FF8", "size": 688920},
+      {"name": "onnxruntime_ep_openvino/openvino_intel_cpu_plugin.dll", "to": "openvino_intel_cpu_plugin.dll", "sha256": "03C11A575EF57DF3A394BB2507CEBC7151F164CB6E22B8F77A2E1D72D64A2E09", "size": 48534808},
+      {"name": "onnxruntime_ep_openvino/openvino_intel_gpu_plugin.dll", "to": "openvino_intel_gpu_plugin.dll", "sha256": "B1A880A1CDA14EA2FE49034DE97BAB65B9275F6AF239282AD6D268EF34733C5C", "size": 34736920},
+      {"name": "onnxruntime_ep_openvino/openvino_intel_npu_compiler.dll", "to": "openvino_intel_npu_compiler.dll", "sha256": "1D8ABE04FB06F5545E88EF2532E4880038080EED53E1FDECDB4CA51E36B547F0", "size": 100930328},
+      {"name": "onnxruntime_ep_openvino/openvino_intel_npu_compiler_loader.dll", "to": "openvino_intel_npu_compiler_loader.dll", "sha256": "141813328221C7B606D7302A9A7B5FA378CA1191F303FAF9B869B734CC4DE98A", "size": 579864},
+      {"name": "onnxruntime_ep_openvino/openvino_intel_npu_plugin.dll", "to": "openvino_intel_npu_plugin.dll", "sha256": "16863697C8CD558F83AFB01601527207C063F31FF5F0B47D1E9F0612D7688B16", "size": 9345816},
+      {"name": "onnxruntime_ep_openvino/openvino_intel_npu_vm_runtime.dll", "to": "openvino_intel_npu_vm_runtime.dll", "sha256": "B9DBB00BDBF4CAD60604B5A50887431D3ECC294B943BD2BFDC1D401ED4BD7E44", "size": 565016},
+      {"name": "onnxruntime_ep_openvino/openvino_ir_frontend.dll", "to": "openvino_ir_frontend.dll", "sha256": "80740FE029CB10A614A4267598D07480C4BEF356BAD9AE637C9B73293525B7C8", "size": 807192},
+      {"name": "onnxruntime_ep_openvino/openvino_onnx_frontend.dll", "to": "openvino_onnx_frontend.dll", "sha256": "E63EDDE40F14AE8130F68853BD860181F34904A84E53F35800126EC70831D3DC", "size": 5603096},
+      {"name": "onnxruntime_ep_openvino/openvino_runtime.manifest", "to": "openvino_runtime.manifest", "sha256": "94672A8154F0D279663B63E88B737DFF184402A5A493D17C6AA67AE200C058DE", "size": 1287},
+      {"name": "onnxruntime_ep_openvino/tbb12.dll", "to": "tbb12.dll", "sha256": "7EFB9136264023825093A3142C66EAF9270DEA1AEA6627EF35F94E8427A6FE34", "size": 439064},
+      {"name": "onnxruntime_ep_openvino/tbbbind_2_5.dll", "to": "tbbbind_2_5.dll", "sha256": "E307AFFBE7A815094391F2F3F460E5FBB96A51F435582F28A3D8BFA1906777E2", "size": 239896},
+      {"name": "onnxruntime_ep_openvino/tbbmalloc.dll", "to": "tbbmalloc.dll", "sha256": "FDAB96718699E11DE60F372A3A2BC22CCE818F9C625B332D2FD7EFC962E15B09", "size": 143128},
+      {"name": "onnxruntime_ep_openvino/tbbmalloc_proxy.dll", "to": "tbbmalloc_proxy.dll", "sha256": "19F4F1D03AF4B1BD346F3433E6CCCCE6295C4B8760F5AC24EB562AD398691F07", "size": 71448},
+      {"name": "ep.json", "to": "ep.json", "text": "{\"name\": \"openvino\", \"epName\": \"OpenVINOExecutionProvider\", \"library\": \"onnxruntime_providers_openvino_plugin.dll\", \"version\": \"1.9.0\"}", "sha256": "A67BFCAB31A19D66FBC35ABF84D59A3FA99B37582AB54DFCDBCFBF8FC17BD270", "size": 135}
+    ]},
+    "qnn": {"url": "https://files.pythonhosted.org/packages/73/e0/8902a90419ebb3854ef1a146ffa992a93770c2ef2085177c2bc50b30807b/onnxruntime_qnn-2.9.0-cp312-cp312-win_amd64.whl", "sha256": "d405b074e4607073ac1096e98e248a54e6994ed7100a11e080dd6aaf161d1a76", "files": [
+      {"name": "onnxruntime_qnn/libs/amd64/Genie.dll", "to": "Genie.dll", "sha256": "342C2DFD29973B5313EDD5B0DBC1CD7A6077161D516B2653BB59AB436D20EE46", "size": 10467536},
+      {"name": "onnxruntime_qnn/libs/amd64/HtpPrepare.dll", "to": "HtpPrepare.dll", "sha256": "17A4698EEDAB2E28CCBEDAD4C9A99BEC512D3587B7245459494E82F7AAF21091", "size": 104554192},
+      {"name": "onnxruntime_qnn/libs/amd64/libDlModelToolsPy312.pyd", "to": "libDlModelToolsPy312.pyd", "sha256": "22C022DDF329BD380077E9C7E17CF4B752CD3C753E7594F3CE4C9E5CC8BCDBA9", "size": 3729920},
+      {"name": "onnxruntime_qnn/LICENSE", "to": "licenses/onnxruntime_qnn-LICENSE", "sha256": "F11E754F932564A0D8A9AD2C233BF671253DDE137D3E2EF3082448BBE83E1764", "size": 1140},
+      {"name": "onnxruntime_qnn/ThirdPartyNotices.txt", "to": "licenses/onnxruntime_qnn-ThirdPartyNotices.txt", "sha256": "D039F057D20690116DAA1FC65165CD0221EE168208D770062A84C1B4D579ABB1", "size": 69810},
+      {"name": "onnxruntime_qnn/libs/amd64/onnxruntime_providers_qnn.dll", "to": "onnxruntime_providers_qnn.dll", "sha256": "8AA81835EC4FE4BD1947211A0DDE1AF2AB436FF2B4C1471C2A56AE3C16CD3441", "size": 4007120},
+      {"name": "onnxruntime_qnn/libs/amd64/QnnHtp.dll", "to": "QnnHtp.dll", "sha256": "1FB8BFE330C516B6E52A6D2D04F415122DAE2D946BD8D7B1538388941C6A06B0", "size": 104554192},
+      {"name": "onnxruntime_qnn/libs/amd64/QnnHtpNetRunExtensions.dll", "to": "QnnHtpNetRunExtensions.dll", "sha256": "D28049B63FF80E679A30C50F06307561D2ADB60C32B646195AE813181E22E6C1", "size": 1052368},
+      {"name": "onnxruntime_qnn/libs/amd64/QnnIr.dll", "to": "QnnIr.dll", "sha256": "DB0BD35CDB70677D57B5A1A2963F080F2F9431A1776A8B33D38413DA6195A89A", "size": 6100688},
+      {"name": "onnxruntime_qnn/libs/amd64/QnnSaver.dll", "to": "QnnSaver.dll", "sha256": "5A68DDCA7F385A8730A53D2F76AEF73F098784E88E3104CCEF605AD8B6A198BF", "size": 520912},
+      {"name": "onnxruntime_qnn/libs/amd64/QnnSystem.dll", "to": "QnnSystem.dll", "sha256": "54F5C816B409412DDAA3A65DD911E318289D7AA34CE397024DC79721BF3DC665", "size": 3645136},
+      {"name": "ep.json", "to": "ep.json", "text": "{\"name\": \"qnn\", \"epName\": \"QNNExecutionProvider\", \"library\": \"onnxruntime_providers_qnn.dll\", \"version\": \"2.9.0\"}", "sha256": "527D2141A9025C9D153AE39FE489796DF7D884C73B8A15FA4322EA11981952D2", "size": 113}
+    ]},
+    "winml@arm64": {"url": "https://api.nuget.org/v3-flatcontainer/microsoft.windows.ai.machinelearning/2.6.93/microsoft.windows.ai.machinelearning.2.6.93.nupkg", "sha256": "219bd7862a617f63f95e598c1c7e3b7c21c1e0fa28bf54ff9e6484d72ff6eba6", "files": [
+      {"name": "runtimes/win-arm64/native/DirectML.dll", "to": "DirectML.dll", "sha256": "928D14532277EE05A0771F5468FB674458029718434B843AE69AFDA384169584", "size": 18616944},
+      {"name": "license.txt", "to": "licenses/microsoft.windows.ai.machinelearning-license.txt", "sha256": "49EBDDB80055D5A634B9A0B5F517B1E619E45379668E15BE90B89FEC2FE71BD3", "size": 14695},
+      {"name": "ThirdPartyNotices.txt", "to": "licenses/microsoft.windows.ai.machinelearning-ThirdPartyNotices.txt", "sha256": "C53A76501EF60DB6F865F20599F220761201AC4057683ACEFDAB37D861B86622", "size": 344457},
+      {"name": "runtimes/win-arm64/native/Microsoft.Windows.AI.MachineLearning.dll", "to": "Microsoft.Windows.AI.MachineLearning.dll", "sha256": "A3A872B25F50D3E0CF7B2FE04168781B5DD8A642C2A546FC472BF092B3187401", "size": 1220448},
+      {"name": "runtimes/win-arm64/native/onnxruntime.dll", "to": "onnxruntime.dll", "sha256": "8377DF1B5A6DC2F31A09B0A245BE7A10E8D08852EBD20603053CD75A2EA7DD17", "size": 24742784}
+    ]},
+    "directml@arm64": {"url": "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg", "sha256": "4e7cb7ddce8cf837a7a75dc029209b520ca0101470fcdf275c1f49736a3615b9", "files": [
+      {"name": "bin/arm64-win/DirectML.dll", "to": "DirectML.dll", "sha256": "77B0DB83FF903F2323F5CAF538499D75AF6038BBEA23B7959F7D232D9A4AB9D4", "size": 18444832},
+      {"name": "LICENSE-CODE.txt", "to": "licenses/microsoft.ai.directml-LICENSE-CODE.txt", "sha256": "903DF5512F7D02609FED0C780A9B704F5A3EEB6E4D84EBE42A29845C81899A3C", "size": 1093},
+      {"name": "LICENSE.txt", "to": "licenses/microsoft.ai.directml-LICENSE.txt", "sha256": "A05138E3A085FF60A44881EEDFA58DCCB03ECC1D7B1F6AE888418E8C2FEC4B8D", "size": 10439},
+      {"name": "ThirdPartyNotices.txt", "to": "licenses/microsoft.ai.directml-ThirdPartyNotices.txt", "sha256": "2C95795C13FF48A58B6ED916F37901C23D964B5D9D601AF422F17AD2172E7950", "size": 4577}
+    ]},
+    "onnxruntime@arm64": {"url": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.30.0/microsoft.ml.onnxruntime.1.30.0.nupkg", "sha256": "30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2", "files": [
+      {"name": "LICENSE", "to": "licenses/microsoft.ml.onnxruntime-LICENSE", "sha256": "C250D6278F0B47A6439FB7592B08B58A55EB9F535AA49A1DB63211C3F982B674", "size": 1094},
+      {"name": "ThirdPartyNotices.txt", "to": "licenses/microsoft.ml.onnxruntime-ThirdPartyNotices.txt", "sha256": "C53A76501EF60DB6F865F20599F220761201AC4057683ACEFDAB37D861B86622", "size": 344457},
+      {"name": "runtimes/win-arm64/native/onnxruntime.dll", "to": "onnxruntime.dll", "sha256": "46B7EC24A6EE2932BB315EDB39D26D6B2D51EEF21F02C8E1CEAFE801FE991A89", "size": 16728888},
+      {"name": "runtimes/win-arm64/native/onnxruntime.lib", "to": "onnxruntime.lib", "sha256": "9C2733702690024427CA55CCBD6792CD19F44503D8A2C04DD68B6AF83225DE84", "size": 2124},
+      {"name": "runtimes/win-arm64/native/onnxruntime_providers_shared.dll", "to": "onnxruntime_providers_shared.dll", "sha256": "AA6A5F21B054A909A980F8B1E231D201EB2C5BF96C9C65B151EE1E3EF8196A43", "size": 21304},
+      {"name": "runtimes/win-arm64/native/onnxruntime_providers_shared.lib", "to": "onnxruntime_providers_shared.lib", "sha256": "FC44915F50D0464B29449939582288A7D8F41CEB01CB24C3C4CC279E6F47E1C2", "size": 2314}
+    ]},
+    "onnxruntime-directml@arm64": {"url": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg", "sha256": "57e9f11b73437bef7a309496135d4c1f96b1a8e9ddba60013fa27bfc1d788681", "files": [
+      {"name": "LICENSE", "to": "licenses/microsoft.ml.onnxruntime.directml-LICENSE", "sha256": "C250D6278F0B47A6439FB7592B08B58A55EB9F535AA49A1DB63211C3F982B674", "size": 1094},
+      {"name": "ThirdPartyNotices.txt", "to": "licenses/microsoft.ml.onnxruntime.directml-ThirdPartyNotices.txt", "sha256": "FB0AF774B4D7CFFC5B9D046F2AAEADE2F37DF2F80ABF8033C95DFFFCC77A8866", "size": 331175},
+      {"name": "runtimes/win-arm64/native/onnxruntime.dll", "to": "onnxruntime.dll", "sha256": "939FA0BE435D253EADD9E394EE94AD6B6AC1878C83B64118BB4BDA669EB0E28C", "size": 17546784},
+      {"name": "runtimes/win-arm64/native/onnxruntime.lib", "to": "onnxruntime.lib", "sha256": "4B48F294224CDFE09EF77A6E1F5582BDA16A4ADBA047C1B073F752FCE83AE40C", "size": 2834},
+      {"name": "runtimes/win-arm64/native/onnxruntime_providers_shared.dll", "to": "onnxruntime_providers_shared.dll", "sha256": "3923290B6FC5DCD754B4D533463A9B8B46DA0889D3991EF4F9B9AFA17929E3E2", "size": 21528}
+    ]},
+    "trt-rtx@arm64": {"url": "https://files.pythonhosted.org/packages/47/27/722d2b0e061b49bce332c2b212ad29677ff82f87a7c07c69920cc9c993e2/onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.1-py3-none-win_arm64.whl", "sha256": "e6e05242db9b99685106260940301567016ed967c669d7411dc500c34a26dc13", "files": [
+      {"name": "onnxruntime_ep_nv_tensorrt_rtx/cudart64_13.dll", "to": "cudart64_13.dll", "sha256": "979768EA1C936965B29E22545509724230801599A34AB879B1601BAB7CFB768F", "size": 607344},
+      {"name": "onnxruntime_ep_nv_tensorrt_rtx/onnxruntime_providers_nv_tensorrt_rtx.dll", "to": "onnxruntime_providers_nv_tensorrt_rtx.dll", "sha256": "385F808B26B87E1149656A466B43C801521E1AEE59AACB7AA34C6ADAA962E2F7", "size": 2420848},
+      {"name": "onnxruntime_ep_nv_tensorrt_rtx/tensorrt_onnxparser_rtx_1_8.dll", "to": "tensorrt_onnxparser_rtx_1_8.dll", "sha256": "C1C1F661D7FA8A092DD30AD1ECB9422F871C968F840D96CCCA33579349A1D041", "size": 2432112},
+      {"name": "onnxruntime_ep_nv_tensorrt_rtx/tensorrt_plugins.dll", "to": "tensorrt_plugins.dll", "sha256": "CCA34755857806B01A370BF35A568B86822BD9C836715E49E885174B4412508D", "size": 42348656},
+      {"name": "onnxruntime_ep_nv_tensorrt_rtx/tensorrt_rtx_1_8.dll", "to": "tensorrt_rtx_1_8.dll", "sha256": "1EE0154512D6EA12A570159F08CAD056E06BAB5FE07E739496D390B72E13FDCF", "size": 199784560},
+      {"name": "ep.json", "to": "ep.json", "text": "{\"name\": \"trt-rtx\", \"epName\": \"NvTensorRTRTXExecutionProvider\", \"library\": \"onnxruntime_providers_nv_tensorrt_rtx.dll\", \"version\": \"0.5.1\"}", "sha256": "A9FAF9AD265635629498D525E5D2C8E3C226439B01378DDEF2C4F9DB3631FDC7", "size": 139}
+    ]},
+    "qnn@arm64": {"url": "https://files.pythonhosted.org/packages/58/e1/11928f69b03bac2cfd912e1f2e8e387d1c6aa9a6c7e4410eab095fdc10f3/onnxruntime_qnn-2.9.0-cp312-cp312-win_arm64.whl", "sha256": "3ee077a1a873cd5b2752b9f08845883c9fcc2ac6b1f44d593dd4d8e68470281c", "files": [
+      {"name": "onnxruntime_qnn/Genie.dll", "to": "Genie.dll", "sha256": "4FEEBE4AC88FC5F57B7F2348B63CA333B88286ADDE38C1FE46990B2EADD85B06", "size": 9912016},
+      {"name": "onnxruntime_qnn/libQnnHtpV68Skel.so", "to": "libQnnHtpV68Skel.so", "sha256": "C0075758D01C282563AE623FEC49B8C5F66E9A0CA8929DD5046B0100F1FC1327", "size": 13776676},
+      {"name": "onnxruntime_qnn/libqnnhtpv73.cat", "to": "libqnnhtpv73.cat", "sha256": "CBF2F3D2584853E79E93FE9193E8FE7CCA559D955F58DC85FFB551CDB464D5C5", "size": 12213},
+      {"name": "onnxruntime_qnn/libQnnHtpV73Skel.so", "to": "libQnnHtpV73Skel.so", "sha256": "A8F9C7C51721AB9F1479F99108C33E3FD04FFD09A3E3AD5C8FEA665FF19BD7CC", "size": 13813000},
+      {"name": "onnxruntime_qnn/libqnnhtpv81.cat", "to": "libqnnhtpv81.cat", "sha256": "5EE89AC1F59CD7622B9F4682B2ECF5D191001F969A29807539E81B5C22E0BD5D", "size": 12216},
+      {"name": "onnxruntime_qnn/libQnnHtpV81Skel.so", "to": "libQnnHtpV81Skel.so", "sha256": "E59942709781CCD0EAB53BD0541B8B9319B005C3A59A9620CEA873F88C5B955F", "size": 15028544},
+      {"name": "onnxruntime_qnn/LICENSE", "to": "licenses/onnxruntime_qnn-LICENSE", "sha256": "F11E754F932564A0D8A9AD2C233BF671253DDE137D3E2EF3082448BBE83E1764", "size": 1140},
+      {"name": "onnxruntime_qnn/ThirdPartyNotices.txt", "to": "licenses/onnxruntime_qnn-ThirdPartyNotices.txt", "sha256": "D039F057D20690116DAA1FC65165CD0221EE168208D770062A84C1B4D579ABB1", "size": 69810},
+      {"name": "onnxruntime_qnn/onnxruntime_providers_qnn.dll", "to": "onnxruntime_providers_qnn.dll", "sha256": "E5ABE02EC748F3C4D246749B198423F8C8EB04FA30671C3DD72067972C2956AD", "size": 4267216},
+      {"name": "onnxruntime_qnn/QnnGpu.dll", "to": "QnnGpu.dll", "sha256": "A62CE5FCCB2792516993DF4330A7E1532ED83412B92DC366D726B7D0962628E3", "size": 13567696},
+      {"name": "onnxruntime_qnn/QnnHtp.dll", "to": "QnnHtp.dll", "sha256": "93E6D8419F5AB63EC4F8BAAF9C132177266CF1FF8D8E44DE1811F129DA1E0CBE", "size": 4684496},
+      {"name": "onnxruntime_qnn/QnnHtpNetRunExtensions.dll", "to": "QnnHtpNetRunExtensions.dll", "sha256": "A47D94FE095A7DD3C10DD07EB78970D7140DB0E07CE620DEB662F4F696B630F9", "size": 1035472},
+      {"name": "onnxruntime_qnn/QnnHtpPrepare.dll", "to": "QnnHtpPrepare.dll", "sha256": "67A1335E88425AB519FA9DACEBB1641E13739F57B51BB21484AC5170923A4F6E", "size": 95739600},
+      {"name": "onnxruntime_qnn/QnnHtpV68Stub.dll", "to": "QnnHtpV68Stub.dll", "sha256": "871F7FB1DCA431E00BAC3E71A807A07D33CC49E2605602D10C6145FF2151264B", "size": 584400},
+      {"name": "onnxruntime_qnn/QnnHtpV73Stub.dll", "to": "QnnHtpV73Stub.dll", "sha256": "413BFF924DDBDE2B3BAA24651ECC19C720043D7AB4246F7227979B27BDE26B94", "size": 602832},
+      {"name": "onnxruntime_qnn/QnnHtpV81Stub.dll", "to": "QnnHtpV81Stub.dll", "sha256": "C905404BC243A6FA97C2D79CEA4928D3EEA4105CDD4A3215853BDCED47A31C50", "size": 608976},
+      {"name": "onnxruntime_qnn/QnnIr.dll", "to": "QnnIr.dll", "sha256": "B934839C49BCADC0E5346BDD498201EC0467ED3294A4889D05D76096D4D6A75B", "size": 1695952},
+      {"name": "onnxruntime_qnn/QnnSaver.dll", "to": "QnnSaver.dll", "sha256": "FA3B411676A90DF4C57CC12D1F12BC0143EE7EE235D4B22FACC9B99FBF6373EE", "size": 571600},
+      {"name": "onnxruntime_qnn/QnnSystem.dll", "to": "QnnSystem.dll", "sha256": "4518DF21320A8CFA2A37059CA52567B79A9BFBBB08A65D1AB08B40AE288FE058", "size": 3790544},
+      {"name": "ep.json", "to": "ep.json", "text": "{\"name\": \"qnn\", \"epName\": \"QNNExecutionProvider\", \"library\": \"onnxruntime_providers_qnn.dll\", \"version\": \"2.9.0\"}", "sha256": "527D2141A9025C9D153AE39FE489796DF7D884C73B8A15FA4322EA11981952D2", "size": 113}
+    ]}
+  },
+  "upstream": [
+    {"name": "ONNX Runtime (core)", "rows": ["onnxruntime"], "trust": "vendor", "signer": "Microsoft Corporation", "pinned": "/onnxruntime/core/version", "feed": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/index.json", "form": "text", "pattern": "\"(?P<v>\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?(?:-[\\w.]+)?)\"", "hold": "newest inside the TensorRT-RTX EP 0.5 test matrix (ORT 1.25-1.30)", "carry": ["https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/{v}/microsoft.ml.onnxruntime.{v}.nupkg"]},
+    {"name": "ONNX Runtime DirectML", "rows": ["onnxruntime-directml"], "trust": "vendor", "signer": "Microsoft Corporation", "pinned": "/onnxruntime/directml/version", "feed": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/index.json", "form": "text", "pattern": "\"(?P<v>\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?(?:-[\\w.]+)?)\"", "carry": ["https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/{v}/microsoft.ml.onnxruntime.directml.{v}.nupkg"]},
+    {"name": "DirectML", "rows": ["directml"], "trust": "vendor", "signer": "Microsoft Windows", "pinned": "/onnxruntime/directmlRuntime/version", "feed": "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/index.json", "form": "text", "pattern": "\"(?P<v>\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?(?:-[\\w.]+)?)\"", "carry": ["https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/{v}/microsoft.ai.directml.{v}.nupkg"]},
+    {"name": "ONNX Runtime MIGraphX (AMD Linux)", "pinned": "/onnxruntime/migraphx/version", "feed": "https://pypi.org/simple/onnxruntime-migraphx/", "form": "links", "pattern": "onnxruntime_migraphx-(?P<v>\\d+(?:\\.\\d+)*(?:(?:a|b|rc|\\.dev)\\d+)?)-"},
+    {"name": "Windows ML EP catalog", "rows": ["winml"], "trust": "hash", "pinned": "/winmlCatalog/version", "feed": "https://api.nuget.org/v3-flatcontainer/microsoft.windows.ai.machinelearning/index.json", "form": "text", "pattern": "\"(?P<v>\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?(?:-[\\w.]+)?)\"", "digests": {"feed": "https://www.nuget.org/api/v2/Packages(Id='Microsoft.Windows.AI.MachineLearning',Version='{v}')", "form": "text", "pattern": "<d:PackageHash>(?P<sha512>[A-Za-z0-9+/=]+)</d:PackageHash>"}, "carry": ["https://api.nuget.org/v3-flatcontainer/microsoft.windows.ai.machinelearning/{v}/microsoft.windows.ai.machinelearning.{v}.nupkg"]},
+    {"name": "TensorRT-RTX EP", "rows": ["pmml-trt-rtx"], "trust": "hash", "pinned": "/eps/trt-rtx/version", "feed": "https://pypi.org/simple/onnxruntime-ep-nv-tensorrt-rtx-cu13/", "form": "links", "pattern": "onnxruntime_ep_nv_tensorrt_rtx_cu13-(?P<v>\\d+(?:\\.\\d+)*(?:(?:a|b|rc|\\.dev)\\d+)?)-", "carry": ["onnxruntime_ep_nv_tensorrt_rtx_cu13-{v}-py3-none-win_amd64.whl", "onnxruntime_ep_nv_tensorrt_rtx_cu13-{v}-py3-none-win_arm64.whl", "\"version\": \"{v}\""]},
+    {"name": "OpenVINO EP", "rows": ["pmml-openvino"], "trust": "hash", "pinned": "/eps/openvino/version", "feed": "https://pypi.org/simple/onnxruntime-ep-openvino/", "form": "links", "pattern": "onnxruntime_ep_openvino-(?P<v>\\d+(?:\\.\\d+)*(?:(?:a|b|rc|\\.dev)\\d+)?)-", "carry": ["onnxruntime_ep_openvino-{v}-py3-none-win_amd64.whl", "\"version\": \"{v}\""]},
+    {"name": "WebGPU EP", "pinned": "/eps/webgpu/version", "feed": "https://pypi.org/simple/onnxruntime-ep-webgpu/", "form": "links", "pattern": "onnxruntime_ep_webgpu-(?P<v>\\d+(?:\\.\\d+)*(?:(?:a|b|rc|\\.dev)\\d+)?)-"},
+    {"name": "QNN EP", "rows": ["pmml-qnn"], "trust": "hash", "pinned": "/eps/qnn/version", "feed": "https://pypi.org/simple/onnxruntime-qnn/", "form": "links", "pattern": "onnxruntime_qnn-(?P<v>\\d+(?:\\.\\d+)*(?:(?:a|b|rc|\\.dev)\\d+)?)-", "carry": ["onnxruntime_qnn-{v}-cp312-cp312-win_amd64.whl", "onnxruntime_qnn-{v}-cp312-cp312-win_arm64.whl", "\"version\": \"{v}\""]},
+    {"name": "AMD GPU EP", "rows": ["pmml-amdgpu"], "trust": "hash", "pinned": "/eps/amdgpu/version", "none": "delivered by the Windows ML catalog on the PC"},
+    {"name": "ncnn", "pinned": "/ncnn/version", "feed": "https://api.github.com/repos/Tencent/ncnn/releases?per_page=30", "form": "releases", "pattern": "(?P<v>\\d{8})"},
+    {"name": "RIFE ncnn models", "pinned": "/ncnn/models/commit", "feed": "https://api.github.com/repos/styler00dollar/VapourSynth-RIFE-ncnn-Vulkan/commits/HEAD", "form": "commit"}
+  ]
 }

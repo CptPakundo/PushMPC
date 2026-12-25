@@ -1,0 +1,19 @@
+# VLC 3.0.24 sources: fetched by fetch-vlc-sources.sh, never kept here
+/COPYING.LIB
+/modules/**
+!/modules/
+!/modules/video_output/
+!/modules/video_output/win32/
+!/modules/video_output/win32/pm_nis_d3d11.*
+!/modules/video_output/win32/pm_pcsr_d3d11.*
+!/modules/video_output/win32/pm_hdr_d3d11.*
+!/modules/video_output/win32/pm_yuv_d3d11.*
+!/modules/video_output/win32/pm_film_d3d11.*
+!/modules/video_output/win32/pm_again_d3d11.*
+!/modules/video_output/win32/pm_shaders_d3d11.*
+!/modules/video_output/win32/pm_bridge_d3d11.h
+/include/
+!/modules/video_output/win32/pm_sensors_stub.c
+!/modules/video_output/opengl/
+!/modules/video_output/opengl/pm_glscale.*
+!/modules/video_output/opengl/pm_compat.*

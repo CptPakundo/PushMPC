@@ -1,7 +1,8 @@
 # PushMPC for IINA
 
 IINA plays video through its own copy of libmpv, and that copy is built without VapourSynth, so IINA cannot load the
-PushMPC filter (`pushmpc.Enhance`). Two tiers:
+PushMPC filter (`pushmpc.Enhance`). Two tiers; an Intel Mac has the second one only, and this plugin is all of PushMPC
+there:
 
 - **Frame generation and super resolution inside IINA (the bridge).** `brew install pushmpc` also installs
   `pushmpc-iina.so`, an mpv C plugin. IINA 1.5.1's libmpv has C plugins enabled and IINA's entitlements turn library
@@ -25,7 +26,7 @@ PushMPC filter (`pushmpc.Enhance`). Two tiers:
   - Ultra: FSRCNNX 16, or ArtCNN C4F32 for anime. Default on Max, Ultra, and M4 or newer Pro chips.
 
   ArtCNN (MIT) ships upstream only as compute shaders. `build.py` generates fragment-pass versions from the pinned
-  ONNX weights (`vsplugin/tools/artcnn_tool.py`), so they run on IINA's OpenGL 4.1.
+  ONNX weights (`routes/vapoursynth/tools/artcnn_tool.py`), so they run on IINA's OpenGL 4.1.
 
   A shader runs only when the video is drawn larger than its own size.
 - **Smooth motion:** `video-sync=display-resample`, `interpolation` and `tscale=oversample`. Each frame stays on screen
@@ -34,7 +35,7 @@ PushMPC filter (`pushmpc.Enhance`). Two tiers:
 - **HDR is left alone.** IINA's own EDR handling stays in charge.
 
 For real frame generation on a Mac (Apple's VideoToolbox interpolation and super resolution, or PushFPS's motion
-interpolation), use mpv with the PushMPC filter: `brew tap CptPakundo/pushmpc https://github.com/CptPakundo/PushMPC`,
+interpolation; Apple's chips only), use mpv with the PushMPC filter: `brew tap CptPakundo/pushmpc https://github.com/CptPakundo/PushMPC`,
 `brew install CptPakundo/pushmpc/pushmpc`, then `pushmpc-setup install`. See `packaging/homebrew`.
 
 ## Install
