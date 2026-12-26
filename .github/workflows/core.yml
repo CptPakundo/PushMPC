@@ -1,17 +1,40 @@
-# The Windows core build (pushcore, the filter, the updater, the VapourSynth plugin), called by release.yml and
-# dev-build.yml. The build steps are the pushmpc-core action (.github/actions/pushmpc-core), the packaging the
-# pushmpc-package action, so both shapes run the same steps:
-#   release.yml  core-cache (Linux) looks the output up under a hash of its inputs (.github/actions/pushmpc-core/key.sh);
-#                on a hit the core job is skipped and release.yml's build job restores core-out from the cache;
-#                otherwise the core job builds it and hands it on as the core-build artifact.
-#   dev-build    package: true: ONE Windows job looks the output up, builds it on a miss and packages Setup itself
-#                (no Linux hop, no second runner, no artifact round trip).
+# The Windows core build (pushcore, the filter, the updater, the VapourSynth plugin). The build steps are the pushmpc-core
+# action (.github/actions/pushmpc-core), the packaging the pushmpc-package action. Two shapes, the same steps:
+#   called (with source_ref: release.yml, vendor.yml)   core-cache (Linux) looks the output up under a hash of its
+#                inputs (.github/actions/pushmpc-core/key.sh); on a hit the core job is skipped; otherwise it builds and
+#                hands the output on as the core-build artifact. The caller takes it with the core-out action.
+#   on its own (no source_ref: a push to track/** that touches the Windows build, or `gh workflow run core.yml --ref
+#                <branch>`)   the quick test build: ONE Windows job looks the output up, builds it on a miss and packages
+#                Setup (artifact pushmpc-release, as in a release dry run, without the VLC, mpv, Plex, Kodi and Linux
+#                pieces). Never publishes.
+#   parts (either shape, input parts = a JSON list)   one job per engine part named there, no list of names here: pick-parts asks the build
+#                files which there are (schema/engine_parts.js). Each part alone, its stamp checked, started by the contract test, handed on
+#                as the artifact core-part-<id> (modules/<id> and the stamp). The whole core only with "core" in the list. With from and
+#                tag it is a trial: the part's files of that new release under our patch (scripts/engine-watch.ps1 -Carry), see pins.yml.
 # A tag build (fresh) never takes core-out or compiler output from a cache.
 name: core
 
 on:
+  push:
+    paths: ['routes/dshow/**', 'tests/contract/**', 'tests/data/**', 'tests/*.h', 'tests/support/**', 'cmake/test_data.cmake', 'tests/e2e/**', 'tests/unit/**', 'platform/**', 'engine/**', 'engines/grain/**', 'cmake/**', 'app/updater/**', 'app/installer/**', 'patches/**', 'pmml/scripts/**', 'pmml/src/**', 'pmml/include/**', 'scripts/pushmpc-install.ps1', 'scripts/pm_modules.ps1', 'scripts/pm_install*', 'routes/*/install/**', 'scripts/runtime-pins.json', 'scripts/pm_*.ps1', 'scripts/engine-*', 'scripts/*pin*.json', 'routes/vapoursynth/src/**', 'routes/vapoursynth/CMakeLists.txt', '.github/actions/**', 'integrations/mpv/content-helper/**', '.github/workflows/core.yml']
+    branches: ['**']
+  workflow_dispatch:
+    inputs:
+      parts: { description: 'engine parts to build alone, a JSON list such as ["core-dml"]; "core" = the whole core too; empty = the whole core', default: '' }
   workflow_call:
     inputs:
+      parts:
+        description: 'engine parts to build alone (a JSON list; "core" in it = the whole core as well); empty = the whole core'
+        type: string
+        default: ''
+      from:
+        description: 'trial: the source of a new release, veyra or pushfps'
+        type: string
+        default: ''
+      tag:
+        description: "trial: that release's tag"
+        type: string
+        default: ''
       source_ref:
         description: 'Branch or commit of this repository to build'
         type: string
@@ -22,10 +45,6 @@ on:
         default: false
       fresh:
         description: 'A tag build: no cached core output, the compiler cache rewritten'
-        type: boolean
-        default: false
-      package:
-        description: 'dev-build: one job that also packages Setup (artifact pushmpc-release)'
         type: boolean
         default: false
     outputs:
@@ -48,9 +67,67 @@ on:
 permissions:
   contents: read
 
+# a newer test build of a branch replaces the older one (its caches are saved right after each step); a called build
+# belongs to its caller's run
+concurrency:
+  group: core-${{ github.ref }}-${{ inputs.source_ref && github.run_id || 'own' }}${{ inputs.from && format('-{0}', inputs.from) || '' }}
+  cancel-in-progress: ${{ !inputs.source_ref }}
+
 jobs:
+  pick-parts:
+    if: ${{ inputs.parts }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      parts: ${{ steps.list.outputs.parts }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.source_ref }}', persist-credentials: false }
+      - id: list
+        env: { PARTS: '${{ inputs.parts }}' }
+        run: node schema/engine_parts.js list "$PARTS"
+
+  part:
+    needs: pick-parts
+    if: ${{ needs.pick-parts.outputs.parts != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.pick-parts.outputs.parts) }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GIT_TERMINAL_PROMPT: 0
+      GCM_INTERACTIVE: never
+      SCCACHE_DIR: ${{ github.workspace }}\sccache
+      SCCACHE_CACHE_SIZE: 3G
+      SCCACHE_IDLE_TIMEOUT: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.source_ref }}', path: repo, persist-credentials: false }
+      - name: The new release's files of this part, under our patch
+        if: ${{ inputs.tag }}
+        shell: pwsh
+        env: { FROM: '${{ inputs.from }}', TAG: '${{ inputs.tag }}' }
+        run: |
+          & repo/scripts/engine-watch.ps1 -Source $env:FROM -NewTag $env:TAG -Work "$env:RUNNER_TEMP\watch" -Carry '${{ matrix.part }}'
+          exit $LASTEXITCODE
+      - uses: ./repo/.github/actions/pushmpc-core
+        with:
+          part: ${{ matrix.part }}
+          dry_run: ${{ inputs.dry_run || !inputs.source_ref }}
+          fresh: ${{ inputs.fresh }}
+          nvof_headers: ${{ secrets.NVOF_SDK_HEADERS }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-part-${{ matrix.part }}${{ inputs.from && format('-{0}', inputs.from) || '' }}
+          path: ${{ github.workspace }}/core-out/
+          if-no-files-found: error
+          retention-days: 3
+
   core-cache:
-    if: ${{ !inputs.package }}
+    if: ${{ inputs.source_ref && (!inputs.parts || contains(inputs.parts, '"core"')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -74,7 +151,7 @@ jobs:
 
   core:
     needs: core-cache
-    if: ${{ !cancelled() && (inputs.package || (needs.core-cache.result == 'success' && needs.core-cache.outputs.hit != 'true')) }}
+    if: ${{ !cancelled() && (!inputs.parts || contains(inputs.parts, '"core"')) && (!inputs.source_ref || (needs.core-cache.result == 'success' && needs.core-cache.outputs.hit != 'true')) }}
     runs-on: windows-latest
     timeout-minutes: 100
     outputs:
@@ -96,7 +173,7 @@ jobs:
           path: repo
           persist-credentials: false
 
-      # one job (dev-build): the lookup happens here; release.yml's core-cache did it already
+      # on its own: the lookup happens here; called: core-cache did it already
       - name: Key
         id: key
         shell: bash
@@ -104,14 +181,14 @@ jobs:
           NVOF: ${{ secrets.NVOF_SDK_HEADERS != '' }}
         run: echo "key=$(sh repo/.github/actions/pushmpc-core/key.sh repo "$NVOF")" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
-        if: ${{ inputs.package && !inputs.fresh }}
+        if: ${{ !inputs.source_ref }}
         id: lookup
         with: { path: core-out, key: '${{ steps.key.outputs.key }}', enableCrossOsArchive: true }
 
       - uses: ./repo/.github/actions/pushmpc-core
         if: steps.lookup.outputs.cache-hit != 'true'
         with:
-          dry_run: ${{ inputs.dry_run }}
+          dry_run: ${{ inputs.dry_run || !inputs.source_ref }}
           fresh: ${{ inputs.fresh }}
           nvof_headers: ${{ secrets.NVOF_SDK_HEADERS }}
 
@@ -121,7 +198,7 @@ jobs:
         with: { path: core-out, key: '${{ steps.key.outputs.key }}', enableCrossOsArchive: true }
 
       - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.package }}
+        if: ${{ inputs.source_ref }}
         with:
           name: core-build
           path: ${{ github.workspace }}/core-out/
@@ -135,9 +212,9 @@ jobs:
           if-no-files-found: error
 
       - uses: ./repo/.github/actions/pushmpc-package
-        if: ${{ inputs.package }}
+        if: ${{ !inputs.source_ref }}
         with:
-          dry_run: ${{ inputs.dry_run }}
+          dry_run: ${{ inputs.dry_run || !inputs.source_ref }}
           signing_key: ${{ secrets.PUSHMPC_SIGNING_KEY }}
           codesign_pfx: ${{ secrets.CODESIGN_PFX_BASE64 }}
           codesign_password: ${{ secrets.CODESIGN_PFX_PASSWORD }}

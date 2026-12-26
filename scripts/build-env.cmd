@@ -4,7 +4,7 @@ rem it sets the caller's environment.
 rem   - Visual Studio's x64 build environment. vcvars64.bat takes 1-2 s, so its result is kept in
 rem     %TEMP%\pushmpc-vsenv-x64.txt and reused while that Visual Studio's default toolset is unchanged. Skipped when
 rem     the shell already is an x64 Visual Studio prompt.
-rem   - CMake and Ninja from Visual Studio on PATH.
+rem   - CMake and Ninja from Visual Studio on PATH; PUSHMPC_CMAKE (a folder, set by the cloud jobs) = that CMake before it.
 rem   - A compiler cache when one is installed (ccache, or sccache). PUSHMPC_LAUNCHER then holds the CMake options for it
 rem     (an empty launcher without one, so a tree configured with a cache before still builds when it is gone).
 rem   - PUSHMPC_PARALLEL: "--parallel N -- [ninja options]" for cmake --build (N = PUSHMPC_JOBS when set, else the
@@ -19,6 +19,8 @@ rem   PUSHMPC_LOAD            ninja starts no new job while the system load is a
 rem                           throttle each other instead of overloading the machine)
 rem   PUSHMPC_BUILD_ENV       a .cmd with your own settings, called first (default: pushmpc-build-env.cmd next to the
 rem                           repository folder or inside it, when there is one; it is never committed)
+rem   PUSHMPC_DEPS            the dependencies folder: required (set it there), on CI only it defaults to <repo>\deps,
+rem                           so a checkout never gets SDKs fetched into it by accident
 rem   PUSHMPC_CCACHE_BASEDIR  ccache's base_dir for every build (default: the repository for the filter, updater,
 rem                           installer and plugin; the folder holding the build tree for build-pushmpc.cmd), so
 rem                           checkouts with the same layout share cache hits
@@ -30,7 +32,8 @@ if defined PUSHMPC_BUILD_ENV (call "%PUSHMPC_BUILD_ENV%" || exit /b 1) else (
   if exist "%PUSHMPC_REPO_PARENT%\pushmpc-build-env.cmd" call "%PUSHMPC_REPO_PARENT%\pushmpc-build-env.cmd"
   if exist "%PUSHMPC_REPO%\pushmpc-build-env.cmd" call "%PUSHMPC_REPO%\pushmpc-build-env.cmd"
 )
-if not defined PUSHMPC_DEPS set "PUSHMPC_DEPS=%PUSHMPC_REPO%\deps"
+if not defined PUSHMPC_DEPS if defined CI set "PUSHMPC_DEPS=%PUSHMPC_REPO%\deps"
+if not defined PUSHMPC_DEPS (echo build-env: PUSHMPC_DEPS is not set ^(set it in pushmpc-build-env.cmd beside the repository^) & exit /b 1)
 
 rem ---- Visual Studio
 if /i "%VSCMD_ARG_TGT_ARCH%"=="x64" if exist "%VCToolsInstallDir%bin\Hostx64\x64\cl.exe" goto :vs_ready
@@ -64,6 +67,7 @@ for /f "usebackq tokens=1* delims==" %%a in ("%PUSHMPC_VSENV%") do (
 :vs_ready
 if not defined PUSHMPC_VS set "PUSHMPC_VS=%VSINSTALLDIR:~0,-1%"
 set "PATH=%PUSHMPC_VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;%PUSHMPC_VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja;%PATH%"
+if defined PUSHMPC_CMAKE set "PATH=%PUSHMPC_CMAKE%;%PATH%"
 
 rem ---- compiler cache
 set "PUSHMPC_LAUNCHER=-DCMAKE_C_COMPILER_LAUNCHER= -DCMAKE_CXX_COMPILER_LAUNCHER="

@@ -72,6 +72,12 @@ struct Options {
     // above kLineTau) and the two warped frames disagree there, the blend mask is pushed towards one frame
     // (smoothstep 0.35..0.65): one sharp line instead of two faint ones. synth_line graphs / synthCpu(lineArt).
     bool lineArt = false;
+    // Appended (VFG-EMA, tiers vfg540 / vfg448 / vfg384: NVIDIA's frame generation network as ONNX graphs, vfg_ema.h): the
+    // library or folder that holds its weight table
+    std::string vfgWeights;
+    // the graph variant that passed the correctness gate in this backend's probe (vfgEmaVariantName; Candidate::variant);
+    // empty: measured at creation (vfgEmaVariantMeasured)
+    std::string vfgVariant;
 };
 
 struct Stats {
@@ -88,15 +94,6 @@ public:
     // ("per t"); more runs it once at tRef and rebuilds every t from its motion ("flow once"). 0 = always per t.
     virtual bool setPair(const Frame& a, const Frame& b, int phases, std::string* err) = 0;
     virtual bool render(float t, const OutFrame& out, std::string* err) = 0;
-    // A phase per pixel (the held-drawing repair: parts of one frame that share a pair at different phases, one network
-    // run): t per cell of a mapW x mapH grid over the picture, bilinear; the network runs at tRef (synth_map-<fmt>.onnx).
-    // Backends without it return false (ncnn; ONNX Runtime without the graph).
-    virtual bool renderMap(const float* tMap, int mapW, int mapH, const OutFrame& out, std::string* err)
-    {
-        (void)tMap; (void)mapW; (void)mapH; (void)out;
-        if (err) *err = "per-pixel phase is not supported by this backend";
-        return false;
-    }
     virtual Stats stats() const = 0;
     virtual std::string describe() const = 0;
 };
@@ -126,6 +123,10 @@ struct DeviceInfo {
     std::string note;
 };
 std::vector<DeviceInfo> listDevices(const std::string& runtimeDir, std::string* log);
+
+// Keeps the module (DLL, shared object) pmml is linked into loaded until the process ends, for hosts that keep a pmml
+// thread or session beyond their own objects (pushmpc/content_model.h: the image model, loaded once per process).
+void pinHostModule();
 
 // The PushFlow tiers: which model and how large the network runs (PushFPS docs/PUSHFLOW.md, 3.1.6+).
 struct NetworkSize { int w = 0, h = 0, padW = 0, padH = 0; };

@@ -6,7 +6,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(pmml CXX)
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/msvc-loop-guard.cmake")   # MSVC loop optimiser bug guard (/d2NoLUR)
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)   # the one plan's headers (logic/auto/candidates.h: Auto's pick of the measured candidates) need C++20
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # MSVC runtime: the parent's choice (the vsplugin builds /MT). ncnn's Windows release package is /MD, so the ncnn
@@ -41,8 +41,18 @@ else()
   message(STATUS "pmml: ONNX Runtime headers API ${PMML_ORT_API} (plugin EPs built in)")
 endif()
 
-add_library(pmml STATIC src/common.cpp src/platform.cpp src/cpu.cpp src/ort.cpp src/autobench.cpp src/upscale.cpp)
-target_include_directories(pmml PUBLIC include PRIVATE src ${PMML_ORT_INCLUDE})
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/pm_data_root.cmake")   # pm_data_root.h's Windows bodies, linked by every target here
+add_library(pmml STATIC src/common.cpp src/platform.cpp src/cpu.cpp src/ort.cpp src/ort_ep.cpp src/runtime.cpp src/autobench.cpp src/upscale.cpp
+            src/vfg_ema.cpp third_party/vfg-ema32/VfgEma32OnnxBuilder.cpp)
+# the vendored VFG-EMA builder keeps Veyra's namespace (veyra::pipeline::amd_vfg_detail); the engine library linked into
+# pushcore has its own copy of the same functions, so pmml's copy is renamed (one-definition rule, LNK2005 otherwise)
+target_compile_definitions(pmml PRIVATE amd_vfg_detail=pmml_vfg_ema_detail)
+target_include_directories(pmml PUBLIC include PRIVATE src third_party/vfg-ema32 ${PMML_ORT_INCLUDE} "${CMAKE_CURRENT_LIST_DIR}/../engine/include")
+# VFG-EMA (third_party/vfg-ema32): the FP16 weights become graph constants bit for bit on every OS; no FMA contraction
+# in the builder (its float tables, e.g. the warp grid, must match across compilers)
+if(NOT MSVC)
+  set_source_files_properties(third_party/vfg-ema32/VfgEma32OnnxBuilder.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 find_package(Threads REQUIRED)
 target_link_libraries(pmml PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 if(WIN32)
@@ -70,14 +80,8 @@ target_compile_definitions(pmml PUBLIC PMML_WITH_NCNN=${PMML_WITH_NCNN})
 
 add_executable(pmml_cli tools/pmml_cli.cpp tools/y4m.h)
 target_link_libraries(pmml_cli PRIVATE pmml)
-add_executable(pmml_unit tests/pmml_unit.cpp)
+add_executable(pmml_unit ../tests/unit/pmml_unit.cpp ../tests/contract/logic_test.cpp)   # + the one test runner
 target_link_libraries(pmml_unit PRIVATE pmml)
-target_include_directories(pmml_unit PRIVATE src)
+target_compile_definitions(pmml_unit PRIVATE amd_vfg_detail=pmml_vfg_ema_detail)   # as pmml (above)
+target_include_directories(pmml_unit PRIVATE src third_party/vfg-ema32 "${CMAKE_CURRENT_LIST_DIR}/../engine/include")
 target_compile_definitions(pmml_unit PRIVATE "PMML_PIN_FILE=\"${CMAKE_CURRENT_SOURCE_DIR}/../scripts/anime-models-pin.json\"")
-# registered only where it is built: a parent that adds pmml with EXCLUDE_FROM_ALL (the Kodi add-on, the mpv content
-# helper) builds the library alone, and a registered but unbuilt pmml_unit would fail its ctest
-get_property(_pmml_excluded DIRECTORY PROPERTY EXCLUDE_FROM_ALL)
-if(NOT _pmml_excluded)
-  enable_testing()
-  add_test(NAME pmml_unit COMMAND pmml_unit)
-endif()
