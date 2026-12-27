@@ -2,7 +2,7 @@
 // pmml_winml_ep.exe: an ONNX Runtime plugin EP that exists only through the Windows ML ExecutionProviderCatalog (AMD's
 // AMDGPUExecutionProvider; Windows 11 24H2+), made usable by pmml: the catalog is asked for the EP (Windows downloads and
 // installs it on first use, as Windows ML apps do), and the library path it reports is written to
-// <out>\ep.json {name, epName, library, version, source}, which pmml registers like any pinned plugin EP (src/ort.cpp).
+// <out>\ep.json {name, epName, library, version, source}, which pmml registers like any pinned plugin EP (src/ort_ep.cpp).
 //
 //   pmml_winml_ep.exe --winml <dir with Microsoft.Windows.AI.MachineLearning.dll> --out <pmml>\eps\amdgpu
 //                     [--id amdgpu] [--ep AMDGPUExecutionProvider] [--fallback MIGraphXExecutionProvider] [--no-ensure]
@@ -24,6 +24,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "../../base/utf8.h"   // the one UTF-8 conversion (D20)
 
 namespace {
 
@@ -56,14 +57,6 @@ bool flag(int argc, wchar_t** argv, const wchar_t* name)
 {
     for (int i = 1; i < argc; ++i) if (!wcscmp(argv[i], name)) return true;
     return false;
-}
-std::string utf8(const std::wstring& w)
-{
-    if (w.empty()) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(size_t(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
 }
 std::string jsonEscape(const std::string& s)
 {
@@ -115,9 +108,9 @@ int wmain(int argc, wchar_t** argv)
         std::fprintf(stderr, "usage: pmml_winml_ep --winml <dir> --out <eps\\id dir> [--id amdgpu] [--ep AMDGPUExecutionProvider] [--fallback <EpName>] [--no-ensure]\n");
         return 2;
     }
-    const std::string id = utf8(arg(argc, argv, L"--id", L"amdgpu"));
-    const std::string epName = utf8(arg(argc, argv, L"--ep", L"AMDGPUExecutionProvider"));
-    const std::string fallback = utf8(arg(argc, argv, L"--fallback"));
+    const std::string id = pm::stored::Bytes(arg(argc, argv, L"--id", L"amdgpu"));
+    const std::string epName = pm::stored::Bytes(arg(argc, argv, L"--ep", L"AMDGPUExecutionProvider"));
+    const std::string fallback = pm::stored::Bytes(arg(argc, argv, L"--fallback"));
     const bool noEnsure = flag(argc, argv, L"--no-ensure");
 
     // the Windows ML DLL and its own dependencies from its folder only
@@ -161,7 +154,7 @@ int wmain(int argc, wchar_t** argv)
     const std::wstring file = out + L"\\ep.json";
     FILE* f = nullptr;
     if (_wfopen_s(&f, file.c_str(), L"wb") != 0) f = nullptr;
-    if (!f) return result(4, "write-failed", "could not write " + utf8(file));
+    if (!f) return result(4, "write-failed", "could not write " + pm::stored::Bytes(file));
     std::fwrite(json.data(), 1, json.size(), f);
     std::fclose(f);
     return result(0, "ready", used + " " + fwd);

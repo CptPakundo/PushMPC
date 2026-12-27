@@ -171,8 +171,8 @@ class Pipeline:
             o.log_severity_level = 3
             data = make_graphs.patch_sizes((graphs / name).read_bytes(), sizes)
             return ort.InferenceSession(data, o, providers=list(providers))
-        self.pack = session("pack-yuv.onnx", {"net_size": [1, 3, self.nh, self.nw], "pads": [0, 0, 0, 0, 0, 0, self.ph - self.nh, self.pw - self.nw]})
-        self.synth = session("synth-yuv.onnx", {"crop_end": [self.nh, self.nw]})
+        self.pack = session(f"pack-yuv-{make_graphs.CODES}.onnx", {"net_size": [1, 3, self.nh, self.nw], "pads": [0, 0, 0, 0, 0, 0, self.ph - self.nh, self.pw - self.nw]})
+        self.synth = session(f"synth-yuv-{make_graphs.CODES}.onnx", {"crop_end": [self.nh, self.nw]})
         self.addt = session("addt.onnx", {})
 
     def network(self, fa, fb, t):
@@ -200,19 +200,21 @@ class Pipeline:
             s = (t / t_ref, (1 - t) / (1 - t_ref))
         return from_rgb(synth_numpy(fa, fb, g0, g1, m, s, self.aff, self.nw, self.nh), self.colour)
 
+    def pack_feed(self, a, b):
+        """the pack graph's inputs: two pictures' planes of 16-bit codes, as floats"""
+        planes = {f"{n}_{c}": plane[None, None].astype(np.float32) for n, picture in (("a", a), ("b", b)) for c, plane in zip("yuv", picture)}
+        return {**planes, "colour": self.colour}
+
     def graph_frame(self, a, b, t, t_ref=None):
-        feed = {"a_y": a[0][None, None], "a_u": a[1][None, None], "a_v": a[2][None, None],
-                "b_y": b[0][None, None], "b_u": b[1][None, None], "b_v": b[2][None, None],
-                "colour": self.colour}
-        small, fa, fb = self.pack.run(["small_ab", "frame_a", "frame_b"], feed)
+        small, fa, fb = self.pack.run(["small_ab", "frame_a", "frame_b"], self.pack_feed(a, b))
         x = self.addt.run(["net_input"], {"small_ab": small, "t": np.array([t if t_ref is None else t_ref], np.float32)})[0]
         _, g0, g1, m = self.net.run(None, {self.net_in: x})[:4]
         if not self.mask_for_first:
             m = 1 - m
         s = [1.0, 1.0] if t_ref is None else [t / t_ref, (1 - t) / (1 - t_ref)]
-        y, u, v = self.synth.run(["out_y", "out_u", "out_v"], {"frame_a": fa, "frame_b": fb, "grid0": g0, "grid1": g1, "mask": m,
-                                 "scale": np.array(s, np.float32), "affine": np.array(self.aff, np.float32), "colour": self.colour})
-        return y[0, 0], u[0, 0], v[0, 0]
+        planes = self.synth.run(["out_y", "out_u", "out_v"], {"frame_a": fa, "frame_b": fb, "grid0": g0, "grid1": g1, "mask": m,
+                                "scale": np.array(s, np.float32), "affine": np.array(self.aff, np.float32), "colour": self.colour})
+        return tuple(p[0, 0].astype(np.uint16) for p in planes)   # whole codes already: the graph rounds
 
 
 def rebuild_check(models: Path, graphs: Path):
