@@ -2,8 +2,9 @@
 #pragma once
 #include "pmml/pmml.h"
 #include "pmml/upscale.h"
+#include "../../base/clock.h"   // the one monotonic clock
+#include "../../base/utf8.h"   // a UTF-8 text as the path it names: every file pmml opens by name (D20)
 
-#include <chrono>
 #include <map>
 #include <memory>
 #include <string>
@@ -23,16 +24,11 @@ std::vector<std::string> jsonKeys(const std::string& s, const std::string& path)
 std::string jsonEscape(const std::string& v);
 
 // A plugin EP device belongs to the EP when its EpDevice_EpName is the EP's documented name (ep.json epName) or the name
-// pmml registered the library under (eps/<id>): TensorRT-RTX 0.5.0 under ONNX Runtime 1.30 reports the latter, and
+// pmml registered the library under (eps/<id>): TensorRT-RTX 0.5.0 under ONNX Runtime 1.30 reports the latter (0.5.1 still finds the device), and
 // matching only the documented name lost every RTX device (pmml_unit checks both, and neither)
 inline bool epDeviceMatches(const char* deviceEpName, const std::string& documented, const std::string& registered) {
     if (!deviceEpName || !*deviceEpName) return false;
     return documented == deviceEpName || (!registered.empty() && registered == deviceEpName);
-}
-
-inline double nowMs() {
-    using namespace std::chrono;
-    return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
 }
 
 // A shared library loaded by full path (its own folder first for its dependencies).
@@ -45,6 +41,7 @@ public:
     bool open(const std::string& path, std::string* err);
     void* symbol(const char* name) const;
     bool loaded() const { return handle_ != nullptr; }
+    void adopt(void* h) { handle_ = h; }   // a module the process already holds (runtime.h)
 private:
     void* handle_ = nullptr;
 };
@@ -67,7 +64,27 @@ std::unique_ptr<Interpolator> createOrt(const Options& o, std::string* err);
 std::vector<DeviceInfo> listOrt(const std::string& runtimeDir, std::string* log);
 std::unique_ptr<RawSession> createOrtRaw(const std::string& runtimeDir, const Backend& b, const std::string& model,
                                          const std::vector<std::pair<std::string, int64_t>>& dims, const std::string& cacheDir, std::string* err);
+struct UpscaleFiles { std::string weights, graph, in, out; };   // where a model's files lie
+UpscaleFiles upscaleFiles(const UpscaleOptions& o, const UpscaleModel& m);
 std::unique_ptr<Upscaler> createOrtUpscaler(const UpscaleOptions& o, std::string* err);   // the anime upscalers
+// One in-memory ONNX graph with named host tensors (VFG-EMA): inputs and outputs of any element type, host memory.
+struct GraphTensor {
+    std::string name;
+    int type = 1;                    // ONNX element type: 1 float, 10 float16, 7 int64
+    std::vector<int64_t> shape;
+    std::vector<uint8_t> data;
+};
+class GraphSession {
+public:
+    virtual ~GraphSession() = default;
+    virtual std::vector<std::string> outputNames() const = 0;
+    virtual bool run(const std::vector<GraphTensor>& inputs, std::vector<GraphTensor>* outputs, std::string* err) = 0;
+    virtual std::string describe() const = 0;
+};
+// VFG-EMA (vfg_ema.cpp): tiers vfg540 / vfg448 / vfg384 (the flow size's short side)
+std::unique_ptr<Interpolator> createVfgEma(const Options& o, std::string* err);
+std::unique_ptr<GraphSession> createOrtGraph(const std::string& runtimeDir, const Backend& b, const std::vector<uint8_t>& model, const std::string& cacheDir,
+                                             std::string* err, bool strict = false);   // strict: PMML_NO_CPU_FALLBACK=1 applies
 #if PMML_WITH_NCNN
 std::unique_ptr<Interpolator> createNcnn(const Options& o, std::string* err);
 std::vector<DeviceInfo> listNcnn(const std::string& runtimeDir, std::string* log);

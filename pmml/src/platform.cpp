@@ -18,24 +18,13 @@
 namespace pmml {
 namespace detail {
 
-#ifdef _WIN32
-static std::wstring widen(const std::string& s) {
-    if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), nullptr, 0);
-    std::wstring w(size_t(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), w.data(), n);
-    for (auto& ch : w) if (ch == L'/') ch = L'\\';
-    return w;
-}
-#endif
-
 Library::~Library() {
     // Never unloaded: ONNX Runtime and its EPs keep threads and static state alive until the process ends.
 }
 
 bool Library::open(const std::string& path, std::string* err) {
 #ifdef _WIN32
-    HMODULE h = LoadLibraryExW(widen(path).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    HMODULE h = LoadLibraryExW(pm::stored::Path(path).make_preferred().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!h) { if (err) *err = "cannot load " + path + " (error " + std::to_string(GetLastError()) + ")"; return false; }
     handle_ = h;
 #else
@@ -100,6 +89,7 @@ std::unique_ptr<Interpolator> Interpolator::create(const Options& o, std::string
         if (err) *err = "frame size must be positive (and even for 4:2:0)";
         return nullptr;
     }
+    if (o.backend.runtime == "ort" && o.tier.rfind("vfg", 0) == 0) return detail::createVfgEma(o, err);
     if (o.backend.runtime == "ort") return detail::createOrt(o, err);
 #if PMML_WITH_NCNN
     if (o.backend.runtime == "ncnn") return detail::createNcnn(o, err);
@@ -121,6 +111,16 @@ std::vector<DeviceInfo> listDevices(const std::string& runtimeDir, std::string* 
     v.insert(v.end(), n.begin(), n.end());
 #endif
     return v;
+}
+
+void pinHostModule() {
+#ifdef _WIN32
+    HMODULE h = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&pinHostModule), &h);
+#elif defined(RTLD_NODELETE) && defined(RTLD_NOLOAD)
+    Dl_info i{};
+    if (dladdr((void*)&pinHostModule, &i) && i.dli_fname) (void)dlopen(i.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);
+#endif
 }
 
 }  // namespace pmml

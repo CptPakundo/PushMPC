@@ -181,10 +181,6 @@ def _resize_to(g, x, hw, mode="linear"):
     return g.op("Resize", [x, "", "", g.op("Concat", [c, hw], axis=0)], mode=mode, coordinate_transformation_mode="half_pixel")
 
 
-def _scale_hw(g, x, s):
-    return g.op("Mul", [_hw(g, x), g.i64([s, s])])
-
-
 # ---------------------------------------------------------------------------------------------------------------
 # wrappers
 
