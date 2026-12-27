@@ -1,0 +1,9 @@
+{
+  "about": "mpv's colour names -> ITU-T H.273 codes (VapourSynth's), as the plugin's arguments matrix / transfer / primaries: generated into the Lua files named here (schema/gen.js).",
+  "files": ["integrations/mpv/pushmpc.lua"],
+  "tables": {
+    "MATRIX": { "bt.709": 1, "bt.601": 6, "bt.2020-ncl": 9, "bt.2020-cl": 10, "smpte-240m": 7, "ycgco": 8, "rgb": 0 },
+    "TRANSFER": { "bt.1886": 1, "srgb": 13, "linear": 8, "pq": 16, "hlg": 18, "gamma2.2": 4, "gamma2.8": 5 },
+    "PRIMARIES": { "bt.601-525": 6, "bt.601-625": 5, "bt.709": 1, "bt.2020": 9, "bt.470m": 4, "cie1931": 10, "dci-p3": 11, "display-p3": 12, "ebu3213": 22, "film-c": 8 }
+  }
+}
