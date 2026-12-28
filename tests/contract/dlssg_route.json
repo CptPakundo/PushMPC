@@ -1,0 +1,20 @@
+{
+  "about": "pmu::ChooseDlssgRoute's own rows (c02, A17-4; own file c02b, C02-4), read by the plan module's scenario reader: route = its inputs by field name (a record's as transfusion.<field> / port.<field>, latch as a route name; an unknown word is not taken), expect = route (its name) and lite. of = the old auto_test line the row replaced. A top-level row key the file does not take fails.",
+  "rows": [
+    {"id": "c02.dlssg.noPort", "of": 485, "route": {"portUsable": false, "transfusion.runs": 3, "transfusion.msPerGen": 2}, "expect": {"route": "Transfusion"}},
+    {"id": "c02.dlssg.default", "of": 486, "route": {"portUsable": true}, "expect": {"route": "Transfusion"}},
+    {"id": "c02.dlssg.selfTest", "of": 487, "route": {"portUsable": true, "transfusion.runs": 1, "transfusion.msPerGen": 2}, "expect": {"route": "Port"}},
+    {"id": "c02.dlssg.measurePort", "of": 488, "route": {"portUsable": true, "portPassed": true, "transfusion.runs": 1, "transfusion.msPerGen": 2}, "expect": {"route": "Port"}},
+    {"id": "c02.dlssg.portCheaper", "of": 489, "route": {"portUsable": true, "portPassed": true, "transfusion.runs": 4, "transfusion.msPerGen": 2, "port.runs": 4, "port.msPerGen": 1.5}, "expect": {"route": "Port"}},
+    {"id": "c02.dlssg.tCheaper", "of": 490, "route": {"portUsable": true, "portPassed": true, "transfusion.runs": 4, "transfusion.msPerGen": 1.5, "port.runs": 4, "port.msPerGen": 2}, "expect": {"route": "Transfusion"}},
+    {"id": "c02.dlssg.nearTie", "of": 491, "route": {"portUsable": true, "portPassed": true, "transfusion.runs": 4, "transfusion.msPerGen": 2, "port.runs": 4, "port.msPerGen": 1.98}, "expect": {"route": "Transfusion"}},
+    {"id": "c02.dlssg.portCrash", "of": 492, "route": {"portUsable": true, "portPassed": true, "transfusion.runs": 4, "transfusion.msPerGen": 2, "port.runs": 4, "port.crashes": 1, "port.msPerGen": 1}, "expect": {"route": "Transfusion"}},
+    {"id": "c02.dlssg.tCrash", "of": 493, "route": {"portUsable": true, "portPassed": true, "transfusion.runs": 4, "transfusion.crashes": 1, "transfusion.msPerGen": 1, "port.runs": 4, "port.msPerGen": 2}, "expect": {"route": "Port"}},
+    {"id": "c02.dlssg.tCrashFirst", "of": 494, "route": {"portUsable": true, "transfusion.crashes": 1}, "expect": {"route": "Port"}},
+    {"id": "c02.dlssg.noTransfusion", "of": 495, "route": {"portUsable": true, "transfusionUsable": false}, "expect": {"route": "Port"}},
+    {"id": "c02.dlssg.litePassed", "of": 496, "route": {"portUsable": true, "portPassed": true, "wantLite": true}, "expect": {"route": "Port", "lite": 1}},
+    {"id": "c02.dlssg.liteUntested", "of": 497, "route": {"portUsable": true, "wantLite": true}, "expect": {"route": "Transfusion", "lite": 0}},
+    {"id": "c02.dlssg.latchT", "of": 498, "route": {"portUsable": true, "portPassed": true, "wantLite": true, "latch": "Transfusion"}, "expect": {"route": "Transfusion", "lite": 0}},
+    {"id": "c02.dlssg.latchPort", "of": 499, "route": {"portUsable": true, "latch": "Port", "portPassed": true, "transfusion.runs": 4, "transfusion.msPerGen": 1, "port.runs": 4, "port.msPerGen": 3}, "expect": {"route": "Port"}}
+  ]
+}
