@@ -34,10 +34,10 @@ param(
     [Parameter(Position = 0)]
     [ValidateSet('launch', 'enable', 'disable', 'status')]
     [string]$Action = 'status',
-    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'PushMPC'),
+    [string]$InstallDir = '',
     [string]$Player = '',
     [string[]]$Players = @(),
-    [string]$StartMenu = (Join-Path ([Environment]::GetFolderPath('Programs')) 'PushMPC'),
+    [string]$StartMenu = '',
     [string]$PushFpsDir = '',
     [switch]$Yes,
     [switch]$DryRun,
@@ -46,26 +46,29 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# capture mode's PushFPS (the release PushMPC's engine is built from)
-$PushFps = @{
-    Version = '4.5.8'
-    Asset   = 'PushFPS-4.5.8-win64.zip'
-    Url     = 'https://github.com/DosukaSOL/PushFPS/releases/download/v4.5.8/PushFPS-4.5.8-win64.zip'
-    Sha256  = '7F0CBF48AC92BAB7EA4569A2F628A447DF3092562DEDAA0FC597974BD0F27F13'
-    Size    = 138813856
-}
+. (Join-Path $PSScriptRoot 'pm_child.ps1')   # M, Info, Warn
+function Fail([string]$t) { if ($Machine) { M "fail|$t" } else { Write-Host "  $t" -ForegroundColor Red }; exit 1 }
+
+# the names table (schema/gen.js): beside this script in every package, else the repo's scripts folder (in-place runs)
+$NamesFile = @("$PSScriptRoot\pm_names.ps1", "$PSScriptRoot\..\..\scripts\pm_names.ps1") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $NamesFile) { Fail "pm_names.ps1 is missing next to ${PSCommandPath} (and no repo scripts folder): run the Setup again" }
+. $NamesFile
+# Setup's shared part beside it, for the one Start menu helper (Get-StartMenuDir, Set-StartMenuEntry, Remove-StartMenuEntry)
+. (Join-Path (Split-Path -Parent $NamesFile) 'pm_install.ps1')
+# capture mode's PushFPS: the same release zip as PushFlow's, pinned in runtime-pins.json (PushFlow.zip, its one home); asset and URL
+# derived from repository + tag
+. (Join-Path (Split-Path -Parent $NamesFile) 'pm_fetch.ps1')
+try { $zp = (Get-Content -LiteralPath (Get-ListFile 'runtime-pins.json') -Raw | ConvertFrom-Json).PushFlow.zip } catch { Fail $_.Exception.Message }
+if (-not $zp.tag -or -not $zp.sha256 -or -not $zp.size) { Fail "runtime-pins.json has no PushFlow zip pin: run the Setup again" }
+$PushFps = @{ Version = $zp.tag -replace '^v', ''; Sha256 = ([string]$zp.sha256).ToUpperInvariant(); Size = [int64]$zp.size }
+$PushFps.Asset = "PushFPS-$($PushFps.Version)-win64.zip"; $PushFps.Url = "https://github.com/$($zp.repository)/releases/download/$($zp.tag)/$($PushFps.Asset)"
+if (-not $InstallDir) { $InstallDir = [Environment]::ExpandEnvironmentVariables($PmNames.kDataRootWin) }
+$StartMenu = Get-StartMenuDir $StartMenu
 $CaptureDir = Join-Path $InstallDir 'capture'
 $AppDir = Join-Path $CaptureDir 'PushFPS'
 $StateFile = Join-Path $CaptureDir 'capture.json'
 $DataDir = Join-Path $CaptureDir 'data'
 $TempDir = Join-Path $CaptureDir 'temp'
-$Shortcut = Join-Path $StartMenu 'PushMPC Capture.lnk'
-$LegacyShortcut = Join-Path $StartMenu 'PushMPC Capture (fallback).lnk'   # the name builds before 0.6.0-ci.20 used (U-1)
-
-function M([string]$t) { [Console]::Out.WriteLine("@@$t"); [Console]::Out.Flush() }
-function Info([string]$t) { if ($Machine) { M "info|$t" } else { Write-Host "    $t" } }
-function Warn([string]$t) { if ($Machine) { M "warn|$t" } else { Write-Host "    $t" -ForegroundColor Yellow } }
-function Fail([string]$t) { if ($Machine) { M "fail|$t" } else { Write-Host "  $t" -ForegroundColor Red }; exit 1 }
 
 function Read-CaptureState {
     if (Test-Path -LiteralPath $StateFile) { try { return Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json } catch { } }
@@ -82,14 +85,13 @@ function Find-PushFps {
     foreach ($d in @($PushFpsDir, $AppDir)) { if ($d -and (Test-Path -LiteralPath (Join-Path $d 'PushFPS.exe'))) { return (Join-Path $d 'PushFPS.exe') } }
     return ''
 }
-function Get-Sha256([string]$p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToUpperInvariant() }
 function Get-OwnProcesses { @(Get-Process -Name 'PushFPS' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($AppDir.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) }) }
 
 # PushFPS's release zip (pinned), its own installer into capture mode's folder
 function Install-PushFps {
     $dl = Join-Path $CaptureDir 'download'
     $zip = Join-Path $dl $PushFps.Asset
-    if ($DryRun) { Info "[dry run] would download $($PushFps.Url) (SHA-256 $($PushFps.Sha256)) and run its Install-PushFPS.ps1 -InstallDir $AppDir -NoShortcuts -NoLaunch"; return '' }
+    if ($DryRun) { Info "[dry run] would download $($PushFps.Url) (SHA-256 $($PushFps.Sha256)) and run its Install-PushFPS.ps1 -InstallDir $AppDir -NoShortcuts -NoLaunch -Native No"; return '' }
     New-Item -ItemType Directory -Force $dl, $TempDir | Out-Null
     if (-not ((Test-Path -LiteralPath $zip) -and (Get-Sha256 $zip) -eq $PushFps.Sha256)) {
         Info "Downloading PushFPS $($PushFps.Version) ($([math]::Round($PushFps.Size / 1MB)) MB) from its GitHub release"
@@ -98,8 +100,7 @@ function Install-PushFps {
         if ((Get-Sha256 $zip) -ne $PushFps.Sha256) { Remove-Item -LiteralPath $zip -Force; Fail 'The PushFPS download does not match its pinned SHA-256: deleted, nothing installed.' }
     }
     $x = Join-Path $CaptureDir 'installer'
-    if (Test-Path -LiteralPath $x) { Remove-Item -LiteralPath $x -Recurse -Force }
-    Expand-Archive -LiteralPath $zip -DestinationPath $x -Force
+    Expand-Zip $zip $x
     $inst = Get-ChildItem -LiteralPath $x -Recurse -Filter 'Install-PushFPS.ps1' | Select-Object -First 1
     if (-not $inst) { Fail "PushFPS's release zip has no Install-PushFPS.ps1: not installed." }
     # PushFPS's installer keeps Veyra's runtime package in %TEMP%\PushFPS-download: with a TEMP of its own it neither
@@ -115,8 +116,10 @@ function Install-PushFps {
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $keep = @{ TEMP = $env:TEMP; TMP = $env:TMP }
     $env:TEMP = $TempDir; $env:TMP = $TempDir
+    # -Native No (PushFPS 4.7+): its optional PC-game package is not needed for capture mode, and without it the installer
+    # would stop and ask for it in its console window
     try {
-        $p = Start-Process -FilePath $ps -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$($inst.FullName)`"", '-NoShortcuts', '-NoLaunch', '-ExperimentalExtras', 'Yes', '-InstallDir', "`"$AppDir`"") -Wait -PassThru -WindowStyle $(if ($Machine) { 'Hidden' } else { 'Normal' })
+        $p = Start-Process -FilePath $ps -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$($inst.FullName)`"", '-NoShortcuts', '-NoLaunch', '-ExperimentalExtras', 'Yes', '-Native', 'No', '-InstallDir', "`"$AppDir`"") -Wait -PassThru -WindowStyle $(if ($Machine) { 'Hidden' } else { 'Normal' })
     } finally { $env:TEMP = $keep.TEMP; $env:TMP = $keep.TMP }
     if ($p.ExitCode -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $AppDir 'PushFPS.exe'))) { Fail "PushFPS's installer did not finish (exit $($p.ExitCode))." }
     foreach ($d in @($dl, $x, $cache)) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
@@ -125,7 +128,7 @@ function Install-PushFps {
 }
 
 # PushFPS versions whose positional screen: URI start was checked; others get the window picker (--dialog screen)
-$TestedPushFps = @('4.5.3', '4.5.4', '4.5.5', '4.5.6', '4.5.7', '4.5.8')   # 4.5.4-4.5.8: no change to the URI start (v4.5.3..v4.5.8 diffs)
+$TestedPushFps = @('4.5.3', '4.5.4', '4.5.5', '4.5.6', '4.5.7', '4.5.8', '4.5.9', '4.6.0', '4.6.1', '4.7.0', '4.7.1')   # 4.5.4-4.7.1: no change to the URI start (v4.5.3..v4.5.9 diffs; v4.5.9..v4.6.0/4.6.1/4.7.0/4.7.1: apps/veyra-qml/main.cpp and the Capture bridge unchanged, the screen: URI parser unchanged)
 function Get-PushFpsVersion([string]$exe) {
     $vf = Join-Path (Split-Path $exe) 'PushFPS-VERSION.txt'
     if (Test-Path -LiteralPath $vf) { $m = [regex]::Match((Get-Content -LiteralPath $vf -Raw), '\d+\.\d+\.\d+'); if ($m.Success) { return $m.Value } }
@@ -188,29 +191,22 @@ switch ($Action) {
         $s = Read-CaptureState
         $s | Add-Member -NotePropertyName enabled -NotePropertyValue $true -Force
         $s | Add-Member -NotePropertyName players -NotePropertyValue @($Players) -Force
-        $me = Join-Path $InstallDir 'filter\pushmpc-capture.ps1'
+        $me = Join-Path $InstallDir 'app\pushmpc-capture.ps1'
         if (-not (Test-Path -LiteralPath $me)) { $me = $MyInvocation.MyCommand.Path }
-        if ($DryRun) { Info "[dry run] would create $Shortcut" }
+        if ($DryRun) { Info "[dry run] would create the Start menu entry $($PmStartMenu.capture.Name) in $StartMenu" }
         else {
-            New-Item -ItemType Directory -Force $StartMenu, $DataDir | Out-Null
+            New-Item -ItemType Directory -Force $DataDir | Out-Null
             $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-            $sh = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
-            $sh.TargetPath = $ps
-            $sh.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$me`" launch"
-            $sh.Description = 'PushMPC capture mode (fallback for players without a PushMPC integration; about 50-60 ms delay, no DRM video)'
-            $ico = Join-Path $InstallDir 'PushMpcSetup.exe'; if (Test-Path -LiteralPath $ico) { $sh.IconLocation = "$ico,0" }
-            $sh.Save()
-            if (Test-Path -LiteralPath $LegacyShortcut) { Remove-Item -LiteralPath $LegacyShortcut -Force }
+            Set-StartMenuEntry $StartMenu 'capture' $ps "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$me`" launch" (Join-Path $InstallDir $PmNames.kSetupExe)
+            [void](Remove-StartMenuEntry $StartMenu 'captureOld')
         }
         Write-CaptureState $s
-        Info "Capture mode (fallback) is on for: $(if ($Players.Count) { $Players -join ', ' } else { 'any player' }). Start menu: PushMPC Capture"
+        Info "Capture mode (fallback) is on for: $(if ($Players.Count) { $Players -join ', ' } else { 'any player' }). Start menu: $($PmStartMenu.capture.Name)"
     }
     'disable' {
-        if ($DryRun) { Info "[dry run] would remove $Shortcut and $CaptureDir (capture mode's PushFPS with it)"; break }
+        if ($DryRun) { Info "[dry run] would remove the Start menu entry $($PmStartMenu.capture.Name) and $CaptureDir (capture mode's PushFPS with it)"; break }
         if (Get-OwnProcesses) { Warn "Capture mode's PushFPS is running: close it, then remove capture mode again ($CaptureDir is kept)" }
-        if (Test-Path -LiteralPath $Shortcut) { Remove-Item -LiteralPath $Shortcut -Force; Info 'Start menu entry PushMPC Capture removed' }
-        if (Test-Path -LiteralPath $LegacyShortcut) { Remove-Item -LiteralPath $LegacyShortcut -Force; Info 'Start menu entry PushMPC Capture (fallback) of an older build removed' }
-        if ((Test-Path -LiteralPath $StartMenu) -and -not @(Get-ChildItem -LiteralPath $StartMenu -Force).Count) { Remove-Item -LiteralPath $StartMenu -Force }
+        foreach ($n in @(Remove-StartMenuEntry $StartMenu 'capture', 'captureOld')) { Info "Start menu entry $n removed" }
         # capture mode's own folder only: PushFPS's -Uninstall is not used (it also deletes PushFPS's Start menu and
         # desktop shortcuts, which belong to a PushFPS the user may have installed)
         if ((Test-Path -LiteralPath $CaptureDir) -and -not (Get-OwnProcesses)) { Remove-Item -LiteralPath $CaptureDir -Recurse -Force; Info "removed $CaptureDir" }
@@ -219,7 +215,7 @@ switch ($Action) {
     'status' {
         $s = Read-CaptureState
         $exe = Find-PushFps
-        Info ("capture mode: {0}; Start menu entry: {1}; its PushFPS: {2}" -f $(if ($s.enabled) { 'on (fallback)' } else { 'off' }), (Test-Path -LiteralPath $Shortcut),
+        Info ("capture mode: {0}; Start menu entry: {1}; its PushFPS: {2}" -f $(if ($s.enabled) { 'on (fallback)' } else { 'off' }), (Test-Path -LiteralPath (Join-Path $StartMenu "$($PmStartMenu.capture.Name).lnk")),
               $(if ($exe) { $exe } else { 'not installed (installed on first use, after asking)' }))
         if (@($s.players).Count) { Info "for: $(@($s.players) -join ', ')" }
     }
