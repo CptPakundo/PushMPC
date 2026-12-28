@@ -5,18 +5,14 @@
   "repository": "https://github.com/CptPakundo/PushMPC",
   "channel": "stable",
   "components": [
-    { "name": "filter", "version": "1.0.0", "url": "PushMPC-filter-1.0.0.zip", "sha256": "<sha256 of the zip>" },
-    { "name": "core", "version": "1.0.0+pushfps4.5.8", "pushfps": "4.5.8", "requiresRuntime": "veyra-2.2.1-nvidia|veyra-2.2.1-amd",
-      "url": "PushMPC-core-1.0.0+pushfps4.5.8.zip", "sha256": "<sha256 of the zip>" },
-    { "name": "runtime", "vendor": "NVIDIA", "format": "veyra-package", "version": "veyra-2.2.1-nvidia", "subset": "3",
-      "asset": "Veyra-2.2.1-NVIDIA-win64-portable.zip", "repository": "https://github.com/Likely7/Veyra-NRVideo", "tag": "v2.2.1",
-      "url": "https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.1/Veyra-2.2.1-NVIDIA-win64-portable.zip",
-      "sha256": "E09150D1594AA9416FA27457A42B4D50B5D814E05471216BEF95B9303544386B" },
-    { "name": "runtime", "vendor": "AMD", "format": "veyra-package", "version": "veyra-2.2.1-amd", "subset": "3",
-      "asset": "Veyra-2.2.1-AMD-win64-portable.zip", "repository": "https://github.com/Likely7/Veyra-NRVideo", "tag": "v2.2.1",
-      "url": "https://github.com/Likely7/Veyra-NRVideo/releases/download/v2.2.1/Veyra-2.2.1-AMD-win64-portable.zip",
-      "sha256": "B6440744DEE2AE9422838F486873C84ED8D6B1BC36B6AD29222E8EDA40077BF8" }
+    { "name": "filter", "version": "1.0.0", "url": "PushMPC-filter-1.0.0.zip", "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "inputs": "0000000000000000000000000000000000000000000000000000000000000000" },
+    { "name": "core", "version": "1.0.0+veyra2.2.4", "engine": "Veyra 2.2.4 with PushMPC changes",
+      "url": "PushMPC-core-1.0.0+veyra2.2.4.zip", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" }
   ],
-  "note": "Component URLs are relative to this release (https://github.com/CptPakundo/PushMPC/releases/download/<tag>/). The runtime is a reference to Veyra's package on Veyra's GitHub release; PushMPC hosts no NVIDIA file.",
+  "downloads": [
+    { "name": "pushmpc-linux-x86_64", "version": "1.0.0", "url": "pushmpc-linux-x86_64-1.0.0.tar.gz", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" }
+  ],
+  "note": "Component URLs are relative to this release (https://github.com/CptPakundo/PushMPC/releases/download/<tag>/). The other makers' parts are not listed here: the installed pin data (filter/pins.json) names each with its maker's source and its hash.",
   "signature": "release.json.sig next to this file: base64 RSA-SHA256 over the file bytes, checked with release-key.xml"
 }
