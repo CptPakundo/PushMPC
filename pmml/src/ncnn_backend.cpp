@@ -9,6 +9,7 @@
 // net on the same VkDevice) run on the GPU: the flows and the mask stay in device memory between the two nets, the
 // full-size frames go up once per pair and only the finished picture comes back. The colour conversion and the
 // downscale run on the CPU. PMML_NCNN_CPU_REBUILD=1 (and the CPU path) rebuild with synthCpu instead.
+#include "../../base/env.h"   // the one environment reader
 #include "internal.h"
 
 #if __has_include(<ncnn/net.h>)
@@ -82,9 +83,12 @@ public:
             device_ = ncnn::get_gpu_info(o.backend.device).device_name();
         }
         net_.register_custom_layer("rife.Warp", RifeWarpCreator);
-        if (net_.load_param((stem + ".param").c_str()) != 0 || net_.load_model((stem + ".bin").c_str()) != 0) { if (err) *err = "ncnn cannot load " + stem; return false; }
+        std::FILE* const files[] = { pm::stored::Open(stem + ".param", "rb"), pm::stored::Open(stem + ".bin", "rb") };   // ncnn's own open is narrow
+        const bool loaded = files[0] && files[1] && net_.load_param(files[0]) == 0 && net_.load_model(files[1]) == 0;
+        for (std::FILE* f : files) if (f) std::fclose(f);
+        if (!loaded) { if (err) *err = "ncnn cannot load " + stem; return false; }
 #if NCNN_VULKAN
-        const char* cpuRebuild = std::getenv("PMML_NCNN_CPU_REBUILD");
+        const char* cpuRebuild = pm_env("PMML_NCNN_CPU_REBUILD");
         gpuRebuild_ = vulkan && !(cpuRebuild && std::string(cpuRebuild) == "1");
         if (gpuRebuild_) {
             const ncnn::VulkanDevice* vkdev = net_.vulkan_device();
@@ -118,7 +122,7 @@ public:
     bool setPair(const Frame& a, const Frame& b, int phases, std::string* err) override {
         phases_ = phases;
         netT_ = -1.f;
-        const double t0 = nowMs();
+        const double t0 = pm::MonoMs();
         planesToRgb(a, o_.format, o_.colour, o_.width, o_.height, rgbA_.data());
         planesToRgb(b, o_.format, o_.colour, o_.width, o_.height, rgbB_.data());
         // both frames at the network size, padded by repeating the edge (pack-*.onnx)
@@ -145,7 +149,7 @@ public:
             if (cmd.submit_and_wait() != 0) { if (err) *err = "ncnn: frame upload failed"; return false; }
         }
 #endif
-        stats_.packMs = nowMs() - t0;
+        stats_.packMs = pm::MonoMs() - t0;
         return true;
     }
 
@@ -153,7 +157,7 @@ public:
         const bool once = phases_ > 1;
         const float tn = once ? o_.tRef : t;
         if (netT_ != tn) {
-            const double t0 = nowMs();
+            const double t0 = pm::MonoMs();
             const size_t cells = size_t(n_.padW) * n_.padH;
             ncnn::Mat in0(n_.padW, n_.padH, 3), in1(n_.padW, n_.padH, 3), in2(n_.padW, n_.padH, 1);
             for (int c = 0; c < 3; ++c) {
@@ -177,14 +181,14 @@ public:
                     if (err) *err = "unexpected ncnn output shapes (" + std::to_string(vf0_.w) + "x" + std::to_string(vf0_.h) + ")";
                     return false;
                 }
-                stats_.netMs = nowMs() - t0;
+                stats_.netMs = pm::MonoMs() - t0;
                 ++stats_.networkRuns;
                 netT_ = tn;
             }
 #endif
         }
         if (netT_ != tn) {
-            const double t0 = nowMs();
+            const double t0 = pm::MonoMs();
             const size_t cells = size_t(n_.padW) * n_.padH;
             ncnn::Mat in0(n_.padW, n_.padH, 3), in1(n_.padW, n_.padH, 3), in2(n_.padW, n_.padH, 1);
             for (int c = 0; c < 3; ++c) {
@@ -216,11 +220,11 @@ public:
                     mask_[i] = mm[x];
                 }
             }
-            stats_.netMs = nowMs() - t0;
+            stats_.netMs = pm::MonoMs() - t0;
             ++stats_.networkRuns;
             netT_ = tn;
         }
-        const double t0 = nowMs();
+        const double t0 = pm::MonoMs();
         const float s0 = once ? t / o_.tRef : 1.f, s1 = once ? (1.f - t) / (1.f - o_.tRef) : 1.f;
 #if NCNN_VULKAN
         if (gpuRebuild_) {
@@ -239,14 +243,14 @@ public:
             const size_t plane = size_t(o_.width) * o_.height;
             for (int c = 0; c < 3; ++c) std::memcpy(&out_[size_t(c) * plane], picture.channel(c), plane * 4);
             rgbToPlanes(out_.data(), o_.format, o_.colour, o_.width, o_.height, out);
-            stats_.synthMs = nowMs() - t0;
+            stats_.synthMs = pm::MonoMs() - t0;
             ++stats_.synthRuns;
             return true;
         }
 #endif
         synthCpu(rgbA_.data(), rgbB_.data(), o_.width, o_.height, g0_.data(), g1_.data(), mask_.data(), n_, affine_, s0, s1, out_.data(), threadsHint(), o_.lineArt);
         rgbToPlanes(out_.data(), o_.format, o_.colour, o_.width, o_.height, out);
-        stats_.synthMs = nowMs() - t0;
+        stats_.synthMs = pm::MonoMs() - t0;
         ++stats_.synthRuns;
         return true;
     }
@@ -262,7 +266,7 @@ private:
     // the blobs PushFlow's rebuild needs, read from the param text: the flow inputs of the last two rife.Warp layers
     // (frame 0, frame 1) and the Sigmoid's output (the blend weight of frame 0)
     bool findBlobs(const std::string& param, std::string* err) {
-        std::ifstream f(param);
+        std::ifstream f(pm::stored::Path(param));
         std::string line, warpA, warpB;
         std::vector<std::pair<std::string, std::string>> warps;   // (image input, flow input)
         while (std::getline(f, line)) {

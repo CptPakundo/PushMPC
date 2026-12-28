@@ -1,0 +1,12 @@
+# The one package step of the Linux runner jobs: apt-get install of a package list, by scripts/ci/shared/apt.sh (its clocks and what a failing source does stand there).
+name: apt packages
+description: Installs Ubuntu packages; a failing source the job does not use is a warning
+inputs:
+  packages: { description: 'package names, space-separated', required: true }
+  recommends: { description: "'true' installs the recommended packages too", default: 'false' }
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env: { PKGS: '${{ inputs.packages }}', REC: '${{ inputs.recommends }}' }
+      run: sh "$GITHUB_ACTION_PATH/../../../scripts/ci/shared/apt.sh" $([ "$REC" != true ] || echo --recommends) $PKGS
