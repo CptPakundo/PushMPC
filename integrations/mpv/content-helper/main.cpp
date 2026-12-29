@@ -7,6 +7,7 @@
 // Files: <folder>/pushmpc-cd-<pid><tag>.in (pictures in), .st (status out); <folder>: TEMP / TMP (Windows), TMPDIR or
 // /tmp elsewhere, as the lua's. --pid 0: no player to watch (tests). Without the model or its runtime the status says
 // state=failed with the reason and the helper exits: the lua falls back to its own measure.
+#include "../../../base/env.h"   // the one environment reader
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
@@ -65,10 +66,10 @@ private:
 fs::path TempDir()
 {
 #if defined(_WIN32)
-    for (const wchar_t* n : { L"TEMP", L"TMP" }) if (const wchar_t* v = _wgetenv(n); v && *v) return fs::path(v);
+    for (const wchar_t* n : { L"TEMP", L"TMP" }) if (const wchar_t* v = pm_wenv(n); v && *v) return fs::path(v);
     return fs::temp_directory_path();
 #else
-    if (const char* v = std::getenv("TMPDIR"); v && *v) return fs::path(v);
+    if (const char* v = pm_env("TMPDIR"); v && *v) return fs::path(v);
     return fs::path("/tmp");
 #endif
 }
@@ -85,7 +86,7 @@ int Run(const fs::path& dir, long pid, const std::string& tag)
 {
     ParentWatch parent(pid);
     if (!parent.alive()) return 2;
-    // never ahead of the player (the CPU fallback of the model uses several cores for a moment each picture)
+    // never ahead of the player
 #if defined(_WIN32)
     SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
 #else
@@ -113,8 +114,7 @@ int Run(const fs::path& dir, long pid, const std::string& tag)
         {
             std::lock_guard<std::mutex> lk(lm);
             if (!logReady.empty() && info.state == "loading") {
-                const std::string pre = "content: image model ";
-                info.state = "ready"; info.model = logReady.rfind(pre, 0) == 0 ? logReady.substr(pre.size()) : logReady; dirty = true;
+                info.state = "ready"; info.model = ModelLabel(logReady); dirty = true;
             }
             if (model.Failed()) {
                 info.state = "failed"; info.reason = logFail.empty() ? "the image model failed" : logFail;

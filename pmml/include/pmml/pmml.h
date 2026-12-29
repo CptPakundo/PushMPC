@@ -55,7 +55,7 @@ struct Backend {
 struct Options {
     std::string runtimeDir;       // ort/<flavor>/, eps/<ep>/ep.json, ncnn models
     std::string modelsDir;        // pushflow-*.onnx (+ .onnx.txt facts, models.json) (an installed PushFPS's models work)
-    std::string graphsDir;        // pack-*.onnx, synth-*.onnx (make_graphs.py)
+    std::string graphsDir;        // addt.onnx, pack-*.onnx, synth-*.onnx (make_graphs.py)
     std::string ncnnModelsDir;    // pushflow-<role>-<padW>x<padH>.ncnn.param/bin (ncnn_models.py); default <runtimeDir>/ncnn-models
     std::string cacheDir;         // engine caches (TensorRT-RTX, OpenVINO), the autobench cache
     Backend backend;
@@ -72,6 +72,13 @@ struct Options {
     // above kLineTau) and the two warped frames disagree there, the blend mask is pushed towards one frame
     // (smoothstep 0.35..0.65): one sharp line instead of two faint ones. synth_line graphs / synthCpu(lineArt).
     bool lineArt = false;
+    // Appended (VFG-EMA, tiers vfg540 / vfg448 / vfg384: NVIDIA's frame generation network as ONNX graphs, vfg_ema.h): the
+    // library or folder that holds its weight table
+    std::string vfgWeights;
+    // the graph variant that passed the correctness gate in this backend's probe (vfgEmaVariantName; Candidate::variant);
+    // empty: measured at creation (vfgEmaVariantMeasured)
+    std::string vfgVariant;
+    bool beside = false;          // work beside playback (RawSession::create)
 };
 
 struct Stats {
@@ -88,31 +95,27 @@ public:
     // ("per t"); more runs it once at tRef and rebuilds every t from its motion ("flow once"). 0 = always per t.
     virtual bool setPair(const Frame& a, const Frame& b, int phases, std::string* err) = 0;
     virtual bool render(float t, const OutFrame& out, std::string* err) = 0;
-    // A phase per pixel (the held-drawing repair: parts of one frame that share a pair at different phases, one network
-    // run): t per cell of a mapW x mapH grid over the picture, bilinear; the network runs at tRef (synth_map-<fmt>.onnx).
-    // Backends without it return false (ncnn; ONNX Runtime without the graph).
-    virtual bool renderMap(const float* tMap, int mapW, int mapH, const OutFrame& out, std::string* err)
-    {
-        (void)tMap; (void)mapW; (void)mapH; (void)out;
-        if (err) *err = "per-pixel phase is not supported by this backend";
-        return false;
-    }
     virtual Stats stats() const = 0;
     virtual std::string describe() const = 0;
+    virtual std::string graphs() const { return {}; }   // which kind of PushFlow's own graphs run around the network (flowGraphKind); empty: the first kind, or none (ncnn, VFG-EMA)
 };
 
 // One ONNX model on one backend with host buffers: the hook for hosts that keep their own pre/post-processing (pushcore's
 // PushFlow keeps its D3D12 pack and rebuild shaders and hands pmml the packed tensor when the chosen EP is not
 // DirectML). dims: free dimensions to fix (name, value). Outputs are copied into the caller's buffers in model order.
+// beside: a small model whose answer may wait while a film plays: on the processor it takes the caller's thread and no other.
 class RawSession {
 public:
     virtual ~RawSession() = default;
     static std::unique_ptr<RawSession> create(const std::string& runtimeDir, const Backend& backend, const std::string& modelPath,
-                                              const std::vector<std::pair<std::string, int64_t>>& dims, const std::string& cacheDir, std::string* err);
+                                              const std::vector<std::pair<std::string, int64_t>>& dims, const std::string& cacheDir, std::string* err,
+                                              bool beside = false);
     virtual size_t outputCount() const = 0;
     // input: [1, C, H, W] float; outputs[i]: room for output i (outputBytes[i] bytes), nullptr = not wanted
     virtual bool run(const float* input, const std::vector<int64_t>& shape, const std::vector<float*>& outputs, const std::vector<size_t>& outputBytes,
                      std::string* err) = 0;
+    virtual void stop() {}     // any thread: the run in flight, or the next one, ends at its next step without an answer, until resume()
+    virtual void resume() {}   // before a run that is wanted: forgets a stop() that came after the one before it had ended
     virtual std::string describe() const = 0;
 };
 
@@ -127,10 +130,16 @@ struct DeviceInfo {
 };
 std::vector<DeviceInfo> listDevices(const std::string& runtimeDir, std::string* log);
 
+// Keeps the module (DLL, shared object) pmml is linked into loaded until the process ends, for hosts that keep a pmml
+// thread or session beyond their own objects (pushmpc/content_model.h: the image model, loaded once per process).
+void pinHostModule();
+
 // The PushFlow tiers: which model and how large the network runs (PushFPS docs/PUSHFLOW.md, 3.1.6+).
 struct NetworkSize { int w = 0, h = 0, padW = 0, padH = 0; };
 NetworkSize networkSize(int width, int height, const std::string& tier, int motionHeight, int pad);
 std::array<float, 4> gridAffine(int width, int height, const NetworkSize& n);
 std::string modelRole(const std::string& tier);   // "fast" | "quality"
+// which kind of PushFlow's own graphs a folder holds, the one an Interpolator takes there: "f32", or "" for the first kind (make_graphs.py)
+std::string flowGraphKind(const std::string& graphsDir);
 
 }  // namespace pmml
