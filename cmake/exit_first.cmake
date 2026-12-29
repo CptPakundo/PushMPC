@@ -1,0 +1,13 @@
+# pm_exit_first([<program>]): PushMpcExit.dll (platform/os/exit_first.h), once in a build tree, and beside the program where a test loads it from there
+function(pm_exit_first)
+  if(NOT TARGET PushMpcExit)
+    add_library(PushMpcExit SHARED "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../platform/os/PushMpcExit.cpp")
+    if(MSVC)
+      target_compile_options(PushMpcExit PRIVATE /W3 /O2)
+    endif()
+  endif()
+  foreach(program ${ARGN})
+    add_dependencies(${program} PushMpcExit)
+    add_custom_command(TARGET ${program} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:PushMpcExit>" "$<TARGET_FILE_DIR:${program}>")
+  endforeach()
+endfunction()
