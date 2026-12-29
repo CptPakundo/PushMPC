@@ -1,9 +1,11 @@
 <#
-  check-public.ps1: scans the files that will be published (public-files.txt) for personal data: user and machine
-  names, personal paths, e-mail domains, the names of local test files. The patterns live in a local file that is
-  never published (check-public.patterns.local, git-ignored); the current user name, machine name and profile path
-  are always added. The only identity allowed is the public repository github.com/CptPakundo/PushMPC.
-  Exit code 0 = clean, 1 = findings (listed), 2 = no patterns file.
+  check-public.ps1: scans the files that will be published for personal data: user and machine names, personal
+  paths, e-mail domains, the names of local test files. The whole branch is published, so the scanned set is every
+  file `git ls-files` lists in the repository (tracked and staged files: run it after `git add`). The patterns live
+  in a local file that is never published (check-public.patterns.local, git-ignored); the current user name, machine
+  name and profile path are always added. The only identity allowed is the public repository
+  github.com/CptPakundo/PushMPC.
+  Exit code 0 = clean, 1 = findings (listed), 2 = no patterns file, 3 = not a git work tree.
     check-public.ps1 [-Root <repo>] [-Patterns <file>] [-Extra <files or folders>]
   -Extra also scans built release files (PushMPC-Setup.exe, an unpacked release folder) before they are uploaded.
 #>
@@ -19,13 +21,14 @@ foreach ($l in Get-Content $Patterns) {
     if ($l.StartsWith('re:')) { $rules += [regex]::new($l.Substring(3), 'IgnoreCase') } else { $rules += [regex]::new([regex]::Escape($l), 'IgnoreCase') }
 }
 foreach ($auto in @($env:USERNAME, $env:COMPUTERNAME, $env:USERPROFILE)) { if ($auto) { $rules += [regex]::new([regex]::Escape($auto) + '(?!/PushMPC)', 'IgnoreCase') } }
-# the publishable set
+# the publishable set: every file git tracks (or has staged) in $Root; NUL-separated, so no path is quoted or escaped
 $files = @()
-foreach ($g in Get-Content (Join-Path $here 'public-files.txt')) {
-    if (-not $g.Trim() -or $g.StartsWith('#')) { continue }
+$listed = & git -C $Root -c core.quotepath=off ls-files -z 2>$null
+if ($LASTEXITCODE -ne 0) { Write-Host "$Root is not a git work tree: git ls-files failed."; exit 3 }
+foreach ($g in ($listed -join '') -split "`0") {
+    if (-not $g) { continue }
     $p = Join-Path $Root ($g.Replace('/', '\'))
-    if ($g.EndsWith('/**')) { $d = $p.Substring(0, $p.Length - 3); if (Test-Path $d) { $files += Get-ChildItem $d -Recurse -File } }
-    elseif (Test-Path $p) { $files += Get-Item $p }
+    if (Test-Path -LiteralPath $p -PathType Leaf) { $files += Get-Item -LiteralPath $p }   # deleted but not yet staged: skipped
 }
 foreach ($x in $Extra) { if (Test-Path $x -PathType Container) { $files += Get-ChildItem $x -Recurse -File } elseif (Test-Path $x) { $files += Get-Item $x } }
 $findings = 0

@@ -1,11 +1,50 @@
 {
-  "note": "The VapourSynth runtime PushMPC's installer fetches for the mpv route (vsplugin), and the packages the vsplugin CI workflows use. Resolved and hashed on GitHub's runners by .github/workflows/pins.yml (2026-11-23). An entry whose version, URL or SHA-256 says TODO is never downloaded.",
+  "note": "The VapourSynth runtime PushMPC's installer fetches for the mpv route (vsplugin), and the packages the vsplugin CI workflows use. Resolved and hashed by .github/workflows/pins.yml on GitHub's runners (2026-11-23; 12-08: Python 3.14.10 and shinchiro 20261208 hashed by hand from the same sources; 12-16: shinchiro 20261210, hashed from the downloads = the GitHub release asset digests). An entry whose version, URL or SHA-256 says TODO is never downloaded.",
   "installDir": "%LOCALAPPDATA%\\PushMPC\\vapoursynth",
   "python": {
-    "what": "Python embeddable package (amd64), PSF licence; VapourSynth R82's wheel is cp312-abi3 (Python 3.12 or newer), 3.12.10 is the last 3.12 with Windows binaries",
-    "version": "3.12.10",
-    "url": "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip",
-    "sha256": "4ACBED6DD1C744B0376E3B1CF57CE906F9DC9E95E68824584C8099A63025A3C3",
+    "what": "Python embeddable package (amd64), PSF licence; the Python minor VapourSynth's own portable installer targets (R82: 3.14), newest patch with an embed zip",
+    "version": "3.14.10",
+    "url": "https://www.python.org/ftp/python/3.14.10/python-3.14.10-embed-amd64.zip",
+    "sha256": "90905E64A840557D8C1BC4F5B74DB3D7EE85E3FFB217611CAC1C7813ACEA4159",
+    "files": {
+      "python.exe": ["python.exe", "D718435B892DB4AD5B547D12FEC61BE7BAA7FAF7A58D857EA58053BE24C7A000 106208"],
+      "pythonw.exe": ["pythonw.exe", "36392DADE900489423A15686340BF5F95A64D661D9322BB4C0E0F1D4E6A84CB7 104672"],
+      "python314.dll": ["python314.dll", "D8A06CC6CA3348925EA29E343E1C5C5895FE0BB433FF913E1CEE44CAF358AA6A 6816992"],
+      "python3.dll": ["python3.dll", "7BB0A7DF2D5CB829319DD8D122039843E2A762361BB5A61BB5D24CA34F4040B5 73952"],
+      "vcruntime140.dll": ["vcruntime140.dll", "D1F4225DF2CD877DBF130D5668A021DCE3F94118455FF5EC952061C30AFC9CE7 178616"],
+      "vcruntime140_1.dll": ["vcruntime140_1.dll", "A7146C08F89FE5B04541AB507CDB59FF7B44534D4BA3C668A426C6450A03434E 50112"],
+      "LICENSE.txt": ["LICENSE.txt", "935CF13E19F8C31B497D20B05D73623431A226B230C3599BC30FA3348979BC68 35407"],
+      "pyexpat.pyd": ["pyexpat.pyd", "87B0F7401749BD19BDDF8872C17965A99142928FDEFAB0B513DED9C116F3DA6B 202464"],
+      "select.pyd": ["select.pyd", "0DA869C017FD3231CFC1C1E4C4BEF1BB7BF5CBA38236E6D7BF1630C3507C5A1D 33504"],
+      "unicodedata.pyd": ["unicodedata.pyd", "4C4E9F9E71E299A7E0093830E79F955F2B12B4EB0A6BB45003D42256B6E5985D 758496"],
+      "winsound.pyd": ["winsound.pyd", "DF409AB34D986E3379B55A42F88E3879F903BE7DC952CF8C066F704B69511723 32992"],
+      "_asyncio.pyd": ["_asyncio.pyd", "C833CFDAB82DA58163ACDADA02CDB2B92D42BC543E1B5519DBCBE4D3805A98FC 79072"],
+      "_bz2.pyd": ["_bz2.pyd", "9590A3F4B7C0801CD379341D40BB89B5DC9A4E232C9498B6F3BC6B5E99D4AE7F 87776"],
+      "_ctypes.pyd": ["_ctypes.pyd", "ADF71D85781A2FE937FCC44C0961498E2CF30849F9863FF7B5F7510817CEA952 143072"],
+      "_decimal.pyd": ["_decimal.pyd", "9605F332FB52636D77A3125ABC7E42BA22B3838DCF136D81F37FE5875CBD62D6 290016"],
+      "_elementtree.pyd": ["_elementtree.pyd", "77707CB19DC91EB634D70F31B21022EE4C6EA5CE834C6952BC56BA00C6FD644D 138976"],
+      "_hashlib.pyd": ["_hashlib.pyd", "9052A85AC9947AFBBDFDD62B0CAD7501B668E6107832CEFAA4B76377D710DAE0 68832"],
+      "_lzma.pyd": ["_lzma.pyd", "9FF9F63AD79F161722106E029B4C3AFC6494848FD73F9BCC2ED5434A15C71BDE 160992"],
+      "_multiprocessing.pyd": ["_multiprocessing.pyd", "7606F4044FFC923EAC208F5BC5ACB1DEA14FE8EDF2EFE08A63E11177F4C7A016 38624"],
+      "_overlapped.pyd": ["_overlapped.pyd", "8F35FF35E76A2308CE0A50200FB01B55569F30952098239F7E000F3DA1393A61 58080"],
+      "_queue.pyd": ["_queue.pyd", "51A3D8E40B061DB4FC77F9A3B18E6C2F912C4EDF467E46C95AC325D35F2BE4DF 36576"],
+      "_remote_debugging.pyd": ["_remote_debugging.pyd", "D4351E7236BD94E0A3242FDB6F26B914B9629B567AB63EC5F2A3661BCC1B7041 105184"],
+      "_socket.pyd": ["_socket.pyd", "11F2ACE2A37E59BF0F2FCFCC2523307408FA2E7F0AEC561BC7531A8DB130A83C 87776"],
+      "_sqlite3.pyd": ["_sqlite3.pyd", "33E91D0DE7924180012C86EFB17611EC589B93F90B321ED9EC3C2F4C99FAE5BE 133344"],
+      "_ssl.pyd": ["_ssl.pyd", "56FDBE70896E4B3C6D4E8897FAD1D011129354172566832371289EDCA0D85A21 193248"],
+      "_uuid.pyd": ["_uuid.pyd", "AD949327A9730FEEFC7F2C14DB9B1B43F4351DF1AAD3688DC1E68E4A23F7E81C 28384"],
+      "_wmi.pyd": ["_wmi.pyd", "C8F6705D2DA1BE12B10050A1311B7C865FD79F11404CFAD1A70B3F8962051056 40160"],
+      "_zoneinfo.pyd": ["_zoneinfo.pyd", "CBC875A462DF36415E17C1EF182E50B541697E4D5EF9199C38737888DE4317AD 51936"],
+      "_zstd.pyd": ["_zstd.pyd", "7A7B50C580428DAF3D43C87B121988D2E8C7AF9533FA2195F1AEF8652FC2C489 503520"],
+      "libcrypto-3.dll": ["libcrypto-3.dll", "75495FE0E079AB00D49BE740D3C710A0B94E3F74F9648CB7CC9F768FC7F52319 6021880"],
+      "libffi-8.dll": ["libffi-8.dll", "EFF52743773EB550FCC6CE3EFC37C85724502233B6B002A35496D828BD7B280A 39696"],
+      "libssl-3.dll": ["libssl-3.dll", "8957182A9C385BFD9F3F790921DE2DDC614CF91F99EDBED4E9E5446A46504E32 1308920"],
+      "libtommath.dll": ["libtommath.dll", "B1834C6E5A2789CFF054BAFE96D6C96DB18B3A9D72C4DF88711EF9C7C8BC45D9 95456"],
+      "sqlite3.dll": ["sqlite3.dll", "679CAC0AA7DC1F9BA3C188565884C29A954B64F8BFBCC3B0E2163EE05B492B45 1584864"],
+      "python314.zip": ["python314.zip", "4E97B321FE7F470C5A2CDA0414F2B9CAA896835EDADF03EEF251A0EBC3C24CC3 4158438"],
+      "python314._pth": ["python314._pth", "6FEDF4AD57CE698381A17EC1622863F41B6069BF38C15442B9435A2A082EA769 99", "python314.zip\r\n.\r\n\r\n# Uncomment to run site.main() automatically\r\n#import site\r\nlib\\site-packages\r\n"],
+      "python.cat": ["python.cat", "1621EC5A5ADE1C57D38C1A0EF26535C878FCBFD260205E8335177A35D31D13B2 602294"]
+    },
     "extractTo": "."
   },
   "vapoursynth": {
@@ -15,6 +54,39 @@
     "url": "https://github.com/vapoursynth/vapoursynth/releases/download/R82/VapourSynth64-Portable-R82.zip",
     "sha256": "F97EA50C4C9F778EEAC4BC4E3E43F86FB3B71787371D06E584E0C47F396874CA",
     "extractTo": ".",
+    "runtime": {
+      "what": "the wheel inside that portable zip (the same bytes), from PyPI: what Setup brings (the component row vapoursynth); files, here and of python: scripts/pin-members.py <folder with both> vapoursynth",
+      "url": "https://files.pythonhosted.org/packages/09/d7/f67e68a7bf35dc24bdff34b30d14baee5b726790c0bed8cba449790dbc33/vapoursynth-82-cp312-abi3-win_amd64.whl",
+      "sha256": "DBDE9930D4E85DE4EB220E05A0314EDB7469B9016C5C58A279844B90DA4A32B1",
+      "files": {
+        "vapoursynth-82.dist-info/METADATA": ["vapoursynth-82.dist-info/METADATA", "4BD0920BC4F90B58F3589AE8711391FE90A4BA412E06D8078EAB23AC0DDE2F03 2070"],
+        "vapoursynth-82.dist-info/WHEEL": ["vapoursynth-82.dist-info/WHEEL", "659B40DD81A050152DE28DAD688BE3D8ADA5AD6D47B111FC6B41C4AA595A0814 86"],
+        "vapoursynth-82.dist-info/entry_points.txt": ["vapoursynth-82.dist-info/entry_points.txt", "26F3A2242395D8F2E4BC0795BE87A2C05DEA238F27387014CA9023ACDB7B33FA 83"],
+        "vapoursynth-82.dist-info/licenses/COPYING.LESSER": ["vapoursynth-82.dist-info/licenses/COPYING.LESSER", "92A759EC0FEBDE4750821736BBDE642A3B835C0604FC81BEE62F9E428F86981F 27028"],
+        "vapoursynth/libvapoursynth.dll": ["vapoursynth/libvapoursynth.dll", "7085E291AA73FB60515B22FE87D0B76FA5B076CD069F2E49AEBADF8B93BACB63 4172288"],
+        "vapoursynth/vapoursynth.pyd": ["vapoursynth/vapoursynth.pyd", "103B77C58AE70C66F398E32F5B600329DAE030E6808ADAAB8CFFBD237A8AA656 736768"],
+        "vapoursynth/vsscript.dll": ["vapoursynth/vsscript.dll", "97C095603191DAF0B3D4FAF0F393FC2B267F0D1D8F3E09CB764F5162104DC775 81408"],
+        "vapoursynth/vspipe.exe": ["vapoursynth/vspipe.exe", "99EDAAD90921705BBAB7AC5E034E750C1563AAFC535A54482A2E53AC7EFBA2C8 366080"],
+        "vapoursynth/vsvfw.dll": ["vapoursynth/vsvfw.dll", "3B84EB00458362796D3BA375099D6D3FBD82C58E20E1BF181788DEE9ADEC62C3 193536"],
+        "vapoursynth/plugins/avscompat.dll": ["vapoursynth/plugins/avscompat.dll", "DDCAC7B1185B83ACBEAF3262A1F59554F877B42233B59D45C13398E3DA6BFFF8 253952"],
+        "vapoursynth/libvapoursynthfilters.dll": ["vapoursynth/libvapoursynthfilters.dll", "009F9A4BFA9BB81BAE1E6F9A6033731E9296DCE71D1EAD172A90F9635FB3713F 2991616"],
+        "vapoursynth/libvapoursynthfilters_avx2.dll": ["vapoursynth/libvapoursynthfilters_avx2.dll", "710CF75759DB8A0C6E006E3492FD6583BE88AF6BEB2FD8588CA3A330537AAA35 3073536"],
+        "vapoursynth/libvapoursynthfilters_zn4.dll": ["vapoursynth/libvapoursynthfilters_zn4.dll", "818925C648F8FA1F8784F133BB6FD9DDA283AE3C54325A8284E30200316FC4D9 3376128"],
+        "vapoursynth/__init__.py": ["vapoursynth/__init__.py", "CA517623CCD5C82FF4D1C4C4D9B00EE0E9ECF176FEC0448911CF0E847D2055C1 1677"],
+        "vapoursynth/__main__.py": ["vapoursynth/__main__.py", "A2F9FCBFA43BE79E692FFC019ED1FC1A24903DF82E83CF67827E876F7C95FE97 84"],
+        "vapoursynth/_cli.py": ["vapoursynth/_cli.py", "9B05F5FA5A398A6BA663EA6EF16E352DB6B7EB16DF130EBD79C613E1081F4BC7 4196"],
+        "vapoursynth/_shell.py": ["vapoursynth/_shell.py", "36DEE2A930CC54E6B90A8F9EB04F24CEDDC133F6F6747604F34B869543B0AF6E 8349"],
+        "vapoursynth/_utils.py": ["vapoursynth/_utils.py", "A692AAB1FEB976B3D1E93A55D80D051B29F1AFCC0BFAD33A4019B136D3A63EAB 16952"],
+        "vapoursynth/vapoursynth.pyi": ["vapoursynth/vapoursynth.pyi", "37D919FBFCAE200D9E49578312BE5CD9FA9374D6E260E6032B7C3CA1EF23BD04 41021"],
+        "vapoursynth/pkgconfig/vapoursynth.pc": ["vapoursynth/pkgconfig/vapoursynth.pc", "052DE1D3FDEBCA6C17AD5A00AD0A14242BB2E7D2D274F5F769DA87A52B8BC43F 162"],
+        "vapoursynth/include/VSConstants4.h": ["vapoursynth/include/VSConstants4.h", "70F04ED29EE9687B8209DF0FE92ECBDA52EA9278E2A050AE8D2DB167FE972517 3120"],
+        "vapoursynth/include/VSHelper4.h": ["vapoursynth/include/VSHelper4.h", "1CDA234D31E7ADE52C2023270CBA56133BC664BE618D850C8F7F4512E6A789DA 8451"],
+        "vapoursynth/include/VSScript4.h": ["vapoursynth/include/VSScript4.h", "DBDEB24996D8B22A7F1AF1393B9839D766AD61D5AAAF094A542FAE1166B0A04F 6814"],
+        "vapoursynth/include/VSVulkan4.h": ["vapoursynth/include/VSVulkan4.h", "ADAEBF6D2A9A14E4D06324201D23338623C68479A5DCAE772D834847A81842E1 70026"],
+        "vapoursynth/include/VapourSynth4.h": ["vapoursynth/include/VapourSynth4.h", "410F1C3BDB35DC97E9B84102CBDEB6C4DB5B13D23FFB2BF95A9CE0ADFEB875C1 34572"],
+        "vapoursynth-82.dist-info/RECORD": ["vapoursynth-82.dist-info/RECORD", "249366CB78433354D52C855838C23E5D2A5493B9B4BEB8D93A9EE79B39A59855 2716"]
+      }
+    },
     "wheel": "wheel/*.whl",
     "wheelTo": "lib/site-packages",
     "sdkHeaders": ["lib/site-packages/vapoursynth/include/VapourSynth4.h", "lib/site-packages/vapoursynth/include/VSHelper4.h", "lib/site-packages/vapoursynth/include/VSScript4.h", "lib/site-packages/vapoursynth/include/VSConstants4.h"],
@@ -46,11 +118,22 @@
       "sha256": "E6F0854E7DE85B42426CB0889066C712455B6F1AFDE8D7328ADDFB2320BC3E80"
     }
   },
-  "mpvForCi": {
-    "what": "shinchiro mpv (x86_64) for the vsplugin CI workflow only; never installed on a user's machine",
+  "shinchiroMpv": {
+    "what": "shinchiro mpv (x86_64, VapourSynth + Lua), one release for both uses: the mpv build for the vsplugin CI workflows (url) and the libmpv (mpv-dev) that scripts/pushmpc-plex.ps1 puts into Plex's folder on the user's machine (libmpv)",
     "repository": "shinchiro/mpv-winbuild-cmake",
-    "tag": "20261111",
-    "url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-x86_64-20261111-git-bcde6b93cc.7z",
-    "sha256": "F259B5FD4B5C395617C948A4FADCDF55BBA1C5282FB7C13E88626B3F71072BAF"
-  }
+    "tag": "20261210",
+    "url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-x86_64-20261210-git-afd386480c.7z",
+    "sha256": "F91B579ECBBF620C7DCD4DE100E5A79589FB5EA224E9D2E95C78C792D5EEA63A",
+    "libmpv": {
+      "url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z",
+      "sha256": "9F7CB0C52E4E1297AA5AB2E33FE59273B81646A8D93B9361042D8D4C875D3AF5",
+      "size": 32156873
+    }
+  },
+  "upstream": [
+    {"name": "Python embeddable", "rows": ["vapoursynth-python"], "trust": "hash", "pinned": "/python/version", "repoId": 81598961, "feed": "https://api.github.com/repositories/{repoId}/git/matching-refs/tags/v3.", "form": "tags", "pattern": "v(?P<v>3\\.\\d+\\.\\d+(?:(?:a|b|rc)\\d+)?)", "digests": {"feed": "https://www.python.org/ftp/python/{v}/python-{v}-embed-amd64.zip.spdx.json", "form": "text", "pattern": "\"checksumValue\":\\s*\"(?P<sha256>[0-9a-f]{64})\"\\s*\\}\\s*\\],\\s*\"downloadLocation\":\\s*\"https://www\\.python\\.org/ftp/python/[^\"]+-embed-amd64\\.zip\""}, "tag": "v{v}", "note": "the minor follows VapourSynth's own portable installer (R82: 3.14); the patch is the newest of that minor", "hold": "3.15 is newer, but VapourSynth R82 names 3.12 to 3.14 only (installation doc, its portable installer targets 3.14); moves with the next VapourSynth release that targets it", "carry": ["https://www.python.org/ftp/python/{v}/python-{v}-embed-amd64.zip"]},
+    {"name": "VapourSynth", "rows": ["vapoursynth"], "trust": "hash", "pinned": "/vapoursynth/tag", "feed": "https://pypi.org/simple/vapoursynth/", "form": "links", "pattern": "vapoursynth-(?P<v>\\d+(?:\\.\\d+)*(?:(?:a|b|rc|\\.dev)\\d+)?)-", "tag": "R{v}", "carry": ["vapoursynth-{v}-cp312-abi3-win_amd64.whl", "vapoursynth-{v}.dist-info/"]},
+    {"name": "VapourSynth wheel (CI)", "pinned": "/portableCi/linux/url", "pinnedPattern": "vapoursynth-(?P<v>\\d+)-", "feed": "https://pypi.org/simple/vapoursynth/", "form": "links", "pattern": "vapoursynth-(?P<v>\\d+(?:\\.\\d+)*(?:(?:a|b|rc|\\.dev)\\d+)?)-"},
+    {"name": "shinchiro mpv (CI + Plex libmpv)", "pinned": "/shinchiroMpv/tag", "feed": "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases?per_page=30", "form": "releases", "pattern": "(?P<v>\\d{8})"}
+  ]
 }

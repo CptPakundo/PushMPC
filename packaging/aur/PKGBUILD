@@ -4,6 +4,7 @@
 #   /usr/lib/pushmpc/pushmpc_vs.so          the plugin, next to the script that loads it
 #   /usr/lib/pushmpc/pushmpc.vpy            the script mpv runs
 #   /usr/lib/vapoursynth/pushmpc_vs.so      a link, so VapourSynth also autoloads it (core.pushmpc in any script)
+#   /usr/bin/pushmp                         the settings app, with its menu entry and icon
 #   /usr/bin/pushmpc-setup                  per user: pushmpc-setup install | uninstall | status (the mpv.conf block)
 pkgname=pushmpc
 pkgver=0.6.0
@@ -12,21 +13,27 @@ pkgdesc='Frame generation and scene-cut guard for mpv (VapourSynth plugin, PushF
 arch=('x86_64' 'aarch64')
 url='https://github.com/CptPakundo/PushMPC'
 license=('GPL-3.0-or-later')
-depends=('mpv' 'vapoursynth' 'gcc-libs' 'glibc')
-makedepends=('cmake' 'python')
+depends=('mpv' 'vapoursynth' 'gcc-libs' 'glibc' 'webkit2gtk-4.1')
+optdepends=('libayatana-appindicator: the icon beside the clock while a player uses PushMPC')
+makedepends=('cmake' 'python' 'pkgconf')
+_webview=0.12.0   # scripts/app-webview-pin.json
 install=pushmpc.install
-_artcnn=0837e5326e710f49e2ab0a8d995da0708047442e   # vsplugin/models/artcnn.lock.json
+_artcnn=0837e5326e710f49e2ab0a8d995da0708047442e   # routes/vapoursynth/models/artcnn.lock.json
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
         "ArtCNN_C4F16.onnx::https://raw.githubusercontent.com/Artoriuz/ArtCNN/$_artcnn/ONNX/ArtCNN_C4F16.onnx"
-        "ArtCNN_C4F32.onnx::https://raw.githubusercontent.com/Artoriuz/ArtCNN/$_artcnn/ONNX/ArtCNN_C4F32.onnx")
+        "ArtCNN_C4F32.onnx::https://raw.githubusercontent.com/Artoriuz/ArtCNN/$_artcnn/ONNX/ArtCNN_C4F32.onnx"
+        "webview-$_webview.tar.gz::https://github.com/webview/webview/archive/refs/tags/$_webview.tar.gz")
 sha256sums=('SKIP'
             '7a6436299b8c757dbb7084ac39a25c310db1941133e73d1ee3e74c8b3bddc1ca'
-            'b1a1130469a0538d4484fc3d6ca39854ef3906a3a01df8799997b6ed0408f6ea')
+            'b1a1130469a0538d4484fc3d6ca39854ef3906a3a01df8799997b6ed0408f6ea'
+            'e2c8d0bed3fcd13e624074448b7d3b1d0b0d03546a15839f17ee0013f2cba1db')
 noextract=('ArtCNN_C4F16.onnx' 'ArtCNN_C4F32.onnx')
 
 build() {
-  cmake -S "PushMPC-$pkgver/vsplugin" -B build -DCMAKE_BUILD_TYPE=Release -DVAPOURSYNTH_SDK=/usr/include/vapoursynth
+  cmake -S "PushMPC-$pkgver/routes/vapoursynth" -B build -DCMAKE_BUILD_TYPE=Release -DVAPOURSYNTH_SDK=/usr/include/vapoursynth
   cmake --build build --target pushmpc_vs portable_test
+  cmake -S "PushMPC-$pkgver/app/host" -B build-app -DCMAKE_BUILD_TYPE=Release -DFETCHCONTENT_SOURCE_DIR_WEBVIEW="$srcdir/webview-$_webview"
+  cmake --build build-app
   # ArtCNN upscaling shaders from the pinned ONNX weights (the sources above; the generator checks them again)
   python "PushMPC-$pkgver/integrations/mpv/make-shaders.py" shaders --cache "$srcdir"
 }
@@ -36,8 +43,8 @@ check() {
 }
 
 package() {
-  install -Dm755 "PushMPC-$pkgver/vsplugin/bin/pushmpc_vs.so" "$pkgdir/usr/lib/pushmpc/pushmpc_vs.so"
-  install -Dm644 "PushMPC-$pkgver/vsplugin/scripts/pushmpc.vpy" "$pkgdir/usr/lib/pushmpc/pushmpc.vpy"
+  install -Dm755 "PushMPC-$pkgver/routes/vapoursynth/bin/pushmpc_vs.so" "$pkgdir/usr/lib/pushmpc/pushmpc_vs.so"
+  install -Dm644 "PushMPC-$pkgver/routes/vapoursynth/scripts/pushmpc.vpy" "$pkgdir/usr/lib/pushmpc/pushmpc.vpy"
   install -Dm644 "PushMPC-$pkgver/integrations/mpv/pushmpc.lua" "$pkgdir/usr/lib/pushmpc/pushmpc.lua"
   install -Dm644 -t "$pkgdir/usr/lib/pushmpc/shaders" shaders/*.glsl shaders/SHADER-LICENSES.txt
   install -dm755 "$pkgdir/usr/lib/vapoursynth"
@@ -47,5 +54,8 @@ package() {
   install -dm755 "$pkgdir/usr/bin"
   printf '#!/bin/sh\n# PushMPC: puts the PushMPC block into your mpv.conf (install), takes it out again (uninstall), shows it (status)\n[ "${1:-install}" = install ] && sh /usr/share/pushmpc/vs-python-link.sh\nexec sh /usr/share/pushmpc/mpv-integration.sh "${1:-install}" --script /usr/lib/pushmpc/pushmpc.vpy\n' > "$pkgdir/usr/bin/pushmpc-setup"
   chmod 755 "$pkgdir/usr/bin/pushmpc-setup"
+  install -Dm755 -t "$pkgdir/usr/bin" build-app/bin/pushmp
+  install -Dm644 -t "$pkgdir/usr/share/applications" build-app/bin/pushmp.desktop
+  install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/512x512/apps" build-app/bin/pushmp.png
   install -Dm644 "PushMPC-$pkgver/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
