@@ -1,0 +1,384 @@
+// pm_glhdr_test: an ordinary film shown in HDR by PushMPC's OpenGL outputs for VLC (pm_glhdr), through VLC's own drawing (vout_helper.c, with a real libvlccore), without a window: the curve against its
+// figures, what VLC lays over the film, the bright-scene limiter against the processor's, who gets it and who doesn't, the film without HDR byte for byte, the output opened and closed many times.
+// On Linux by EGL (Mesa's software driver will do), on a Mac by CGL: the one place where Apple's own compiler sees these shaders.
+//   pm_glhdr_test [folder]   folder: the pictures as raw halves of what was drawn (32 bit floats, R G B, low line first; <name>-<w>x<h>.f32)
+#include <vlc_common.h>
+#include <vlc_picture.h>
+#include <vlc_subpicture.h>
+#include <vlc_vout_display.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <string>
+#include <thread>
+#include <tuple>
+#include <vector>
+extern "C" {
+#include "../../routes/vlc/display/vlc3/modules/video_output/opengl/vout_helper.h"
+#include "../../routes/vlc/display/vlc3/modules/video_output/opengl/pm_glhdr.h"
+#include "../../routes/vlc/display/vlc3/modules/video_output/opengl/pm_glpace.h"
+struct libvlc_instance_t { libvlc_int_t *core; };   // its first member in VLC 3 (lib/libvlc_internal.h)
+libvlc_instance_t *libvlc_new(int, const char *const *);
+void libvlc_release(libvlc_instance_t *);
+}
+const char vlc_module_name[] = "pm_glhdr_test";      // a plug-in's module descriptor has it
+#include "../../logic/hdr/tier.h"
+#include "../support/live_seen.h"
+#include "../support/rows.h"
+#include "../../routes/vlc/display/tests/sdr_curve_figures.h"
+#include "../../routes/vlc/pushcore_bridge/status_give.h"
+#ifdef __APPLE__
+#include <OpenGL/OpenGL.h>
+#include <OpenGL/gl.h>
+#include <OpenGL/glext.h>
+#include <dlfcn.h>
+#else
+#include <EGL/egl.h>
+#endif
+
+using pm::hdr::SdrCurve;
+
+namespace {
+
+constexpr double kCode = 1023;                          // codes of 10 bits
+constexpr double kMostCodes = 1.0, kMostGain = 0.02;    // how far the picture and the limiter's gain may lie from the figures (stated before the first run)
+constexpr mtime_t kFrame = CLOCK_FREQ / 24;
+constexpr int kNever = -9;
+libvlc_int_t *g_vlc;
+std::filesystem::path g_ini, g_out;
+
+#ifdef __APPLE__
+void *Proc(vlc_gl_t *, const char *name) { return dlsym(RTLD_DEFAULT, name); }
+bool Context()
+{
+    const CGLPixelFormatAttribute ways[] = { kCGLPFAAllowOfflineRenderers, kCGLPFAColorSize, CGLPixelFormatAttribute(24), CGLPixelFormatAttribute(0) };
+    CGLPixelFormatObj f = nullptr; GLint n = 0; CGLContextObj c = nullptr;
+    if (CGLChoosePixelFormat(ways, &f, &n) || !f || CGLCreateContext(f, nullptr, &c) || CGLSetCurrentContext(c)) return false;
+    GLuint tex = 0, window = 0;                         // no window here, so a picture stands for it: VLC draws into what is bound
+    glGenTextures(1, &tex); glBindTexture(GL_TEXTURE_2D, tex); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 640, 360, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glGenFramebuffers(1, &window); glBindFramebuffer(GL_FRAMEBUFFER, window); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+}
+#else
+void *Proc(vlc_gl_t *, const char *name) { return reinterpret_cast<void *>(eglGetProcAddress(name)); }
+bool Context()
+{
+    const EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY); EGLConfig c; EGLint n = 0;
+    const EGLint ways[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_RED_SIZE, 8, EGL_NONE }, size[] = { EGL_WIDTH, 640, EGL_HEIGHT, 360, EGL_NONE };
+    if (!eglInitialize(d, nullptr, nullptr) || !eglBindAPI(EGL_OPENGL_API) || !eglChooseConfig(d, ways, &c, 1, &n) || !n) return false;
+    const EGLSurface s = eglCreatePbufferSurface(d, c, size); const EGLContext x = eglCreateContext(d, c, EGL_NO_CONTEXT, nullptr);
+    return s && x && eglMakeCurrent(d, s, s, x);
+}
+#endif
+template <class F> F Gl(const char *name) { return reinterpret_cast<F>(Proc(nullptr, name)); }
+
+void Settings(const std::string &lines) { std::ofstream(g_ini, std::ios::trunc) << lines; }
+constexpr char kOn[] = "SdrToHdr=On\nHdrBoost=High\nHdrLimit=0\nDisplayPeak=1000\n";
+SdrCurve On(float times = 5) { SdrCurve c = pm::hdr::SdrCurveFor(times, 1000, 0, false); c.average = 0; return c; }
+
+struct Rgb { uint8_t r, g, b; };
+using Paint = std::function<Rgb(int x, int y)>;
+
+// the output as macosx.m drives it: a film of w x h in a window of W x H, at the place `at` (left, low, width, height)
+struct Output {
+    struct Look { bool lit = false; int w = 0, h = 0; std::vector<float> px; const float *at(int x, int y) const { return &px[(size_t(h - 1 - y) * size_t(w) + size_t(x)) * 3]; } };   // y from the top
+    vlc_gl_t *gl; vout_display_opengl_t *vgl = nullptr; video_format_t fmt; int W, H, w, h, screen; int at[4]; mtime_t date = VLC_TS_0;
+    Output(int w_, int h_, int W_, int H_, int screen_, const std::function<void(video_format_t &)> &as = {}) : W(W_), H(H_), w(w_), h(h_), screen(screen_), at{ 0, 0, W_, H_ }
+    {
+        gl = static_cast<vlc_gl_t *>(vlc_object_create(g_vlc, sizeof(*gl)));
+        gl->getProcAddress = Proc; gl->swap = [](vlc_gl_t *) {}; gl->makeCurrent = [](vlc_gl_t *) { return VLC_SUCCESS; }; gl->releaseCurrent = [](vlc_gl_t *) {};
+        video_format_Init(&fmt, VLC_CODEC_RGBA); video_format_Setup(&fmt, VLC_CODEC_RGBA, w, h, w, h, 1, 1);
+        fmt.primaries = COLOR_PRIMARIES_BT709; fmt.transfer = TRANSFER_FUNC_BT709; if (as) as(fmt);
+        const vlc_viewpoint_t view = {}; const vlc_fourcc_t *over = nullptr;
+        vgl = vout_display_opengl_New(&fmt, &over, gl, &view);
+    }
+    ~Output() { vout_display_opengl_Delete(vgl); vlc_object_release(gl); }
+    int Told() const { return int(var_GetInteger(g_vlc, PM_STATUS_HDR)); }
+    pm_glhdr *Hdr() const { return vout_display_opengl_PushHdr(vgl); }
+    bool Tell() const { return screen != kNever && PM_GlHdrScreen(Hdr(), screen, unsigned(W), unsigned(H)); }   // kNever: an output that never asks (Linux)
+    Look Show(const Paint &paint, subpicture_t *over = nullptr, bool again = false)
+    {
+        picture_t *p = picture_NewFromFormat(&fmt);
+        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) { const Rgb c = paint(x, y); uint8_t *const to = p->p[0].p_pixels + y * p->p[0].i_pitch + x * 4; to[0] = c.r; to[1] = c.g; to[2] = c.b; to[3] = 255; }
+        p->date = date; if (!again) date += kFrame;
+        Tell(); vout_display_opengl_Prepare(vgl, p, over);
+        vout_display_opengl_Viewport(vgl, at[0], at[1], unsigned(at[2]), unsigned(at[3]));
+        Tell(); vout_display_opengl_Display(vgl, &fmt);
+        picture_Release(p); if (over) subpicture_Delete(over);
+        Look l; l.lit = PM_GlHdrPicture(Hdr()) != 0; l.w = W; l.h = H; l.px.resize(size_t(W) * size_t(H) * 3);
+        if (l.lit) {
+            Gl<void (*)(GLenum, GLuint)>("glBindTexture")(GL_TEXTURE_2D, PM_GlHdrPicture(Hdr()));
+            Gl<void (*)(GLenum, GLint)>("glPixelStorei")(GL_PACK_ALIGNMENT, 1);
+            Gl<void (*)(GLenum, GLint, GLenum, GLenum, void *)>("glGetTexImage")(GL_TEXTURE_2D, 0, GL_RGB, GL_FLOAT, l.px.data());
+        } else Gl<void (*)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *)>("glReadPixels")(0, 0, W, H, GL_RGB, GL_FLOAT, l.px.data());
+        return l;
+    }
+    // ... after what a setting's change takes (settings_watch.h looks every two seconds)
+    Look Later(const Paint &paint) { std::this_thread::sleep_for(std::chrono::milliseconds(2100)); return Show(paint); }
+};
+void Keep(const Output::Look &l, const std::string &name)
+{
+    if (g_out.empty()) return;
+    std::ofstream f(g_out / (name + "-" + std::to_string(l.w) + "x" + std::to_string(l.h) + ".f32"), std::ios::binary);
+    f.write(reinterpret_cast<const char *>(l.px.data()), std::streamsize(l.px.size() * sizeof(float)));
+}
+// a region over the film, a colour and an opacity at each point; with: over that one's
+using pm::test::Overlay;
+subpicture_t *Over(int x, int y, int w, int h, const std::function<Overlay(int, int)> &paint, int pw, int ph, subpicture_t *with = nullptr)
+{
+    subpicture_t *const s = with ? with : subpicture_New(nullptr); video_format_t f; video_format_Init(&f, VLC_CODEC_RGBA);
+    video_format_Setup(&f, VLC_CODEC_RGBA, w, h, w, h, 1, 1);
+    subpicture_region_t *const r = subpicture_region_New(&f), **last = &s->p_region; while (*last) last = &(*last)->p_next;
+    *last = r; s->i_original_picture_width = pw; s->i_original_picture_height = ph; s->i_alpha = 255;
+    r->i_x = x; r->i_y = y; r->i_alpha = 255;
+    plane_t &p = r->p_picture->p[0];
+    for (int i = 0; i < h; ++i) for (int j = 0; j < w; ++j) { uint8_t *const to = p.p_pixels + i * p.i_pitch + j * 4; const Overlay c = paint(j, i); to[0] = c.r; to[1] = c.g; to[2] = c.b; to[3] = c.a; }
+    return s;
+}
+
+void Figures(Rgb c, const SdrCurve &k, bool wide, double e[3]) { const double rgb[3] = { c.r / 255.0, c.g / 255.0, c.b / 255.0 }; pm::test::CurveFigures(rgb, k, wide, e); }
+using pm::test::NitsOfPq;
+
+// every colour of a lattice and 256 greys, against the figures
+void TheCurve()
+{
+    constexpr int kSide = 17, w = kSide * kSide, h = kSide + 1;
+    const Paint lattice = [](int x, int y) { const auto step = [](int i) { return uint8_t(std::lround(i * 255.0 / (kSide - 1))); }; return y == kSide ? Rgb{ uint8_t(std::min(x, 255)), uint8_t(std::min(x, 255)), uint8_t(std::min(x, 255)) } : Rgb{ step(x % kSide), step(x / kSide), step(y) }; };
+    const struct { const char *name, *more; float times; bool g24, wide; } ways[] = {
+        { "boost High", "HdrBoost=High\n", 5, false, false }, { "boost Off", "HdrBoost=Off\n", 1, false, false }, { "gamma 2.4", "HdrBoost=High\nSdrGamma=2.4\n", 5, true, false }, { "a film of BT.2020", "HdrBoost=High\n", 5, false, true } };
+    for (const auto &t : ways) {
+        Settings(std::string("SdrToHdr=On\nHdrLimit=0\nDisplayPeak=1000\n") + t.more);
+        Output o(w, h, w, h, -1, [&](video_format_t &f) { if (t.wide) f.primaries = COLOR_PRIMARIES_BT2020; });
+        const Output::Look l = o.Show(lattice); SdrCurve k = pm::hdr::SdrCurveFor(t.times, 1000, 0, t.g24);
+        double worst = 0; Rgb where{};
+        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) { double e[3]; const Rgb c = lattice(x, y); Figures(c, k, t.wide, e); for (int i = 0; i < 3; ++i) if (const double d = std::fabs(l.at(x, y)[i] - e[i]) * kCode; !(d <= worst)) { worst = d; where = c; } }
+        std::printf("the curve, %s: %d colours, at most %.3f codes of 10 bits off (at %d %d %d)\n", t.name, w * h, worst, where.r, where.g, where.b);
+        ROW(l.lit && worst <= kMostCodes, "%s: lit %d, %.3f codes off, allowed %.1f", t.name, l.lit, worst, kMostCodes);
+    }
+}
+
+// VLC's subtitles: white is paper white whatever the boost makes of the film's, what is half open darkens the film as in the ordinary picture (sdr_curve_figures.h), and what is beside them stays
+void Overlays()
+{
+    using pm::test::OverTable; constexpr double kPlain = 1.5;   // steps of 8 bits the ordinary picture may be beside the table
+    Settings(kOn); constexpr int w = 352, h = 80, kX = w / OverTable::kColumns, kY = h / OverTable::kRows; const SdrCurve k = On(); const OverTable t(k, 255);
+    const Paint white = [](int, int) { return Rgb{ 255, 255, 255 }; }, bands = [&](int, int y) { const uint8_t v = uint8_t(t.film[y / kY]); return Rgb{ v, v, v }; };
+    const auto subs = [&] { return Over(kX * (OverTable::kColumns - 1), 0, kX, h, [&](int, int y) { Overlay c = OverTable::kText; if (y % kY < 4) c.a = 0; return c; }, w, h, Over(0, 0, w, h, [&](int x, int y) { Overlay c = OverTable::kOver[x / kX]; if (y % kY < 4) c.a = 0; return c; }, w, h)); };
+    const auto near = [&](double got, double want) { return std::fabs(got - want) * kCode <= kMostCodes; };
+    const double paper = pm::hdr::PqOfNits(k.white), top = pm::hdr::PqOfNits(double(k.Peak()));
+    std::vector<float> plain; { Output o(w, h, w, h, kNever); plain = o.Show(bands, subs()).px; }
+    Output o(w, h, w, h, -1); const auto solid = [](Overlay c) { return [c](int, int) { return c; }; };
+    const Output::Look a = o.Show(white, Over(100, 20, 80, 20, solid({ "", 255, 255, 255, 255 }), w, h));
+    std::printf("a white subtitle over a white film: %.1f cd/m2 on %.1f\n", NitsOfPq(a.at(140, 30)[1]), NitsOfPq(a.at(10, 10)[1]));
+    ROW(near(a.at(140, 30)[0], paper) && near(a.at(140, 30)[1], paper) && near(a.at(140, 30)[2], paper) && near(a.at(10, 10)[1], top), "white %.1f cd/m2, paper white is %.1f; the film's %.1f, not %.1f", NitsOfPq(a.at(140, 30)[1]), double(k.white), NitsOfPq(a.at(10, 10)[1]), double(k.Peak()));
+    const Output::Look bare = o.Show(bands), b = o.Show(bands, subs()), after = o.Show(bands); double off, plainOff; std::string where;
+    const auto field = [&](const float *px, int r, int n, double v[3]) { const float *const at = px + (size_t(h - 1 - (r * kY + kY / 2 + 2)) * w + size_t(n * kX + kX / 2)) * 3; for (int i = 0; i < 3; ++i) v[i] = double(at[i]); };
+    t.Read([&](int r, int n, double v[3]) { field(b.px.data(), r, n, v); }, [&](int r, int n, double v[3]) { field(plain.data(), r, n, v); }, off, where, plainOff);
+    int moved = 0; for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) if (y % kY < 4) moved += !std::equal(b.at(x, y), b.at(x, y) + 3, bare.at(x, y));
+    std::printf("over the film: at most %.2f codes off (%s); the ordinary picture %.2f steps\n", off, where.c_str(), plainOff);
+    ROW(plainOff <= kPlain, "the ordinary picture is %.2f steps beside what the table says of it", plainOff);
+    ROW(b.lit && off <= kMostCodes, "over the film: %.2f codes off (%s)", off, where.c_str());
+    ROW(!moved && after.px == bare.px, "%d points of the film beside what lies over it moved; the next picture without it is the one before %d", moved, after.px == bare.px);
+    {   // a colour over a colour, on a film of either primaries
+        const Rgb film{ 200, 60, 30 }; const Overlay over{ "", 20, 90, 255, 100 };
+        for (const bool wide : { false, true }) {
+            Output c(w, h, w, h, -1, [&](video_format_t &f) { if (wide) f.primaries = COLOR_PRIMARIES_BT2020; }); const Output::Look l = c.Show([&](int, int) { return film; }, Over(100, 20, 80, 20, solid(over), w, h));
+            const double rgb[3] = { film.r / 255.0, film.g / 255.0, film.b / 255.0 }, on[3] = { over.r / 255.0, over.g / 255.0, over.b / 255.0 }, part = over.a / 255.0; double s[3], e[3]; pm::test::CurveLight(rgb, k, wide, s);
+            for (int i = 0; i < 3; ++i) s[i] = std::pow(part * on[i] + (1 - part) * std::pow(std::min(s[i], 1.0) + std::max(s[i] - 1, 0.0) * std::pow(1 - part, 4), 1 / double(k.gamma)), double(k.gamma));
+            pm::test::LightAsPq(s, k, e); const float *const at = l.at(140, 30); ROW(near(at[0], e[0]) && near(at[1], e[1]) && near(at[2], e[2]), "blue over red, wide %d: %.4f %.4f %.4f, not %.4f %.4f %.4f", wide, double(at[0]), double(at[1]), double(at[2]), e[0], e[1], e[2]);
+        }
+    }
+    {   // from 30 % opacity on a black box is darker than the white letter in it, whatever lies behind: the film from black to white, a letter at the right
+        constexpr int kLetter = 16, kBands = 5, kFull = w - 2 * kLetter; constexpr uint8_t kOpacity[kBands] = { 77, 102, 128, 191, 255 };
+        const Output::Look l = o.Show([](int x, int) { const uint8_t v = uint8_t(std::min(255, x * 255 / kFull)); return Rgb{ v, v, v }; }, Over(0, 0, w, h, [&](int x, int y) { return x >= w - kLetter ? Overlay{ "", 255, 255, 255, 255 } : Overlay{ "", 0, 0, 0, kOpacity[y * kBands / h] }; }, w, h));
+        for (int b = 0; b < kBands; ++b) { const int y = b * h / kBands + 4; float most = 0; for (int x = 0; x < w - kLetter; ++x) most = std::max(most, l.at(x, y)[1]); const float letter = l.at(w - 2, y)[1]; ROW(most < letter, "a black box of %d %%: up to %.0f cd/m2 beside a letter of %.0f", kOpacity[b] * 100 / 255, NitsOfPq(double(most)), NitsOfPq(double(letter))); }
+    }
+    if (!g_out.empty()) {   // to look at: a dusk with its sun, and a box with bars for its letters, each with a soft shadow; without HDR and with it
+        constexpr int W = 640, H = 360, bx = 120, by = 270, bw = 400, bh = 60;
+        const Paint dusk = [](int x, int y) { const double sun = std::exp(-((x - 430.0) * (x - 430.0) + (y - 250.0) * (y - 250.0)) / 5000), sky = y < 300 ? 0.15 + 0.45 * y / 300 : 0.12; const auto of = [](double v) { return uint8_t(std::lround(std::clamp(v, 0.0, 1.0) * 255)); }; return Rgb{ of(sky + sun), of(sky * 0.75 + sun * 0.9), of(sky * 0.9 + sun * 0.6) }; };
+        const auto box = [](int x, int y) { const auto to = [&](int gx, int gy) { const int i = std::clamp((x - 20) / 24, 0, 14); const double dx = std::max({ 24 * i + 20 + gx - x, x - (24 * i + 32 + gx), 0 }), dy = std::max({ 14 + gy - y, y - (46 + gy), 0 }); return std::sqrt(dx * dx + dy * dy); };
+            const double letter = std::clamp(1.5 - to(0, 0), 0.0, 1.0), shade = std::max(0.35, 0.9 * std::clamp(1 - to(3, 3) / 6, 0.0, 1.0)), a = letter + (1 - letter) * shade; const uint8_t v = uint8_t(std::lround(255 * letter / a)); return Overlay{ "", v, v, v, uint8_t(std::lround(a * 255)) }; };
+        for (const int screen : { kNever, -1 }) { Output p(W, H, W, H, screen); Keep(p.Show(dusk, Over(bx, by, bw, bh, box, W, H)), screen == kNever ? "subtitle-ordinary" : "subtitle-hdr"); }
+    }
+}
+
+// the limiter, against the processor's sums of the same pictures: bright from the first, then dark, then bright again; the black beside the film doesn't count
+void Limiter()
+{
+    Settings("SdrToHdr=On\nHdrBoost=High\nDisplayPeak=1000\n");
+    constexpr int w = 256, h = 128, kLate = 3, kPictures = 60; SdrCurve k = pm::hdr::SdrCurveFor(5, 1000, 0, false);   // kLate: pictures until an average is back
+    Output o(w, h, 640, 360, -1); o.at[0] = 64; o.at[1] = 52; o.at[2] = 512; o.at[3] = 256;
+    pm::hdr::CurveLimiter by; std::vector<std::array<uint32_t, 4>> sums; double worst = 0, least = k.gain; int at = 0;
+    for (int n = 0; n < kPictures; ++n) {
+        const bool dark = n / 20 == 1; const auto level = [&](int x) { return uint8_t(dark ? 20 + x / 16 : 215 + x * 40 / 255); }; const Paint paint = [&](int x, int) { const uint8_t v = level(x); return Rgb{ v, v, uint8_t(v - 10) }; };
+        double s[3] = {}; for (int x = 0; x < w; ++x) {   // sdr_curve.hlsli SdrCurveSums
+            const double c[3] = { level(x) / 255.0, level(x) / 255.0, (level(x) - 10) / 255.0 }; double L[3]; for (int i = 0; i < 3; ++i) L[i] = std::pow(c[i], double(k.gamma));
+            const double Y = 0.2126 * L[0] + 0.7152 * L[1] + 0.0722 * L[2], most = std::max({ L[0], L[1], L[2] }), light = most + (Y - most) * 2 / 3;
+            s[0] += light > 1e-6 ? std::min(4.0, Y * std::pow(std::clamp((light - 0.30) / 0.70, 0.0, 1.0), 2.2) / light) : 0; s[1] += Y; s[2] += 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
+        sums.push_back({ uint32_t(s[0] * 1024), uint32_t(s[1] * 1024), uint32_t(s[2] * 1024), uint32_t(w) });
+        if (n >= kLate) by.Take(sums[size_t(n - kLate)].data(), double(VLC_TS_0 + (n - kLate) * kFrame) / CLOCK_FREQ, 0, k);
+        const Output::Look l = o.Show(paint);
+        SdrCurve now = k; now.gain = by.Gain(k);             // what the picture shows of it: a gain by its brightest column
+        const auto bright = [&](float gain) { SdrCurve c = k; c.gain = gain; double e[3]; Figures(paint(w - 1, 0), c, false, e); return e[1]; };
+        const double got = l.at(64 + 511, 180)[1]; double lo = 0, hi = k.gain; for (int i = 0; i < 40; ++i) { const double m = (lo + hi) / 2; (bright(float(m)) < got ? lo : hi) = m; }
+        if (!dark) { if (const double d = std::fabs(lo - double(now.gain)); d > worst) { worst = d; at = n; } least = std::min(least, lo); }
+        if (n == 0) ROW(std::fabs(lo - k.gain) < 0.02, "the first picture: extra light %.3f, not the curve's own %.3f", lo, double(k.gain));
+    }
+    std::printf("the limiter: extra light down to %.3f of %.3f, at most %.4f beside the processor's (picture %d)\n", least, double(k.gain), worst, at);
+    ROW(worst <= kMostGain && least < k.gain - 0.5, "the limiter's gain is %.4f beside the processor's at picture %d; it went down to %.3f of %.3f", worst, at, least, double(k.gain));
+    const Output::Look one = o.Show([](int, int) { return Rgb{ 200, 200, 200 }; }), two = o.Show([](int, int) { return Rgb{ 200, 200, 200 }; }, nullptr, true); (void)one;
+    ROW(two.lit, "the same picture again: %d", two.lit);
+}
+
+// the film as an output draws it that never heard of HDR. Equal to the last bit, unless this OpenGL does not repeat itself: Apple's software renderer gave rows of one run now this, now that (12-29).
+// Then other outputs that never heard of HDR say how far it strays, and that is the limit, never more than a code of the window's 8 bits
+struct AsEver {
+    std::function<Output::Look()> draw; Output::Look first = draw(); float strays = 0; bool asked = false;
+    static float Apart(const Output::Look &a, const Output::Look &b, size_t *where = nullptr)
+    {
+        if (a.px.size() != b.px.size()) return 1;
+        float most = 0; for (size_t i = 0; i < a.px.size(); ++i) if (const float d = std::fabs(a.px[i] - b.px[i]); d > most) { most = d; if (where) *where = i; }
+        return most;
+    }
+    bool operator()(const Output::Look &l)
+    {
+        size_t at = 0; const float d = Apart(l, first, &at); if (d == 0) return true;
+        if (!asked) for (int i = 0; i < 12; ++i) strays = std::max(strays, Apart(draw(), first));
+        asked = true; const int n = int(at / 3); constexpr float kCode = 1 / 255.0f, kRounding = 1e-6f;
+        std::printf("  not to the last bit as ever: at most %.2f codes of 8 bits, at %d,%d of %dx%d from the lower left, colour %d; this OpenGL strays from itself by %.2f\n", double(d / kCode), n % l.w, n / l.w, l.w, l.h, int(at % 3), double(strays / kCode));
+        return d <= std::min(strays, kCode) + kRounding;
+    }
+};
+
+// who gets it
+void Who()
+{
+    constexpr int w = 160, h = 90, W = 640, H = 360; const Paint film = [](int x, int y) { return Rgb{ uint8_t(x * 255 / 159), uint8_t(y * 255 / 89), uint8_t((x / 8 + y / 8) % 2 * 200) }; };
+    const auto hdr10 = [](video_format_t &f) { f.transfer = TRANSFER_FUNC_SMPTE_ST2084; f.primaries = COLOR_PRIMARIES_BT2020; };
+    Settings(""); AsEver ordinary{ [&] { return Output(w, h, W, H, kNever).Show(film); } }, plain{ [&] { return Output(w, h, W, H, kNever, hdr10).Show(film); } };
+    const struct { const char *name, *settings; int screen; bool hdr, lit; int told; } rows_[] = {
+        { "nothing stored, a screen nobody can judge", "", -1, false, false, PM_STATUS_HDR_OFF }, { "Auto, a screen nobody can judge", "SdrToHdr=Auto\n", -1, false, false, PM_STATUS_HDR_OFF },
+        { "Off", "SdrToHdr=Off\n", -1, false, false, PM_STATUS_HDR_OFF }, { "On", kOn, -1, false, true, PM_STATUS_HDR_ON }, { "On, an HDR film", kOn, -1, true, false, PM_STATUS_HDR_OFF },
+        { "On, a screen without HDR", kOn, 0, false, false, PM_STATUS_HDR_NO_SCREEN }, { "Auto, a screen without HDR", "SdrToHdr=Auto\n", 0, false, false, PM_STATUS_HDR_OFF },
+        { "On, but PushMPC is off", "SdrToHdr=On\nEnable=0\n", -1, false, false, PM_STATUS_HDR_OFF }, { "On, an output that never asks", kOn, kNever, false, false, PM_STATUS_HDR_OFF },
+        { "On, nobody looked at the screen yet", kOn, PM_SCREEN_NOT_YET, false, false, PM_STATUS_HDR_OFF }, { "On, the output has no float picture", kOn, PM_SCREEN_NO_WAY, false, false, PM_STATUS_HDR_FAILED },
+        { "Auto, the output has no float picture", "", PM_SCREEN_NO_WAY, false, false, PM_STATUS_HDR_OFF } };
+    for (const auto &r : rows_) {
+        Settings(r.settings); Output o(w, h, W, H, r.screen, r.hdr ? std::function<void(video_format_t &)>(hdr10) : nullptr); const Output::Look l = o.Show(film);
+        const bool same = std::strstr(r.settings, "Enable") || l.lit || (r.hdr ? plain : ordinary)(l);   // PushMPC off: VLC's own enlarging, another picture
+        ROW(l.lit == r.lit && (r.lit || same) && o.Told() == r.told, "%s: in HDR %d, told %d (not %d), the film as ever %d", r.name, l.lit, o.Told(), r.told, same);
+        if (r.lit) Keep(l, "film");
+    }
+    {   // Auto leaves a film alone today, on a screen that names more than white too; the screen is looked at all the same, so that the one word in PM_GlUserScreen is all that Auto waits for
+        const auto on = [&](const char *set, int screen, bool &wants) { Settings(set); Output o(w, h, W, H, screen); const bool lit = o.Show(film).lit; wants = o.Tell(); return lit; }; bool a, b, c, d;
+        const bool today = on("", PM_GlUserScreen(2.0), a), later = on("SdrToHdr=Auto\n", PM_SCREEN_HDR, b), off = on("SdrToHdr=Off\n", PM_SCREEN_HDR, c), plain = on("", PM_GlUserScreen(1.0), d);
+        ROW(!today && a && later && b && !off && !c && !plain && d, "Auto: today %d (looks %d), once the screen is judged %d (%d), Off %d (%d), a screen without HDR %d (%d)", today, a, later, b, off, c, plain, d);
+    }
+    {   // whether the first picture waits for a look at the screen: only where a screen with HDR would show the film in it
+        const auto waits = [&](const char *set) { Settings(set); Output o(w, h, W, H, -1); return PM_GlHdrAtOnce(o.Hdr()); }; const bool on = waits(kOn), aut = waits("SdrToHdr=Auto\n"), off = waits("SdrToHdr=Off\n"), all = waits("SdrToHdr=On\nEnable=0\n");
+        ROW(on && !aut && !off && !all, "the first picture waits: On %d, Auto %d, Off %d, PushMPC off %d", on, aut, off, all);
+    }
+    {   // switched while it plays, and another screen
+        Settings(""); Output o(w, h, W, H, -1); const bool a = ordinary(o.Show(film)); Settings(kOn); const bool b = o.Later(film).lit; o.screen = 0; const Output::Look c = o.Show(film); const int told = o.Told();
+        o.screen = -1; const bool d = o.Show(film).lit; Settings("SdrToHdr=Off\n"); const Output::Look e = o.Later(film); const bool there = !c.lit && ordinary(c), end = !e.lit && ordinary(e);
+        ROW(a && b && there && told == PM_STATUS_HDR_NO_SCREEN && d && end && o.Told() == PM_STATUS_HDR_OFF, "in the film: off %d, on %d, a screen without HDR %d told %d, back %d, off again %d", a, b, there, told, d, end);
+    }
+    {   // a window larger than any picture of this OpenGL: once refused, the film goes on as ever and the app hears it
+        GLint most = 0; Gl<void (*)(GLenum, GLint *)>("glGetIntegerv")(GL_MAX_TEXTURE_SIZE, &most); Settings(kOn); Output o(w, h, W, H, -1); const bool a = o.Show(film).lit;
+        o.W = 2 * most; o.H = 4; const bool b = o.Show(film).lit; o.W = W; o.H = H; const Output::Look c = o.Show(film); const bool ever = !c.lit && ordinary(c); while (Gl<GLenum (*)()>("glGetError")()) {}
+        ROW(a && !b && ever && o.Told() == PM_STATUS_HDR_FAILED, "a window of %d: in HDR %d, refused %d, then the film as ever %d, told %d", 2 * most, a, !b, ever, o.Told());
+    }
+    {   // HDR ends in the film: its last picture stands while the first ordinary one is shown, for the screen may still have it; then the memory is given back
+        const auto stands = Gl<GLboolean (*)(GLuint)>("glIsTexture"); Settings(kOn); Output o(w, h, W, H, -1); (void)o.Show(film); const GLuint last = PM_GlHdrPicture(o.Hdr()); o.screen = PM_SCREEN_SDR;
+        const bool lit = o.Show(film).lit, first = stands(last); (void)o.Show(film); const bool second = stands(last);
+        ROW(last && !lit && first && !second, "after HDR: the picture %u stands beside the first ordinary one %d, and beside the second %d", last, first, second);
+    }
+    {   // another window, another boost
+        Settings(kOn); Output o(w, h, W, H, -1); (void)o.Show(film); o.W = 480; o.H = 270; o.at[2] = 480; o.at[3] = 270; const Output::Look l = o.Show(film);
+        const Paint white = [](int, int) { return Rgb{ 255, 255, 255 }; }; const double before = NitsOfPq(o.Show(white).at(200, 100)[1]);   // before the setting changes: a slow OpenGL is past the two seconds by then
+        Settings("SdrToHdr=On\nHdrBoost=Off\nHdrLimit=0\nDisplayPeak=1000\n"); const double after = NitsOfPq(o.Later(white).at(200, 100)[1]);
+        ROW(l.lit && l.px.size() == size_t(480 * 270 * 3) && std::fabs(before - 1000) < 10 && std::fabs(after - 203) < 2, "a window of another size %d, white %.0f and with another boost %.0f cd/m2", l.lit, before, after);
+    }
+}
+
+// the enlarging gives way: to a window whose size changes, and to a film whose pictures come faster than it is (on Auto). every: the film's time for a picture
+void Gives()
+{
+    constexpr int w = 160, h = 90, W = 640, H = 360; const Paint film = [](int x, int y) { return Rgb{ uint8_t(x * 255 / 159), uint8_t(y * 255 / 89), uint8_t((x / 8 + y / 8) % 2 * 200) }; };
+    const auto rate = [](unsigned per) { return [per](video_format_t &f) { f.i_frame_rate = per; f.i_frame_rate_base = 1; }; };
+    const auto pause = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+    Settings("Sharper=Off\n"); std::vector<float> vlc; { Output o(w, h, W, H, kNever); vlc = o.Show(film).px; } std::vector<float> vlcSmall; { Output o(w, h, 480, 270, kNever); vlcSmall = o.Show(film).px; }
+    {   // a size that has just come: VLC enlarges until it has stood still
+        Settings(""); Output o(w, h, W, H, kNever); const bool first = o.Show(film).px != vlc; o.W = 480; o.H = 270; o.at[2] = 480; o.at[3] = 270;
+        const bool moves = o.Show(film).px == vlcSmall; pause(100); const bool still = o.Show(film).px == vlcSmall; pause(200); const bool then = o.Show(film).px != vlcSmall;
+        ROW(first && moves && still && then, "a new size: enlarged before %d, left to VLC at once %d and after 0.1 s %d, enlarged after 0.3 s %d", first, moves, still, then);
+    }
+    {   // a hiccup: the first pictures timed take 60 ms of the film's 40, those a few seconds later 10 (or 60 again). The times are made up here, no drawing is waited for
+        const auto runs = [](mtime_t then) {
+            video_format_t f; video_format_Init(&f, VLC_CODEC_RGBA); f.i_frame_rate = 25; f.i_frame_rate_base = 1; pm_glpace *const p = PM_GlPace(VLC_OBJECT(g_vlc), &f, "PushMPC FSR, made up");
+            constexpr mtime_t kFilm = 40000, kSlow = 60000; int timed = 0, n = 0; bool on = true;
+            for (mtime_t at = CLOCK_FREQ; on && n < 1000; at += kFilm, ++n) { PM_GlPaceFilm(p, at, false); on = PM_GlPaceRuns(p, 640, 360); if (!on) break; const bool t = PM_GlPaceTimes(p); timed += t; PM_GlPaceDrew(p, at, !t ? 0 : timed <= 4 ? kSlow : then); }
+            PM_GlPaceEnd(p); return std::tuple(on, timed, n);
+        };
+        const auto [stays, timedA, nA] = runs(10000); const auto [on, timedB, nB] = runs(60000);
+        ROW(stays && !on && timedA == 8 && timedB == 8, "slow once and quick later: it runs %d after %d pictures, %d timed; slow twice: it runs %d after %d, %d timed", stays, nA, timedA, on, nB, timedB);
+    }
+    for (const char *const set : { "Sharper=Off\n", "Sharper=1\n", "SdrToHdr=On\nSharper=Off\n" }) {   // told, not judged: what a new size costs beside the same one again, drawn to the end. Apple's processor is asked: Mesa's builds nothing anew but the first time
+        Settings(set); Output o(w, h, W, H, -1); const auto finish = Gl<void (*)()>("glFinish"); std::string said;
+        for (const int wide : { 640, 672, 704, 672 }) {
+            o.W = o.at[2] = wide; o.H = o.at[3] = wide * 9 / 16; (void)PM_GlHdrScreen(o.Hdr(), -1, unsigned(o.W), unsigned(o.H));
+            for (int i = 0; i < 4; ++i) { finish(); const mtime_t t = mdate(); (void)o.Show(film); finish(); said += (i ? " " : "; " + std::to_string(wide) + ": ") + std::to_string((mdate() - t) / 1000); if (!i) pause(300); }
+        }
+        std::printf("a new size, ms a picture, %.*s%s\n", int(std::strcspn(set, "\n")), set, said.c_str());
+    }
+    // a film of 1000 pictures a second and one of 2, shown for as long as the rule looks at (twice 3 s, behind 12 pictures and what is timed)
+    const struct { const char *name, *set; unsigned per; bool stays; } rows_[] = { { "Auto, too slow", "", 1000, false }, { "by hand, too slow", "Sharper=1\n", 1000, true }, { "Auto, a film of 2 a second", "", 2, true } };
+    for (const auto &r : rows_) {
+        Settings(r.set); Output o(w, h, W, H, kNever, rate(r.per)); const mtime_t from = mdate(); bool enlarged = true; int n = 0;
+        while (mdate() - from < 12 * CLOCK_FREQ && (n < 3 || enlarged || r.stays)) { o.date = mdate(); enlarged = o.Show(film).px != vlc; ++n; pause(r.per == 2 ? 100 : 1); }
+        ROW(enlarged == r.stays, "%s: enlarged %d after %d pictures", r.name, enlarged, n);
+        if (!r.stays) { o.W = 480; o.H = 270; o.at[2] = 480; o.at[3] = 270; (void)o.Show(film); pause(300); ROW(o.Show(film).px != vlcSmall, "%s: another size is not tried", r.name); }
+    }
+}
+
+// what the app hears of it, over VLC's status text (status_give.h)
+void App()
+{
+    const auto lacks = [] { for (const auto &x : pm::live::List()) if (const auto r = pm::live::Read(x.text)) return pm::live::Lacks(r->lacks); return std::string("nothing plays"); };
+    pm::live::Showing live; pm_status_ask ask = {}; ask.struct_size = sizeof(ask); live.Say({});
+    const auto says = [&](int hdr) { ask.hdr = hdr; pm::TellOutput(live, ask); return lacks(); };
+    const std::string none = says(PM_STATUS_HDR_OFF), screen = says(PM_STATUS_HDR_NO_SCREEN), failed = says(PM_STATUS_HDR_FAILED), on = says(PM_STATUS_HDR_ON);
+    ROW(none == "[]" && on == "[]" && screen.find("SdrToHdr") != screen.npos && screen.find("\"macScreen\"") != screen.npos && failed.find("\"failed\"") != failed.npos, "the app hears: off %s, no HDR screen %s, failed %s, on %s", none.c_str(), screen.c_str(), failed.c_str(), on.c_str());
+    live.Lacks({ "SdrToHdr", "slow", 9, 4 }); const std::string engine = says(PM_STATUS_HDR_OFF);
+    ROW(engine.find("\"slow\"") != engine.npos, "an engine's own reason is gone: %s", engine.c_str());
+}
+
+void ManyTimes()
+{
+    Settings(kOn); constexpr int kTimes = 40; int lit = 0; const auto err = Gl<GLenum (*)()>("glGetError"); while (err()) {}
+    for (int i = 0; i < kTimes; ++i) { Output o(64 + i, 36, 320, 180, -1); lit += o.Show([](int, int) { return Rgb{ 128, 128, 128 }; }).lit; lit += o.Show([](int, int) { return Rgb{ 90, 90, 90 }; }).lit; }
+    const GLenum e = err(); ROW(lit == 2 * kTimes && !e && !var_Type(g_vlc, PM_STATUS_HDR), "opened and closed %d times: %d pictures in HDR, OpenGL says 0x%x, the word to the app is left behind %d", kTimes, lit, e, var_Type(g_vlc, PM_STATUS_HDR));
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    const std::filesystem::path home = std::filesystem::temp_directory_path() / ("pm_glhdr_test-" + std::to_string(pm::live::Self()));
+    std::filesystem::create_directories(home / "pushmpc"); g_ini = home / "pushmpc/settings.ini"; if (argc > 1) { g_out = argv[1]; std::filesystem::create_directories(g_out); }
+    setenv("XDG_CONFIG_HOME", home.c_str(), 1); setenv("PUSHMPC_DATA_DIR", home.c_str(), 1); setenv("HOME", home.c_str(), 1);   // this test's own settings and records
+    const char *const words[] = { "--no-video-title-show", "--ignore-config", argc > 1 ? "--verbose=1" : "--quiet" };
+    libvlc_instance_t *const vlc = libvlc_new(3, words); g_vlc = vlc ? vlc->core : nullptr;
+    if (!vlc || !Context()) { std::printf("pm_glhdr_test: NOT RUN: no %s here\n", vlc ? "OpenGL context" : "VLC"); return 1; }
+    std::printf("OpenGL %s, %s\n", Gl<const GLubyte *(*)(GLenum)>("glGetString")(GL_VERSION), Gl<const GLubyte *(*)(GLenum)>("glGetString")(GL_RENDERER));
+    var_Create(g_vlc, "pushmpc-gl-upscale", VLC_VAR_STRING); var_Create(g_vlc, "pushmpc-gl-sharpness", VLC_VAR_FLOAT);   // the module's options
+    var_SetString(g_vlc, "pushmpc-gl-upscale", "fsr"); var_SetFloat(g_vlc, "pushmpc-gl-sharpness", 0.5f);
+    TheCurve(); Overlays(); Limiter(); Who(); Gives(); App(); ManyTimes();
+    libvlc_release(vlc); std::filesystem::remove_all(home);
+    return RowsEnd("pm_glhdr_test");
+}
