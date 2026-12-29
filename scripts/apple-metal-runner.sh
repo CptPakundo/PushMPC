@@ -1,6 +1,6 @@
 #!/bin/sh
 # apple-metal-runner.sh: turns a rented bare-metal Mac (Scaleway Mac mini M4, AWS mac-m4.metal / mac-m4pro.metal) into
-# the self-hosted runner `apple-metal` for .github/workflows/apple-metal.yml, and wipes it again afterwards.
+# the self-hosted runner `apple-metal` for .github/workflows/apple.yml (job metal), and wipes it again afterwards.
 #
 #   apple-metal-runner.sh setup <runner registration token>     (token: repo Settings > Actions > Runners > New, 1 h)
 #   apple-metal-runner.sh run                                     the runner in the foreground (or `svc` below)

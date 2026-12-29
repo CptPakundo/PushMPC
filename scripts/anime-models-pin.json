@@ -1,5 +1,5 @@
 {
- "_comment": "PushMPC's anime upscalers (Setup: scripts/anime-models-fetch.ps1; graphs: pmml/scripts/anime_sr_graphs.py). Every file is checked by size and SHA-256; a mismatch is refused. Sources: ArtCNN v1.6.2 (github.com/Artoriuz/ArtCNN, MIT), CuNNy at 906031bb00c15dd6a6bbbaa21c0eb0b724ca8437 (github.com/funnyplanter/CuNNy, LGPL-3.0), AnimeSR v2 (github.com/TencentARC/AnimeSR at 80a24bf7a5270907c703158ff6affb3248bf0dc2, Apache-2.0; the weights are only on the authors' Google Drive, pinned by hash). tensors: [name, dtype, shape, offset, length] of each weight inside its file (ONNX external data). The .glsl files are the authors' own mpv user shaders (compute), for the mpv-based players (pushmpc.lua).",
+ "_comment": "PushMPC's anime upscalers (Setup: the component engine, logic/components, through schema/components.json; graphs: pmml/scripts/anime_sr_graphs.py). Every file is checked by size and SHA-256; a mismatch is refused. Sources: ArtCNN v1.6.2 (github.com/Artoriuz/ArtCNN, MIT), CuNNy at 906031bb00c15dd6a6bbbaa21c0eb0b724ca8437 (github.com/funnyplanter/CuNNy, LGPL-3.0), AnimeSR v2 (github.com/TencentARC/AnimeSR at 80a24bf7a5270907c703158ff6affb3248bf0dc2, Apache-2.0; the weights are only on the authors' Google Drive, pinned by hash). tensors: [name, dtype, shape, offset, length] of each weight inside its file (ONNX external data). The .glsl files are the authors' own mpv user shaders (compute), for the mpv-based players (pushmpc.lua).",
  "schema": 1,
  "folder": "anime-sr",
  "files": [
@@ -1139,5 +1139,11 @@
     ]
    ]
   }
+ ],
+ "upstream": [
+  {"name": "ArtCNN", "rows": ["artcnn"], "trust": "hash", "pinned": "/files/0/url", "pinnedPattern": "/download/v(?P<v>[\\d.]+)/", "repoId": 744206798, "feed": "https://api.github.com/repositories/{repoId}/releases?per_page=30", "form": "releases", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)", "digests": {"feed": "https://api.github.com/repositories/{repoId}/git/trees/{tag}?recursive=1", "form": "tree"}, "tag": "v{v}", "carry": ["https://github.com/Artoriuz/ArtCNN/releases/download/{tag}/", "https://raw.githubusercontent.com/Artoriuz/ArtCNN/{tag}/"]},
+  {"name": "CuNNy", "rows": ["cunny"], "trust": "hash", "pinned": "/files/8/url", "pinnedPattern": "CuNNy/(?P<v>[0-9a-f]{40})/", "repoId": 816347963, "feed": "https://api.github.com/repositories/{repoId}/commits/HEAD", "form": "commit", "digests": {"feed": "https://api.github.com/repositories/{repoId}/git/trees/{v}?recursive=1", "form": "tree"}, "carry": ["https://raw.githubusercontent.com/funnyplanter/CuNNy/{v}/"]},
+  {"name": "AnimeSR (graph code)", "pinned": "/files/13/url", "pinnedPattern": "AnimeSR/(?P<v>[0-9a-f]{40})/", "feed": "https://api.github.com/repos/TencentARC/AnimeSR/commits/HEAD", "form": "commit"},
+  {"name": "AnimeSR weights", "rows": ["animesr"], "trust": "hash", "none": "only on the authors' Google Drive, pinned by hash"}
  ]
 }

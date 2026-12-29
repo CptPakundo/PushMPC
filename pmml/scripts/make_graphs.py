@@ -3,21 +3,26 @@
 """Writes pmml's small ONNX graphs that run around a PushFlow (RIFE) model on the same execution provider, so
 frames go to the GPU once per pair and nothing but the finished picture comes back:
 
-  pack-<fmt>.onnx   full-size frames (16-bit planes) -> both frames at the network's padded size [1,6,ph,pw]
+  pack-<fmt>-f32.onnx   full-size frames (planes of codes) -> both frames at the network's padded size [1,6,ph,pw]
                     (RGB 0..1), plus the two frames as RGB float on the device for synth (once per pair).
-  addt.onnx         [1,6,ph,pw] + t -> the network's input [1,7,ph,pw] (once per network run).
-  synth-<fmt>.onnx  the picture at full size from the network's grids and mask (what PushFPS's
+  addt.onnx         [1,6,ph,pw] + t -> the network's input [1,7,ph,pw] (once per network run). Its name is the mark of
+                    an installed set (pm_data_root.h GraphMarks): it stays, whatever kind the others are.
+  synth-<fmt>-f32.onnx  the picture at full size from the network's grids and mask (what PushFPS's
                     PushFlowReconstruct.hlsl does: sampled from the full-size real frames), with the grids'
                     displacement scaled by s0 / s1 ("flow once, synthesize many": the network runs once at t_ref and
                     further timesteps reuse its motion; s = 1 is the plain rebuild).
-  synth_map-<fmt>.onnx  the same with s0 / s1 per pixel (scale0_map / scale1_map [1,ph,pw,1]): a phase per pixel.
-  synth_line-<fmt>.onnx, synth_map_line-<fmt>.onnx  the same with line-art protection (anime round 5): where either
+  synth_line-<fmt>-f32.onnx  the same with line-art protection (anime round 5): where either
                     warped frame has a dark line pixel (3x3 black top-hat of luma > LINE_TAU) and the two warped frames
                     differ there (luma > LINE_DELTA), the mask becomes smoothstep(0.35, 0.65, mask): one sharp line, not
                     two faint ones. Elsewhere identical to synth (pmml's synthCpu(lineArt) is the CPU reference).
 
 fmt: rgb   three full-size planes R, G, B
      yuv   Y full size, U and V at half size in both directions (4:2:0), BT.601/709/2020 by the `colour` input
+f32: the planes' 16-bit codes are taken and given as 32-bit floats (exact: whole numbers below 2^24), which pmml converts
+on the host (src/planes.h). TensorRT-RTX takes no 16-bit whole numbers, not even as a graph's input, WebGPU and CoreML
+none in any node: a graph that has them runs on the processor there (12-27, an RTX 5090 at 1080p: 560 ms a picture). The
+first kind had 16-bit planes and no such word in its name; a program of that time asks for those names alone, finds none
+here and says so instead of failing at the first pair. Another change of what a graph takes or gives needs another word.
 
 Every size is a named free dimension (fixed per session with AddFreeDimensionOverrideByName) and the network size
 and padding are sentinel constants that pmml replaces in the model bytes per session (patch_sizes), so every shape is
@@ -33,13 +38,19 @@ Usage: python -I make_graphs.py --out DIR
 from __future__ import annotations
 
 import argparse
+import json
+import sys
 from pathlib import Path
 
 import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import anime_sr_graphs  # noqa: E402
+
 OPSET = 16
+CODES = "f32"   # pmml's flowGraphs (src/platform.cpp) asks for this kind first
 # Size constants are written as unique 64-bit sentinels; pmml replaces them in the model bytes before it creates a
 # session (patch_sizes below; pmml's ort.cpp does the same), so they are true constants for every EP. (Overriding
 # initializers with AddInitializer works on the CPU EP but DirectML folds the file's own values.)
@@ -81,12 +92,12 @@ class G:
 
 
 def to_rgb(g: G, planes, fmt, colour):
-    """16-bit planes -> RGB float [1,3,H,W] 0..1 (BT matrix from `colour`)."""
+    """planes of codes -> RGB float [1,3,H,W] 0..1 (BT matrix from `colour`)."""
     inv_max = g.op("Reciprocal", [g.op("Gather", [colour, g.const(6, np.int64)])])
     if fmt == "rgb":
-        p = [g.op("Mul", [g.op("Cast", [x], to=TensorProto.FLOAT), inv_max]) for x in planes]
+        p = [g.op("Mul", [x, inv_max]) for x in planes]
         return g.op("Concat", p, axis=1)
-    y, u, v = (g.op("Mul", [g.op("Cast", [x], to=TensorProto.FLOAT), inv_max]) for x in planes)
+    y, u, v = (g.op("Mul", [x, inv_max]) for x in planes)
     k = lambda i: g.op("Gather", [colour, g.const(i, np.int64)])  # noqa: E731
     kr, kb, yo, ys, co, cs = (k(i) for i in range(6))
     shape_y = g.op("Shape", [y])
@@ -107,12 +118,11 @@ def to_rgb(g: G, planes, fmt, colour):
 
 
 def from_rgb(g: G, rgb, fmt, colour, outs):
-    """RGB float [1,3,H,W] -> 16-bit planes (rounded, clamped)."""
+    """RGB float [1,3,H,W] -> planes of codes (rounded, clamped)."""
     mx = g.op("Gather", [colour, g.const(6, np.int64)])
 
     def code(x, name):
-        q = g.op("Round", [g.op("Mul", [g.op("Clip", [x, g.const(0.0), g.const(1.0)]), mx])])
-        g.op("Cast", [q], out=name, to=TensorProto.UINT16)
+        g.op("Round", [g.op("Mul", [g.op("Clip", [x, g.const(0.0), g.const(1.0)]), mx])], out=name)
 
     ch = [g.op("Slice", [rgb, g.const([i], np.int64), g.const([i + 1], np.int64), g.const([1], np.int64)]) for i in range(3)]
     if fmt == "rgb":
@@ -139,7 +149,7 @@ def plane_inputs(g: G, prefix, fmt):
     names = [f"{prefix}_{c}" for c in ("r", "g", "b")] if fmt == "rgb" else [f"{prefix}_{c}" for c in ("y", "u", "v")]
     for i, n in enumerate(names):
         sub = fmt == "yuv" and i > 0
-        g.inputs.append(helper.make_tensor_value_info(n, TensorProto.UINT16, [1, 1, "pmml_ch" if sub else "pmml_h", "pmml_cw" if sub else "pmml_w"]))
+        g.inputs.append(helper.make_tensor_value_info(n, TensorProto.FLOAT, [1, 1, "pmml_ch" if sub else "pmml_h", "pmml_cw" if sub else "pmml_w"]))
     return names
 
 
@@ -181,19 +191,14 @@ def addt():
 LINE_TAU, LINE_DELTA = 0.05, 0.04   # pmml internal.h kLineTau / kLineDelta
 
 
-def synth(fmt, per_pixel=False, line=False):
-    """per_pixel (synth_map-<fmt>.onnx): the displacement factors are maps scale0_map / scale1_map [1, ph, pw, 1] at
-    the network's padded size instead of the scalar pair `scale` (s0 = t / t_ref, s1 = (1 - t) / (1 - t_ref) per pixel):
-    the held-drawing repair gives the parts of one frame that share a pair their own phases in one network run."""
-    g = G(("pmml_synth_map" if per_pixel else "pmml_synth") + ("_line" if line else "") + f"_{fmt}")
-    scale_inputs = ([helper.make_tensor_value_info("scale0_map", TensorProto.FLOAT, [1, "pmml_ph", "pmml_pw", 1]),
-                     helper.make_tensor_value_info("scale1_map", TensorProto.FLOAT, [1, "pmml_ph", "pmml_pw", 1])]
-                    if per_pixel else [helper.make_tensor_value_info("scale", TensorProto.FLOAT, [2])])
+def synth(fmt, line=False):
+    g = G("pmml_synth" + ("_line" if line else "") + f"_{fmt}")
     g.inputs += [helper.make_tensor_value_info("frame_a", TensorProto.FLOAT, [1, 3, "pmml_h", "pmml_w"]),
                  helper.make_tensor_value_info("frame_b", TensorProto.FLOAT, [1, 3, "pmml_h", "pmml_w"]),
                  helper.make_tensor_value_info("grid0", TensorProto.FLOAT, [1, "pmml_ph", "pmml_pw", 2]),
                  helper.make_tensor_value_info("grid1", TensorProto.FLOAT, [1, "pmml_ph", "pmml_pw", 2]),
-                 helper.make_tensor_value_info("mask", TensorProto.FLOAT, [1, 1, "pmml_ph", "pmml_pw"])] + scale_inputs + [
+                 helper.make_tensor_value_info("mask", TensorProto.FLOAT, [1, 1, "pmml_ph", "pmml_pw"]),
+                 helper.make_tensor_value_info("scale", TensorProto.FLOAT, [2]),
                  helper.make_tensor_value_info("affine", TensorProto.FLOAT, [4]),
                  helper.make_tensor_value_info("colour", TensorProto.FLOAT, [8])]
     crop = g.const([SENTINEL["nh"], SENTINEL["nw"]], np.int64, name="crop_end")   # [nh, nw]
@@ -220,7 +225,7 @@ def synth(fmt, per_pixel=False, line=False):
     up1 = g.op("Concat", [i64([1, 1]), hw], axis=0)
     warped = []
     for k, (grid, frame) in enumerate((("grid0", "frame_a"), ("grid1", "frame_b"))):
-        s = ("scale0_map", "scale1_map")[k] if per_pixel else g.op("Gather", ["scale", i64([k])])   # [1,ph,pw,1] broadcasts over x/y
+        s = g.op("Gather", ["scale", i64([k])])   # broadcasts over x/y
         gs = g.op("Add", [ident, g.op("Mul", [g.op("Sub", [grid, ident]), s])])
         gs = g.op("Add", [g.op("Mul", [gs, a_vec]), b_vec])
         t = g.op("Transpose", [gs], perm=[0, 3, 1, 2])
@@ -249,7 +254,7 @@ def synth(fmt, per_pixel=False, line=False):
     from_rgb(g, rgb, fmt, "colour", names)
     for i, n in enumerate(names):
         sub = fmt == "yuv" and i > 0
-        g.outputs.append(helper.make_tensor_value_info(n, TensorProto.UINT16, [1, 1, "pmml_ch" if sub else "pmml_h", "pmml_cw" if sub else "pmml_w"]))
+        g.outputs.append(helper.make_tensor_value_info(n, TensorProto.FLOAT, [1, 1, "pmml_ch" if sub else "pmml_h", "pmml_cw" if sub else "pmml_w"]))
     return g.model()
 
 
@@ -259,26 +264,14 @@ def main():
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    onnx.save(addt(), str(out / "addt.onnx"))
-    print(f"wrote {out / 'addt.onnx'}")
+    graphs = {"addt": addt()}
     for fmt in ("rgb", "yuv"):
-        for kind, make in (("pack", pack), ("synth", synth)):
-            path = out / f"{kind}-{fmt}.onnx"
-            onnx.save(make(fmt), str(path))
-            print(f"wrote {path}")
-        path = out / f"synth_map-{fmt}.onnx"
-        onnx.save(synth(fmt, per_pixel=True), str(path))
-        print(f"wrote {path}")
-        for per_pixel, name in ((False, "synth_line"), (True, "synth_map_line")):
-            path = out / f"{name}-{fmt}.onnx"
-            onnx.save(synth(fmt, per_pixel=per_pixel, line=True), str(path))
-            print(f"wrote {path}")
+        graphs |= {f"pack-{fmt}-{CODES}": pack(fmt), f"synth-{fmt}-{CODES}": synth(fmt), f"synth_line-{fmt}-{CODES}": synth(fmt, line=True)}
+    for name, model in graphs.items():
+        onnx.save(anime_sr_graphs.check_graph(model), str(out / f"{name}.onnx"))
+        print(f"wrote {out / name}.onnx")
     # PushMPC's anime upscalers: the wrappers sr_in_* / sr_out_* here, the model graphs in <out>/anime-sr (their
     # weights stay in the pinned upstream files that Setup fetches into that folder; see anime_sr_graphs.py)
-    import json
-    import sys
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import anime_sr_graphs
     anime_sr_graphs.write_wrappers(out)
     pins = Path(__file__).resolve().parents[2] / "scripts" / "anime-models-pin.json"
     if pins.exists():

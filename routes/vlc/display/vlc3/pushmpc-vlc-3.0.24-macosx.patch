@@ -1,0 +1,240 @@
+--- a/modules/video_output/macosx.m
++++ b/modules/video_output/macosx.m
+@@ -48,6 +48,9 @@
+ #include <vlc_opengl.h>
+ #include <vlc_dialog.h>
+ #include "opengl/vout_helper.h"
++#include "opengl/pm_glhdr.h" /* PushMPC */
++#include "pm_layer_macosx.h"
++#include <stdatomic.h>
+ 
+ /**
+  * Forward declarations
+@@ -69,16 +72,27 @@
+ /**
+  * Module declaration
+  */
++/* PushMPC: VLC 3.0.24's macOS OpenGL output with FSR 1 upscaling (opengl/pm_glscale.c), as its own module
++ * "pushmpc_macosx" (vout=pushmpc_macosx). It declares only its own options; "glconv" and the colour options stay VLC's
++ * macosx module's, which this module reads */
++#undef N_
++#define N_(str) (str)
++static const char *const pm_upscale_values[] = { "fsr", "off" };
++static const char *const pm_upscale_text[] = { N_("FSR 1 (any GPU)"), N_("Off (VLC's bilinear)") };
+ vlc_module_begin ()
+-    /* Will be loaded even without interface module. see voutgl.m */
+-    set_shortname ("Mac OS X")
+-    set_description (N_("Mac OS X OpenGL video output"))
++    set_shortname ("PushMPC Mac OS X")
++    set_description (N_("PushMPC Mac OS X OpenGL video output (VLC's, with FSR 1 upscaling)"))
+     set_category (CAT_VIDEO)
+     set_subcategory (SUBCAT_VIDEO_VOUT)
+-    set_capability ("vout display", 250)
++    set_capability ("vout display", 0)
+     set_callbacks (Open, Close)
+-    add_shortcut ("macosx", "vout_macosx")
+-    add_glopts ()
++    add_shortcut ("pushmpc_macosx")
++    add_string ("pushmpc-gl-upscale", "fsr", N_("Video upscaling"),
++                N_("fsr = AMD FidelityFX Super Resolution 1 (edge adaptive upscaling + sharpening), "
++                   "off = VLC's bilinear"), false)
++        change_string_list (pm_upscale_values, pm_upscale_text)
++    add_float_with_range ("pushmpc-gl-sharpness", 0.5, 0.0, 1.0, N_("FSR sharpness"),
++                          N_("0 = none, 1 = strongest"), false)
+ vlc_module_end ()
+ 
+ /**
+@@ -93,7 +107,11 @@
+ {
+     vout_display_t *vd;
+     BOOL _hasPendingReshape;
++@public
++    atomic_int _pushScreen;  /* PushMPC: what is known of the screen the window is on (PM_SCREEN_*) */
++    atomic_bool _pushLit;    /* PushMPC: a layer over this view shows the film */
+ }
++- (void)pushLook;
+ - (void)setVoutDisplay:(vout_display_t *)vd;
+ - (void)setVoutFlushing:(BOOL)flushing;
+ @end
+@@ -113,14 +131,51 @@
+     bool has_first_frame;
+ 
+     vout_display_place_t place;
++
++    /* PushMPC: a film shown in HDR */
++    pm_layer *pmLayer;       /* over glView, while one is */
++    bool pmNoWay;            /* this Mac's OpenGL has no such layer */
++    mtime_t pmLooked;        /* when the screen was looked at last */
+ };
+ 
+ struct gl_sys
+ {
+     CGLContextObj locked_ctx;
+     VLCOpenGLVideoView *glView;
++    vout_display_opengl_t **vgl; /* PushMPC */
+ };
+ 
++/* PushMPC: before a picture is prepared and drawn: what the output knows of its screen and the window's size. While the user's settings may ask for HDR the screen is
++ * looked at every two seconds, on the main thread: the window may go to another one, and a screen's HDR may be switched. now: wait for it (at the open) */
++static void PushScreen(vout_display_t *vd, bool now)
++{
++    vout_display_sys_t *sys = vd->sys;
++    VLCOpenGLVideoView *view = sys->glView;
++    const mtime_t every = 2 * CLOCK_FREQ, at = mdate();
++    const int screen = sys->pmNoWay ? PM_SCREEN_NO_WAY : atomic_load(&view->_pushScreen);
++    if (!PM_GlHdrScreen(vout_display_opengl_PushHdr(sys->vgl), screen, vd->cfg->display.width, vd->cfg->display.height) || (!now && screen != PM_SCREEN_NOT_YET && at - sys->pmLooked < every))
++        return;
++    sys->pmLooked = at;
++    [view performSelectorOnMainThread:@selector(pushLook) withObject:nil waitUntilDone:now];
++}
++
++/* PushMPC: the picture just drawn, on the layer; 0: it was drawn into the view, and no layer lies over it any more */
++static void PushShow(vout_display_t *vd, GLuint picture)
++{
++    vout_display_sys_t *sys = vd->sys;
++    if (picture != 0 && !sys->pmLayer) {
++        sys->pmLayer = PM_LayerCreate(VLC_OBJECT(vd), sys->glView, [[sys->glView openGLContext] CGLContextObj]);
++        sys->pmNoWay = !sys->pmLayer; /* the next picture goes into the view */
++    }
++    atomic_store(&sys->glView->_pushLit, sys->pmLayer && picture != 0);
++    if (sys->pmLayer && picture != 0)
++        PM_LayerShow(sys->pmLayer, picture);
++    else if (sys->pmLayer) {
++        PM_LayerEnd(sys->pmLayer);
++        sys->pmLayer = NULL;
++    }
++}
++
+ static void *OurGetProcAddress(vlc_gl_t *gl, const char *name)
+ {
+     VLC_UNUSED(gl);
+@@ -212,6 +267,7 @@
+         }
+         glsys->locked_ctx = NULL;
+         glsys->glView = sys->glView;
++        glsys->vgl = &sys->vgl;
+         sys->gl->makeCurrent = OpenglLock;
+         sys->gl->releaseCurrent = OpenglUnlock;
+         sys->gl->swap = OpenglSwap;
+@@ -234,6 +290,7 @@
+             msg_Err(vd, "Error while initializing opengl display.");
+             goto error;
+         }
++        PushScreen(vd, true); /* PushMPC */
+ 
+         /* */
+         vout_display_info_t info = vd->info;
+@@ -285,6 +342,7 @@
+         var_Destroy(vd->obj.parent, "macosx-glcontext");
+         if (sys->vgl != NULL)
+         {
++            PushShow(vd, 0); /* PushMPC */
+             vlc_gl_MakeCurrent(sys->gl);
+             vout_display_opengl_Delete (sys->vgl);
+             vlc_gl_ReleaseCurrent(sys->gl);
+@@ -328,6 +386,7 @@
+ 
+     if (vlc_gl_MakeCurrent(sys->gl) == VLC_SUCCESS)
+     {
++        PushScreen(vd, false); /* PushMPC */
+         vout_display_opengl_Prepare (sys->vgl, pic, subpicture);
+         vlc_gl_ReleaseCurrent(sys->gl);
+     }
+@@ -336,9 +395,12 @@
+ static void PictureDisplay (vout_display_t *vd, picture_t *pic, subpicture_t *subpicture)
+ {
+     vout_display_sys_t *sys = vd->sys;
++    GLuint pm_picture = 0; /* PushMPC */
++    bool pm_drawn = false;
+     [sys->glView setVoutFlushing:YES];
+     if (vlc_gl_MakeCurrent(sys->gl) == VLC_SUCCESS)
+     {
++        PushScreen(vd, false);
+         if (@available(macOS 10.14, *)) {
+             vout_display_place_t place;
+             vout_display_PlacePicture(&place, &vd->source, vd->cfg, false);
+@@ -348,8 +410,12 @@
+         }
+ 
+         vout_display_opengl_Display (sys->vgl, &vd->source);
++        pm_picture = PM_GlHdrPicture(vout_display_opengl_PushHdr(sys->vgl));
++        pm_drawn = true;
+         vlc_gl_ReleaseCurrent(sys->gl);
+     }
++    if (pm_drawn)
++        PushShow(vd, pm_picture); /* without the view's lock, which the main thread waits for in a resize */
+     [sys->glView setVoutFlushing:NO];
+     picture_Release (pic);
+     sys->has_first_frame = true;
+@@ -460,6 +526,8 @@
+ static void OpenglSwap (vlc_gl_t *gl)
+ {
+     struct gl_sys *sys = gl->sys;
++    if (PM_GlHdrPicture(vout_display_opengl_PushHdr(*sys->vgl)) != 0) /* PushMPC: the layer shows it, the view has nothing new */
++        return;
+     [[sys->glView openGLContext] flushBuffer];
+ }
+ 
+@@ -501,6 +569,20 @@
+ 
+     NSOpenGLPixelFormat *fmt = [[NSOpenGLPixelFormat alloc] initWithAttributes:attribs];
+ 
++    /* PushMPC: no accelerated renderer (virtual machines): Apple's software renderer rather than no picture */
++    if (!fmt) {
++        NSOpenGLPixelFormatAttribute any[] =
++        {
++            NSOpenGLPFADoubleBuffer,
++            NSOpenGLPFAColorSize, 24,
++            NSOpenGLPFAAlphaSize, 8,
++            NSOpenGLPFADepthSize, 24,
++            NSOpenGLPFAAllowOfflineRenderers,
++            0
++        };
++        fmt = [[NSOpenGLPixelFormat alloc] initWithAttributes:any];
++    }
++
+     if (!fmt)
+         return nil;
+ 
+@@ -537,9 +619,31 @@
+                                                   }];
+ 
+     [self setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
++    atomic_init(&_pushScreen, PM_SCREEN_NOT_YET);
++    atomic_init(&_pushLit, false);
+     return self;
+ }
+ 
++/**
++ * PushMPC: a look at the screen the window is on. What its answer means for a film says PM_GlUserScreen
++ */
++- (void)pushLook
++{
++    VLCAssertMainThread();
++    NSScreen *screen = [[self window] screen];
++    if (screen == nil) /* minimised, or not there yet: as it was */
++        return;
++    const CGFloat most = [screen maximumPotentialExtendedDynamicRangeColorComponentValue];
++    const char *any = getenv("PUSHMPC_HDR_ANY_SCREEN"); /* =1: for a test on a Mac without such a screen */
++    const int is = any != NULL && any[0] == '1' ? PM_SCREEN_UNKNOWN : PM_GlUserScreen(most);
++    if (atomic_exchange(&_pushScreen, is) == is)
++        return;
++    @synchronized(self) {
++        if (vd)
++            msg_Info(vd, "PushMPC SDR to HDR: the screen says that it gets up to %.2f times as bright as white: %s", (double)most, is == PM_SCREEN_SDR ? "no HDR" : "it may show HDR");
++    }
++}
++
+ - (void)dealloc
+ {
+     [[NSNotificationCenter defaultCenter] removeObserver:self];
+@@ -586,6 +690,9 @@
+ {
+     VLCAssertMainThread();
+ 
++    if (atomic_load(&_pushLit)) /* PushMPC: the layer over this view draws itself at another size */
++        return YES;
++
+     @synchronized(self) {
+         BOOL hasFirstFrame = vd && vd->sys->has_first_frame;
+         return !_hasPendingReshape && hasFirstFrame;
