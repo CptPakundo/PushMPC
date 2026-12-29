@@ -1,0 +1,160 @@
+{
+  "note": "check-locks.py (run by check-size.ps1): the Windows player's lock scan. writers = members written in 2+ body files, mixed = members written with no lock common to all their sites (lockset rule). Both lists only shrink: check-size.ps1 -Update drops the members the scan no longer finds, never adds one. Each mixed member has a verdict or stays to be read (the fix list).",
+  "scope": {
+    "dir": "routes/dshow/src",
+    "header": "filter.h"
+  },
+  "mutators": "store|exchange|fetch_\\w+|compare_exchange\\w*|Reset|reset|Add|clear|push_back|emplace\\w*|insert|erase|assign|Lost|Read|Open",
+  "entry": {
+    "Receive": [
+      "m_csReceive"
+    ]
+  },
+  "threads": "std::thread|CreateThread",
+  "entry_why": "BaseClasses transfrm.cpp:757: CTransformInputPin::Receive holds m_csReceive around the filter's Receive",
+  "ctor": [
+    "CPushMpcFilter",
+    "~CPushMpcFilter"
+  ],
+  "selftest": [
+    {
+      "why": "an unlocked write beside locked ones is mixed; an always-locked member is not",
+      "header": "std::mutex m_L; int m_x; int m_y;",
+      "files": {
+        "a.cpp": "void F() { std::lock_guard<std::mutex> g(m_L); m_x = 1; m_y = 1; }\nvoid G() { m_x = 2; }\nvoid H() { std::lock_guard<std::mutex> g(m_L); m_y = 2; }\n"
+      },
+      "mixed": [
+        "m_x"
+      ]
+    },
+    {
+      "why": "a try-lock is held after the check that leaves when it failed",
+      "header": "std::mutex m_L; int m_x;",
+      "files": {
+        "a.cpp": "void F() { std::lock_guard<std::mutex> g(m_L); m_x = 1; }\nvoid G() { std::unique_lock<std::mutex> lk(m_L, std::try_to_lock); if (!lk.owns_lock()) { Wait(); continue; } m_x = 2; }\n"
+      },
+      "mixed": []
+    },
+    {
+      "why": "a try-lock is held in its owns_lock() condition's tail and then-branch, not in the else branch",
+      "header": "std::mutex m_L; int m_x; int m_y;",
+      "files": {
+        "a.cpp": "void F() { std::lock_guard<std::mutex> g(m_L); m_x = 1; m_y = 1; }\nvoid G() { std::unique_lock<std::mutex> lk(m_L, std::try_to_lock); if (lk.owns_lock() && m_x) m_x = 2; else m_y = 3; }\n"
+      },
+      "mixed": [
+        "m_y"
+      ]
+    },
+    {
+      "why": "a member passed to a reference parameter counts where the callee uses it, under the callee's guard on the mutex passed beside it",
+      "header": "std::mutex m_L; int m_x; int m_y;",
+      "files": {
+        "a.cpp": "void Run(std::mutex& mx, int& slot) { std::lock_guard<std::mutex> g(mx); slot = 1; }\nvoid Peek(int& v) { v = 0; }\nvoid F() { std::lock_guard<std::mutex> g(m_L); m_x = 1; m_y = 1; }\nvoid D() { Run(m_L, m_x); Peek(m_y); }\n"
+      },
+      "mixed": [
+        "m_y"
+      ]
+    },
+    {
+      "why": "a function a thread starter runs gets none of the starter's locks",
+      "header": "CCritSec m_csReceive; int m_x;",
+      "files": {
+        "a.cpp": "void Receive() { CAutoLock l(&m_csReceive); m_x = 1; Start(); }\nvoid Start() { auto t = std::thread([this] { Loop(); }); t.detach(); }\nvoid Loop() { m_x = 2; }\n"
+      },
+      "mixed": [
+        "m_x"
+      ]
+    },
+    {
+      "why": "a file's first function definition is not a call from its last function",
+      "header": "std::mutex m_L; int m_x;",
+      "files": {
+        "a.cpp": "void A() { m_x = 1; }\nvoid B() { std::lock_guard<std::mutex> g(m_L); m_x = 2; }\n"
+      },
+      "mixed": [
+        "m_x"
+      ]
+    }
+  ],
+  "writers": [
+    "m_appliedSettings",
+    "m_delivered",
+    "m_deliveredFmt",
+    "m_discNext",
+    "m_drainQpc",
+    "m_eos",
+    "m_holdsOnlyPending",
+    "m_inCtrl",
+    "m_leadHz",
+    "m_needPreroll",
+    "m_noSwapOnce",
+    "m_osdSide",
+    "m_qLateSum",
+    "m_qN",
+    "m_qpPollReq",
+    "m_reloadWanted",
+    "m_settingsPending",
+    "m_shownUpTo",
+    "m_sizeAfterHandover",
+    "m_stepMode",
+    "m_stepSkips",
+    "m_teardownTail"
+  ],
+  "mixed": [
+    "m_api",
+    "m_appliedSettings",
+    "m_artNext",
+    "m_artSeq",
+    "m_atpf",
+    "m_autoThread",
+    "m_comb",
+    "m_contentModel",
+    "m_core",
+    "m_coreToneMap",
+    "m_ctx",
+    "m_deferQpc",
+    "m_device",
+    "m_display",
+    "m_drainFrom",
+    "m_drainLastPts",
+    "m_dvCur",
+    "m_gpu",
+    "m_gpuKnown",
+    "m_gpuLuid",
+    "m_gpuMsNow",
+    "m_hAutoStop",
+    "m_hWatchStop",
+    "m_haveChoice",
+    "m_holdsDeferredLogged",
+    "m_ilCount",
+    "m_ilDecided",
+    "m_ilSeen",
+    "m_inCtrl",
+    "m_inH",
+    "m_inMt",
+    "m_inP010",
+    "m_inStride",
+    "m_inW",
+    "m_job",
+    "m_lav",
+    "m_oi",
+    "m_openDeferred",
+    "m_openQpc",
+    "m_openStarted",
+    "m_osdSide",
+    "m_outStride",
+    "m_pOutput",
+    "m_parkedSwapOld",
+    "m_passConv",
+    "m_rateGraphs",
+    "m_rt",
+    "m_runSettings",
+    "m_swapQpc",
+    "m_tracker",
+    "m_typeIlFlags",
+    "m_typeInterlaced",
+    "m_visH",
+    "m_visW",
+    "m_watcher"
+  ]
+}

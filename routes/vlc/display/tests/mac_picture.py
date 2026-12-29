@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""mac_picture.py: the film of mac_pixel_test.sh, and the judge of the pictures of the screen it takes. No module beyond Python's own: GitHub's Mac has no other.
+  film <file>        a moving film of 320x180, YUV4MPEG2, a minute long: a mark of another colour in each corner, a bar that moves; everything else stands still
+  judge <folder>     every shot the test took: does the film fill its window in its own shape? With and without upscaling, and with HDR, is it the picture it should be?
+  self               the judge itself, on pictures made here: right ones pass, small in a corner, stretched and out of the middle do not
+"""
+import glob, os, re, struct, sys
+
+W, H, MARK = 320, 180, 40
+MARKS = {"red": (200, 40, 40), "green": (40, 180, 40), "blue": (50, 50, 210), "yellow": (200, 200, 40)}   # left above, right above, left below, right below
+CORNER = {"red": (0, 0), "green": (1, 0), "blue": (0, 1), "yellow": (1, 1)}
+BAR = (84, 96)                      # the rows it moves in
+STILL = (56, 8, 264, 172)           # between the marks: what is compared, without the bar's rows
+CHECKS = (56, 8, 264, 76)           # of it the squares: where enlarging shows its edges
+STATES = ("window", "larger", "full", "back", "paused", "paused-full", "start-full")
+
+
+def still():
+    """the film without its bar, rows of (r, g, b)"""
+    rows = []
+    for y in range(H):
+        row = []
+        for x in range(W):
+            v = 200 if ((x // 8 + y // 8) & 1) else 60
+            if y >= BAR[0]: v = 16 if y < BAR[1] else 16 + 219 * x // (W - 1)
+            if abs(x - y * W // H) < 1: v = 235
+            row.append((v, v, v))
+        rows.append(row)
+    for name, (right, low) in CORNER.items():
+        for y in range(MARK):
+            for x in range(MARK): rows[y + low * (H - MARK)][x + right * (W - MARK)] = MARKS[name]
+    return rows
+
+
+def film(path):
+    rows = still()
+    byte = lambda v: max(0, min(255, int(v + 0.5)))
+    luma = [bytes(byte(16 + (65.481 * r + 128.553 * g + 24.966 * b) / 255) for r, g, b in row) for row in rows]
+    cb = b"".join(bytes(byte(128 + (-37.797 * r - 74.203 * g + 112 * b) / 255) for r, g, b in row[::2]) for row in rows[::2])
+    cr = b"".join(bytes(byte(128 + (112 * r - 93.786 * g - 18.214 * b) / 255) for r, g, b in row[::2]) for row in rows[::2])
+    head, tail, dark, light = b"".join(luma[:BAR[0]]), b"".join(luma[BAR[1]:]), bytes([30]) * W, bytes([220]) * 24
+    with open(path, "wb") as f:
+        f.write(b"YUV4MPEG2 W320 H180 F10:1 Ip A1:1 C420\n")
+        for n in range(600):
+            x = n * 5 % (W - 24)
+            f.write(b"FRAME\n" + head + (dark[:x] + light + dark[x + 24:]) * (BAR[1] - BAR[0]) + tail + cb + cr)
+
+
+class Shot:
+    def __init__(self, w, h, rows): self.w, self.h, self.rows = w, h, rows    # rows of bytes, b g r and what follows, n a pixel
+    n = 4
+
+    def at(self, x, y): r, i = self.rows[y], x * self.n; return r[i + 2], r[i + 1], r[i]
+
+    @classmethod
+    def load(cls, path):
+        with open(path, "rb") as f: b = f.read()
+        off, = struct.unpack_from("<I", b, 10); w, h, _, bits = struct.unpack_from("<iiHH", b, 18)
+        n = bits // 8; pitch = (w * n + 3) & ~3; rows = [b[off + y * pitch: off + y * pitch + w * n] for y in range(abs(h))]
+        s = cls(w, abs(h), rows if h < 0 else rows[::-1]); s.n = n
+        return s
+
+
+def is_mark(name, c):
+    """by which colours lead, not by how much: a film in HDR shows other numbers"""
+    r, g, b = c
+    return {"red": r > 90 and r > 1.8 * g and r > 1.8 * b, "green": g > 80 and g > 1.6 * r and g > 1.6 * b,
+            "blue": b > 90 and b > 1.6 * r and b > 1.6 * g, "yellow": r > 90 and g > 90 and min(r, g) > 1.6 * b and max(r, g) < 1.6 * min(r, g)}[name]
+
+
+def largest(shot, name, area):
+    """the largest patch of a mark's colour in the window: left, top, right, bottom (the ends not in it), or None"""
+    x0, y0, x1, y1 = area; seen = set(); best = (0, None)
+    for y in range(y0 + 2, y1, 5):
+        for x in range(x0 + 2, x1, 5):
+            if (x, y) in seen or not is_mark(name, shot.at(x, y)): continue
+            stack = [(x, y)]; seen.add((x, y)); n = 0; l = r = x; t = b = y
+            while stack:
+                u, v = stack.pop(); n += 1; l = min(l, u); r = max(r, u); t = min(t, v); b = max(b, v)
+                for p in ((u + 1, v), (u - 1, v), (u, v + 1), (u, v - 1)):
+                    if x0 <= p[0] < x1 and y0 <= p[1] < y1 and p not in seen and is_mark(name, shot.at(*p)): seen.add(p); stack.append(p)
+            if n > best[0]: best = (n, (l, t, r + 1, b + 1))
+    return best[1]
+
+
+def place(shot, window, view):
+    """where the film stands, and what is wrong with that. window: x, y, w, h on the screen; view: the size the output was told last, None: not known"""
+    x, y, w, h = window
+    area = max(0, x), max(0, y), min(shot.w, x + w), min(shot.h, y + h)
+    m = {name: largest(shot, name, area) for name in MARKS}
+    gone = [name for name in MARKS if not m[name]]
+    if gone: return None, ["the film is not seen whole: no " + ", ".join(gone) + " mark in the window"]
+    l, r = min(m["red"][0], m["blue"][0]), max(m["green"][2], m["yellow"][2])
+    t, b = min(m["red"][1], m["green"][1]), max(m["blue"][3], m["yellow"][3])
+    fw, fh = r - l, b - t; bad = []; near = 3 + fw // 200
+    if abs(fw * H - fh * W) > near * W: bad.append(f"not in its shape: {fw}x{fh}, {fw / fh:.3f} for {W / H:.3f}")
+    for name, (a, c, d, e) in m.items():
+        if abs((d - a) - (e - c)) > 3 + (d - a) // 10: bad.append(f"the {name} mark is {d - a}x{e - c}, not square"); break
+    if abs((l + r) - (2 * x + w)) > 2 * near: bad.append(f"not in the middle of its window: {l - x} left of it, {x + w - r} right")
+    if fw < w - near and view is None: bad.append(f"{fw} wide in a window of {w}, and nobody said how large the view is")
+    if view:
+        if abs(view[0] - w) > near: bad.append(f"the output was told {view[0]}x{view[1]}, the window is {w} wide")
+        s = min(view[0] / W, view[1] / H)
+        if abs(fw - W * s) > near: bad.append(f"{fw}x{fh} in a view of {view[0]}x{view[1]}: it would fill it at {W * s:.0f}x{H * s:.0f}")
+        if not y + view[1] / 2 - near <= (t + b) / 2 <= y + h - view[1] / 2 + near: bad.append(f"too high or too low: its middle at {(t + b) / 2 - y:.0f} in a window {h} high")
+    return (l, t, r, b), bad
+
+
+def told(folder, name):
+    """what the test wrote beside a shot: the window, the view's size the output was told last, the size the layer drew last"""
+    screen = window = view = layer = None
+    with open(f"{folder}/{name}.sizes", errors="replace") as f:
+        for line in f:
+            v = [int(float(n)) for n in re.findall(r"-?\d+(?:\.\d+)?", line.split(":")[-1])]
+            if line.startswith("screen "): screen = v
+            elif line.startswith("window "): window = v[:4] if window is None or v[2] * v[3] > window[2] * window[3] else window
+            elif "'resize'" in line: view = v[-2:]
+            elif "the layer draws" in line: layer = [int(n) for n in re.search(r"draws (\d+)x(\d+)", line).groups()]
+    return screen, window, view, layer
+
+
+def mean(shot, at, area, step=1):
+    """a part of the film, given in the film's own points: its mean colour"""
+    l, t, r, b = at; k = (r - l) / W; j = (b - t) / H; x0, y0, x1, y1 = area; c = [0, 0, 0]; n = 0
+    for y in range(int(t + y0 * j), int(t + y1 * j), step):
+        for x in range(int(l + x0 * k), int(l + x1 * k), step):
+            p = shot.at(x, y); n += 1
+            for i in range(3): c[i] += p[i]
+    return [v / n for v in c]
+
+
+def apart(a, b, at):
+    """two shots of the film at one place, without the bar: the mean and the largest difference"""
+    l, t, r, bottom = at; k = (r - l) / W; total = n = most = 0
+    for y in range(int(t + STILL[1] * k), int(t + STILL[3] * k)):
+        if BAR[0] - 3 <= (y - t) / k <= BAR[1] + 3: continue
+        for x in range(int(l + STILL[0] * k), int(l + STILL[2] * k)):
+            for p, q in zip(a.at(x, y), b.at(x, y)): d = abs(p - q); total += d; n += 1; most = max(most, d)
+    return total / n, most
+
+
+def edges(shot, at):
+    l, t, r, _ = at; k = (r - l) / W; s = n = 0
+    for y in range(int(t + CHECKS[1] * k), int(t + CHECKS[3] * k)):
+        for x in range(int(l + CHECKS[0] * k) + 1, int(l + CHECKS[2] * k)): s += abs(shot.at(x, y)[1] - shot.at(x - 1, y)[1]); n += 1
+    return s / n
+
+
+def judge(folder):
+    """vlc-*: VLC's own output, built beside ours; ours-*: PushMPC's; hdr-*: with SDR to HDR on. off, set-off, hdr-asked: full screen from the start, as start-full"""
+    shots, at, bad, own = {}, {}, {}, {}
+    names = sorted(os.path.basename(p)[:-4] for p in glob.glob(f"{folder}/*.bmp") if os.path.exists(p[:-4] + ".sizes"))
+    for name in names:
+        shot = shots[name] = Shot.load(f"{folder}/{name}.bmp"); screen, window, view, layer = told(folder, name)
+        if not window: bad[name] = ["no window of VLC on the screen"]; continue
+        scale = shot.w / screen[0] if screen else 1
+        at[name], bad[name] = place(shot, [round(v * scale) for v in window], view)
+        if name.startswith("hdr-") and name != "hdr-asked" and layer != view: bad[name].append(f"the layer draws {layer}, the output was told {view}")
+        print(f"{name:18} window {window}, view {view}, layer {layer}, the film at {at[name]}: {'; '.join(bad[name]) or 'right'}")
+    errors, notes = [], []
+    want = [f"{o}-{s}" for o in ("vlc", "ours", "hdr") for s in STATES] + ["off", "set-off", "hdr-asked"]
+    for name in want:
+        output, _, state = name.partition("-"); vlc = f"vlc-{state if output in ('ours', 'hdr') and state in STATES else 'start-full'}"
+        if name not in shots:
+            (notes if output == "vlc" or os.path.exists(f"{folder}/{output}.not-run") else errors).append(f"{name}: NOT RUN, there is no such picture"); continue
+        if not bad[name]: continue
+        line = f"{name}: {'; '.join(bad[name])}"
+        if output == "vlc": notes.append(line + " (VLC's own output)")
+        else: errors.append(line + (": VLC's own output is wrong there too, so VLC or this Mac" if bad.get(vlc) else ": VLC's own output is right there, so OURS" if vlc in shots else ": VLC's own output was not seen there"))
+    full = lambda name: name in shots and not bad[name]
+    def same(a, b, limit, what):
+        if not (full(a) and full(b)): notes.append(f"NOT COMPARED: {a} with {b}, one does not stand at its place"); return
+        m, most = apart(shots[a], shots[b], at[b]); print(f"{a} beside {b}: {m:.3f} on average, {most} at most")
+        if m > limit: errors.append(f"{what} ({m:.2f} on average)")
+    same("off", "vlc-start-full", 0.5, "our output with its upscaling off is not VLC's picture")
+    same("set-off", "off", 0.5, "Upscaling: Off in PushMPC's settings is not VLC enlarging by itself")
+    log = f"{folder}/hdr-asked.log"; may = os.path.exists(log) and "no HDR" not in open(log, errors="replace").read()   # a screen that may show it: then the film is in HDR already
+    if may: notes.append("NOT COMPARED: hdr-asked, this screen may show HDR")
+    else: same("hdr-asked", "ours-start-full", 0.5, "the film changed though the screen shows no HDR")
+    if full("off") and full("ours-start-full"):
+        a, b = "off", "ours-start-full"; e, f = edges(shots[a], at[a]), edges(shots[b], at[b]); m, n = (mean(shots[i], at[i], CHECKS)[1] for i in (a, b))
+        print(f"FSR: its edges {100 * (f / e - 1):+.1f} % beside VLC's enlarging, its mean {n:.2f} for {m:.2f}")
+        if f < e * 1.03: errors.append("FSR is not sharper than VLC's enlarging")
+        if abs(n - m) > 0.02 * m + 1: errors.append("FSR changed the mean level")
+    else: notes.append("NOT COMPARED: FSR with VLC's enlarging")
+    for s in STATES:
+        a, b = f"ours-{s}", f"hdr-{s}"
+        if not (full(a) and full(b)): continue
+        inside = (10, 10, 30, 30); p, q = mean(shots[a], at[a], inside), mean(shots[b], at[b], inside); d = max(abs(i - j) for i, j in zip(p, q))
+        print(f"{s}: the red mark in the view {[round(v, 1) for v in p]}, on the HDR layer {[round(v, 1) for v in q]}")
+        if d < 2: errors.append(f"{b}: the film's red is the view's: the layer does not show")
+    for n in notes: print(f"::warning::{n}")
+    for e in errors: print(f"::error::{e}")
+    print(f"mac_picture: {len(names)} shots, {sum(1 for n in names if not bad[n])} right, {len(errors)} errors")
+    return 1 if errors else 0
+
+
+def made(window, at, size=(1024, 768)):
+    """a screen with a window and the film in it at a place, as nearest points"""
+    rows = still(); x, y, w, h = window; l, t, r, b = at; out = []
+    for v in range(size[1]):
+        line = bytearray()
+        for u in range(size[0]):
+            c = (90, 120, 160)
+            if x <= u < x + w and y <= v < y + h: c = (0, 0, 0)
+            if x + 8 <= u < x + 20 and y + 8 <= v < y + 20: c = (255, 90, 80)     # a window's own red button
+            if l <= u < r and t <= v < b: c = rows[(v - t) * H // (b - t)][(u - l) * W // (r - l)]
+            line += bytes((c[2], c[1], c[0], 255))
+        out.append(bytes(line))
+    return Shot(size[0], size[1], out)
+
+
+def self_test():
+    screen, window = [0, 0, 1024, 768], [100, 80, 640, 420]                       # a title of 28 and controls of 32: the view is 640x360
+    cases = [("full screen", screen, [1024, 768], (0, 96, 1024, 672), True), ("a window", window, [640, 360], (100, 108, 740, 468), True),
+             ("a wide window, bars at the sides", [100, 80, 720, 420], [720, 360], (140, 108, 780, 468), True),
+             ("small in a corner, told the film's size", screen, [320, 180], (0, 588, 320, 768), False), ("small in a corner", screen, [1024, 768], (0, 588, 320, 768), False),
+             ("stretched", screen, [1024, 768], (0, 0, 1024, 768), False), ("small in the middle", screen, [1024, 768], (352, 294, 672, 474), False),
+             ("too low", screen, [1024, 768], (0, 192, 1024, 768), False), ("cut off at the right", screen, [1024, 768], (200, 96, 1224, 672), False),
+             ("in a window, small in its corner", window, [640, 360], (100, 288, 420, 468), False)]
+    wrong = 0
+    for name, win, view, at, right in cases:
+        shot = made(win, at); got = place(shot, win, view)[1]; ok = (not got) == right; wrong += not ok
+        print(f"{'ok' if ok else 'FAIL'}: {name}: {'; '.join(got) or 'right'}")
+    a, b = made(screen, (0, 96, 1024, 672)), made(screen, (0, 96, 1024, 672)); m = apart(a, b, (0, 96, 1024, 672))[0]
+    b.rows = [bytes(min(255, v + 2) for v in r) for r in b.rows]; n = apart(a, b, (0, 96, 1024, 672))[0]; ok = m == 0 and n > 0.5; wrong += not ok
+    print(f"{'ok' if ok else 'FAIL'}: the same picture {m:.2f} apart, two codes brighter {n:.2f}")
+    print(f"mac_picture self: {len(cases) + 1 - wrong} of {len(cases) + 1} rows pass")
+    return 1 if wrong else 0
+
+
+if __name__ == "__main__":
+    what = sys.argv[1:]
+    if what[:1] == ["film"] and len(what) == 2: film(what[1])
+    elif what[:1] == ["judge"] and len(what) == 2: sys.exit(judge(what[1]))
+    elif what == ["self"]: sys.exit(self_test())
+    else: sys.exit(__doc__)
