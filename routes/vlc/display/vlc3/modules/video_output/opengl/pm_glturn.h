@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// pm_glturn: the thread that draws a film and the one that moves its window take an OpenGL context in turns (pushmpc_macosx). The context's own lock is not fair: a drawing thread that has no pause between two
+// drawings, as on a Mac whose OpenGL runs on the processor, takes it again before the window's thread has woken up, and the window stands still. So the drawing thread asks here first.
+// A window's step takes the context several times, one shortly behind the other; where it had to wait for a drawing it is left the time for the whole step. Where drawings are short nothing changes.
+#ifndef PM_GLTURN_H
+#define PM_GLTURN_H
+
+#include <vlc_common.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct pm_glturn pm_glturn;
+pm_glturn *PM_GlTurn(void);
+void PM_GlTurnEnd(pm_glturn *);
+/* the window's thread: before it takes the context, when it has it (how long it waited), and when it has given it back. It never waits in here. NULL: a view that is just being made */
+void PM_GlTurnAsk(pm_glturn *);
+mtime_t PM_GlTurnTook(pm_glturn *);
+void PM_GlTurnGave(pm_glturn *);
+/* the drawing thread, before it takes the context and with no other lock: lets the window go first, for a quarter of a second at most, and no second time for one that does not come */
+void PM_GlTurnLet(pm_glturn *);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
