@@ -1,21 +1,58 @@
-# The components every release must contain. release.yml's build job checks each line after packaging: a release
-# (a tag, not a dry run) fails when one is missing; a dry run lists what is missing as a warning.
+# What a release holds, for every system: the one list. packaging/whole.py asks it of the finished packages: each job of release.yml that packs asks for its
+# own system, and the job "whole" for everything there is, before the release goes out. A run that publishes nothing asks the same; tests/release_test.js holds
+# the rows against schema/ci.json: every part of every system has one, and no other has.
 #
-# One component per line: <name> <where> <path>
-#   where = stage    <path> is relative to the staged release folder (repo/stage/PushMPC): what Setup installs
-#   where = release  <path> is a file name (wildcards allowed) in the release folder: a separate release asset
-#   where = extra    <path> is a file name (wildcards allowed) among the extras job's assets (release.yml): a separate
-#                    release asset from a component's extra part, which the build job does not wait for
-# Add a line here when a new component ships; nothing else needs to change.
-vlc         stage    vlc/libpushmpc_plugin.dll
-kodi        stage    kodi/kodi21
-kodi22      stage    kodi/kodi22
-plexnative  stage    plexnative/avfilter-8.dll
-mpvbuild    stage    filter/mpvbuild.json
-mpvbuild    release  PushMPC-mpv-windows-*.zip
-vlcmac      extra    pushmpc-vlc-macos-*.zip
-appimage    extra    PushMPC-mpv-linux-x86_64-*.AppImage
-kodiandroid extra    inputstream.pushmpc-*-android-arm64-kodi21.zip
-kodiandroid extra    inputstream.pushmpc-*-android-arm64-kodi22.zip
-contenthelper stage    vsplugin/pushmpc-content.exe
-vlc         stage    vlc/pushmpc_content.dll
+#   <part> <system> <file>...            what the part's own package holds, relative to its folder. <system> as in schema/ci.json (linux: both processors)
+#   <system> download <file> <inside>... a download for people, and what it holds beside all parts of that system
+#   <name> file <file> [<inside>...]     any other file of the release; one that neither a row nor the list of the release names may not be in it
+# *: any name in one folder. (a|b): both. {kId}: a name of schema/names.json. {ver}: packaging/version.txt
+lists           windows-x64    pins.json runtime-pins.json
+auto-data       windows-x64    types.json quality.json first_costs.json policy/*.json
+core            windows-x64    pushcore.dll shaders/*.dxil anime-sr-graphs/*.onnx anime-sr-graphs/anime-sr/*.onnx pushcore_hip_preflight.exe pushcore_zluda_vsr_worker.exe pmml_winml_ep.exe
+core-pushflow   windows-x64    core-pushflow.dll
+core-nvidia-vfx windows-x64    core-nvidia-vfx.dll
+core-dml        windows-x64    core-dml.dll
+core-amd        windows-x64    core-amd.dll
+core-amd-nr     windows-x64    core-amd-nr.dll
+filter          windows-x64    {kFilterAx} PushMpcExit.dll
+app             windows-x64    {kAppExeWin} {kUpdaterExe} pushmpc-install.ps1 release-key.xml LICENSE THIRD-PARTY-NOTICES.txt
+vsplugin        windows-x64    {kVsPluginDll} pushmpc-content.exe {kMpvScript} pushmpc-status.lua pushmpc.vpy shaders/*.glsl
+plexnative      windows-x64    avfilter-8.dll pushmpc-avfilter-8.*.dll pushmpc_engine.dll pushmpc-plex-native.ps1
+vlc             windows-x64    libpushmpc_plugin.dll libpushmpc_d3d11_plugin.dll pm_pushcore.dll pushmpc_content.dll pushmpc-vlc.ps1
+kodi-addon      windows-x64    install.ps1 kodi(21|22)/inputstream.pushmpc/(addon.xml|inputstream.pushmpc.*)
+mpv-build       windows-x64    mpv.exe pushmpc_engine.dll pushmpc-libmpv-forward.dll {kMpvScript} pushmpc-(native|status).lua LICENSE THIRD-PARTY-NOTICES.txt
+mpv-build       windows-arm64  mpv.exe pushmpc_engine.dll pmml_cli.exe pmml-graphs/*.onnx pushmpc-(native|status).lua LICENSE THIRD-PARTY-NOTICES.txt
+setup           linux          setup.sh install.sh parts.sh {kComponentsExe} pins.json release-key.xml mpv-integration.sh pm_files.sh pm_names.sh
+mpv-engine      linux          pushmpc_hook.so libpushmpc-avfilter-*.so libpushmpc_engine.so libpushmpc_engine_ml.so pmml_cli pushmpc-native.sh pushmpc-(native|status|display).lua
+mpv-engine      linux-x64      libpushmpc_engine_nvl.so pushmpc-nvvfx-selftest
+kodi-addon      linux          install.sh kodi(21|22)/inputstream.pushmpc/(addon.xml|inputstream.pushmpc.*)
+plex            linux          pushmpc_preload.so pushmpc-plex-selftest pushmpc-plex-linux.sh
+apps            linux          pushmpc_preload.so pushmpc-plex-selftest pushmpc-apps-linux.sh
+mpv-players     linux          pushmpc_vs.so pushmpc-content {kMpvScript} pushmpc-status.lua pushmpc.vpy shaders/*.glsl
+mpv-players     linux-x64      pushmpc-nvvfx-selftest
+vlc             linux          libpushmpc_plugin.so libpushmpc_gl_plugin.so libpushmpc_content.so pushmpc-vlc.sh pushmpc-selftest.mkv
+pmml            linux          graphs/addt.onnx graphs/anime-sr/*.onnx pmml_cli fetch_runtime.py ml-runtime-pin.json runtime-pins.json pmml-models.py
+mac-ml          linux          fetch_runtime.py ml-runtime-pin.json
+capture         linux          pushmpc-capture pushmpc-capture.sh
+app             linux          {kAppExeLinux} {kAppDesktopLinux}
+setup           macos          setup.sh parts.sh {kComponentsExe} pins.json release-key.xml pm_files.sh pm_names.sh
+mac-ml          macos          fetch_runtime.py ml-runtime-pin.json
+kodi-addon      macos          install.sh kodi(21|22)/inputstream.pushmpc/(addon.xml|inputstream.pushmpc.*|libMoltenVK.dylib|pushmpc-vulkan-probe)
+vlc             macos          libpushmpc_plugin.dylib libpushmpc_macosx_plugin.dylib libpushmpc_content.dylib libpushmpc_engine_apple.dylib libMoltenVK.dylib pushmpc-vulkan-probe pushmpc-vlc.sh
+app             macos          {kAppBundleMac}/Contents/Info.plist {kAppBundleMac}/Contents/MacOS/*
+windows-x64     download       {kProductName}-{ver}.zip Install-{kProductName}.cmd {kAssetReleaseJson} {kAssetReleaseSig}
+linux-x64       download       pushmpc-linux-x86_64-{ver}.tar.gz setup.sh bundle.json LICENSE THIRD-PARTY-NOTICES.txt README.txt
+linux-arm64     download       pushmpc-linux-aarch64-{ver}.tar.gz setup.sh bundle.json LICENSE THIRD-PARTY-NOTICES.txt README.txt
+macos           download       pushmpc-plex-mac-{ver}.tar.gz setup.sh bundle.json LICENSE THIRD-PARTY-NOTICES.txt iina/*.iinaplgz libavfilter.8.dylib pushmpc-avfilter-8.*.dylib libpushmpc_engine.dylib libpushmpc_engine_apple.dylib libMoltenVK.dylib pushmpc-vulkan-probe pushmpc-plex-selftest pushmpc-plex-mac.sh pushmpc-apps-mac.sh pushmpc-mac-players.sh apps/libmpv-proxy.dylib
+setup           file           {kSetupBuildExe}
+list            file           {kAssetReleaseJson}
+list            file           {kAssetReleaseSig}
+list            file           parts.json
+list            file           parts-(linux-x86_64|linux-aarch64|macos-any).json
+sums            file           pushmpc-linux-(x86_64|aarch64)-{ver}.tar.gz.sha256
+iina            file           {kProductName}-{ver}.iinaplgz Info.json main.js shaders.js
+homebrew        file           pushmpc-{ver}-src.tar.gz Formula/pushmpc.rb LICENSE THIRD-PARTY-NOTICES.txt
+homebrew        file           pmml-graphs-{ver}.tar.gz addt.onnx
+vlc             file           pushmpc-vlc-macos-{ver}.zip libpushmpc_plugin.dylib libpushmpc_content.dylib LICENSE THIRD-PARTY-NOTICES.txt
+mpv-build       file           {kProductName}-mpv-linux-x86_64-{ver}.AppImage
+kodi-addon      file           inputstream.pushmpc-{ver}-(windows-x64|linux-x86_64|linux-aarch64|linux-armv7|android-arm64|android-armv7|android-x86|macos)-kodi(21|22).zip addon.xml LICENSE THIRD-PARTY-NOTICES.txt
