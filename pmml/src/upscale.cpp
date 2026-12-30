@@ -29,16 +29,21 @@ const UpscaleModel* findUpscaleModel(const std::string& id) {
     return nullptr;
 }
 
+// The weights are a part of their own, <graphsDir>/anime-sr. The graphs are the core's: they are read from its folder beside the parts' (the whole set), so
+// they come and go with it; a package whose core has none brings them in graphsDir. An ArtCNN graph is the weights file itself
+detail::UpscaleFiles detail::upscaleFiles(const UpscaleOptions& o, const UpscaleModel& m) {
+    const std::string end = (std::string(m.kind) == "luma" ? "luma-" : "rgb-") + std::string(o.io == UpscaleIo::Rgba8 ? "rgba8" : "yuv") + ".onnx";
+    const std::string core = joinPath(o.graphsDir, "../../core/anime-sr-graphs"), dir = fileExists(joinPath(core, "sr_in_" + end)) ? core : o.graphsDir;
+    return {joinPath(o.graphsDir, "anime-sr/" + std::string(m.file)), joinPath(std::string(m.graph) == m.file ? o.graphsDir : dir, "anime-sr/" + std::string(m.graph)),
+            joinPath(dir, "sr_in_" + end), joinPath(dir, "sr_out_" + end)};
+}
+
 std::string upscaleFilesMissing(const UpscaleOptions& o) {
     const UpscaleModel* m = findUpscaleModel(o.model);
     if (!m) return "unknown model " + o.model;
-    const std::string dir = o.modelsDir.empty() ? detail::joinPath(o.graphsDir, "anime-sr") : o.modelsDir;
-    const std::string kind = std::string(m->kind) == "luma" ? "luma" : "rgb";
-    const std::string io = o.io == UpscaleIo::Rgba8 ? "rgba8" : "yuv";
+    const detail::UpscaleFiles f = detail::upscaleFiles(o, *m);
     std::string missing;
-    for (const std::string& p : {detail::joinPath(dir, m->file), detail::joinPath(dir, m->graph),
-                                 detail::joinPath(o.graphsDir, "sr_in_" + kind + "-" + io + ".onnx"),
-                                 detail::joinPath(o.graphsDir, "sr_out_" + kind + "-" + io + ".onnx")})
+    for (const std::string& p : {f.weights, f.graph, f.in, f.out})
         if (!detail::fileExists(p)) missing += (missing.empty() ? "" : ", ") + p;
     return missing;
 }
