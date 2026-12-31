@@ -3,17 +3,20 @@ rem Configure and build PushFPS.exe, mirroring the Configure and Build steps of 
 rem Only needed for the PushFPS app itself: build-pushmpc.cmd builds pushcore on its own. Incremental: CMake runs only on
 rem a new tree or a new version; a compiler cache is used when one is installed (scripts\build-env.cmd).
 setlocal
-rem Paths (defaults relative to this repository, no spaces): PUSHMPC_DEPS (<repo>\deps), PUSHMPC_PUSHFPS_SRC (<repo>\PushFPS), PUSHMPC_BUILD_DIR (<repo>\build)
+rem Paths (defaults relative to this repository, no spaces): PUSHMPC_DEPS (<repo>\deps), PUSHMPC_PUSHFPS_SRC (<repo>\build\engine), PUSHMPC_BUILD_DIR (<repo>\build\core)
 set NoDefaultCurrentDirectoryInExePath=
 call "%~dp0build-env.cmd" || exit /b 1
 set "ROOT=%PUSHMPC_REPO%"
-if not defined PUSHMPC_PUSHFPS_SRC set PUSHMPC_PUSHFPS_SRC=%ROOT%\PushFPS
-if not defined PUSHMPC_BUILD_DIR set PUSHMPC_BUILD_DIR=%ROOT%\build
+if not defined PUSHMPC_PUSHFPS_SRC set PUSHMPC_PUSHFPS_SRC=%ROOT%\build\engine
+if not defined PUSHMPC_BUILD_DIR set PUSHMPC_BUILD_DIR=%ROOT%\build\core
 set DEPS=%PUSHMPC_DEPS%
 set REPO=%PUSHMPC_PUSHFPS_SRC%
 set BUILD=%PUSHMPC_BUILD_DIR%
-rem The PushFPS version this tree is (tag vX.Y.Z of PushFPS) plus our suffix; also stamps pushcore.dll's PushFPSVersion
-set PUSHFPS_DISPLAY_VERSION=4.5.8-pushmpc
+rem The PushFPS version this tree is (scripts\engine-pin.json pushfpsLayer.tag, without the v) plus our suffix; also stamps
+rem pushcore.dll's PushFPSVersion
+set PUSHFPS_DISPLAY_VERSION=
+for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "(Get-Content '%ROOT%\scripts\engine-pin.json' -Raw | ConvertFrom-Json).pushfpsLayer.tag.TrimStart('v')" 2^>nul`) do set "PUSHFPS_DISPLAY_VERSION=%%v-pushmpc"
+if not defined PUSHFPS_DISPLAY_VERSION echo build-pushfps: no pushfpsLayer.tag in %ROOT%\scripts\engine-pin.json & exit /b 1
 set FFMPEG=%DEPS%\vcpkg\installed\x64-windows
 set STREAM=%DEPS%\stream-installed\x64-windows-static
 set PKG_CONFIG_PATH=%STREAM%\lib\pkgconfig
