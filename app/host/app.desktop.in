@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=@PM_kTrayTip@
+Comment=Video enhancement settings for your players
+Exec=@PM_kAppExeLinux@
+Icon=@PM_kAppExeLinux@
+Terminal=false
+Categories=AudioVideo;Video;Settings;
+StartupWMClass=@PM_kAppExeLinux@

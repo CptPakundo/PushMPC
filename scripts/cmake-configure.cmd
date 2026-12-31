@@ -14,7 +14,7 @@ if not exist "%_bld%\" mkdir "%_bld%" || exit /b 1
 > "%_bld%\pushmpc-configure.new" echo(-S "%_src%" -G Ninja %PUSHMPC_LAUNCHER% %PUSHMPC_CFG%
 if exist "%_bld%\build.ninja" if exist "%_bld%\pushmpc-configure.txt" fc /b "%_bld%\pushmpc-configure.new" "%_bld%\pushmpc-configure.txt" >nul 2>&1 && (del "%_bld%\pushmpc-configure.new" & exit /b 0)
 del "%_bld%\pushmpc-configure.txt" 2>nul
-cmake -S "%_src%" -B "%_bld%" -G Ninja %PUSHMPC_LAUNCHER% %_new% %PUSHMPC_CFG% >nul || exit /b 1
+cmake -S "%_src%" -B "%_bld%" -G Ninja %PUSHMPC_LAUNCHER% %_new% %PUSHMPC_CFG% >"%_bld%\cmake-configure.log" 2>&1 || (type "%_bld%\cmake-configure.log" & exit /b 1)
 rem once per configure: the MSVC loop optimiser bug guard still works with this compiler (cmake\msvc-loop-guard.cmake)
 set "_g=%PUSHMPC_REPO%\tests\msvc-loop-guard.cpp"
 if not exist "%_g%" goto :stamp

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "internal.h"
+#include "../../platform/os/stay_loaded.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -18,24 +19,13 @@
 namespace pmml {
 namespace detail {
 
-#ifdef _WIN32
-static std::wstring widen(const std::string& s) {
-    if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), nullptr, 0);
-    std::wstring w(size_t(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), w.data(), n);
-    for (auto& ch : w) if (ch == L'/') ch = L'\\';
-    return w;
-}
-#endif
-
 Library::~Library() {
     // Never unloaded: ONNX Runtime and its EPs keep threads and static state alive until the process ends.
 }
 
 bool Library::open(const std::string& path, std::string* err) {
 #ifdef _WIN32
-    HMODULE h = LoadLibraryExW(widen(path).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    HMODULE h = LoadLibraryExW(pm::stored::Path(path).make_preferred().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!h) { if (err) *err = "cannot load " + path + " (error " + std::to_string(GetLastError()) + ")"; return false; }
     handle_ = h;
 #else
@@ -63,6 +53,18 @@ const char* ortLibraryName() {
 #else
     return "libonnxruntime.so";
 #endif
+}
+
+FlowGraphs flowGraphs(const std::string& graphsDir, const std::string& format, bool line) {
+    const auto named = [&](const std::string& codes) {
+        const auto file = [&](const char* graph) { return joinPath(graphsDir, graph + format + (codes.empty() ? "" : "-" + codes) + ".onnx"); };
+        FlowGraphs g{file("pack-"), joinPath(graphsDir, "addt.onnx"), file("synth-"), codes};
+        if (line && fileExists(file("synth_line-"))) g.synth = file("synth_line-");
+        return g;
+    };
+    const FlowGraphs floats = named("f32"), whole = named("");
+    const auto there = [](const FlowGraphs& g) { return fileExists(g.pack) && fileExists(g.synth); };
+    return !there(floats) && there(whole) ? whole : floats;
 }
 
 bool findModel(const Options& o, ModelFiles* m, std::string* err) {
@@ -95,11 +97,14 @@ bool findModel(const Options& o, ModelFiles* m, std::string* err) {
 
 }  // namespace detail
 
+std::string flowGraphKind(const std::string& graphsDir) { return detail::flowGraphs(graphsDir, "yuv", false).codes; }
+
 std::unique_ptr<Interpolator> Interpolator::create(const Options& o, std::string* err) {
     if (o.width <= 0 || o.height <= 0 || (o.format == PlaneFormat::Yuv420 && ((o.width | o.height) & 1))) {
         if (err) *err = "frame size must be positive (and even for 4:2:0)";
         return nullptr;
     }
+    if (o.backend.runtime == "ort" && o.tier.rfind("vfg", 0) == 0) return detail::createVfgEma(o, err);
     if (o.backend.runtime == "ort") return detail::createOrt(o, err);
 #if PMML_WITH_NCNN
     if (o.backend.runtime == "ncnn") return detail::createNcnn(o, err);
@@ -109,9 +114,9 @@ std::unique_ptr<Interpolator> Interpolator::create(const Options& o, std::string
 }
 
 std::unique_ptr<RawSession> RawSession::create(const std::string& runtimeDir, const Backend& backend, const std::string& modelPath,
-                                               const std::vector<std::pair<std::string, int64_t>>& dims, const std::string& cacheDir, std::string* err) {
+                                               const std::vector<std::pair<std::string, int64_t>>& dims, const std::string& cacheDir, std::string* err, bool beside) {
     if (backend.runtime != "ort") { if (err) *err = "RawSession runs ONNX Runtime backends only"; return nullptr; }
-    return detail::createOrtRaw(runtimeDir, backend, modelPath, dims, cacheDir, err);
+    return detail::createOrtRaw(runtimeDir, backend, modelPath, dims, cacheDir, err, beside);
 }
 
 std::vector<DeviceInfo> listDevices(const std::string& runtimeDir, std::string* log) {
@@ -122,5 +127,7 @@ std::vector<DeviceInfo> listDevices(const std::string& runtimeDir, std::string* 
 #endif
     return v;
 }
+
+void pinHostModule() { pm::StayLoaded(reinterpret_cast<const void*>(&pinHostModule)); }
 
 }  // namespace pmml
