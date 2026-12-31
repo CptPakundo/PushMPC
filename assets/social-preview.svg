@@ -27,15 +27,15 @@
   </svg>
   <g font-family="'Segoe UI Variable Display','Segoe UI',Arial,sans-serif">
     <text x="480" y="270" font-size="112" font-weight="800" font-style="italic" fill="#F3F5F8" letter-spacing="-2">Push<tspan fill="#8EF02E">MPC</tspan></text>
-    <text x="484" y="332" font-size="30" fill="#C9D1DB">Video enhancement for MPC-HC, MPC-BE, mpv and more</text>
+    <text x="484" y="332" font-size="30" fill="#C9D1DB">For MPC-HC, mpv, VLC, Kodi, Plex and more</text>
     <g font-size="20" font-weight="600" fill="#E9EDF2">
       <rect x="484" y="380" width="236" height="46" rx="23" fill="#1A222C" stroke="#2B3542"/>
       <text x="602" y="410" text-anchor="middle">RTX Super Resolution</text>
       <rect x="734" y="380" width="270" height="46" rx="23" fill="#1A222C" stroke="#2B3542"/>
-      <text x="869" y="410" text-anchor="middle">Up to 8x frame generation</text>
+      <text x="869" y="410" text-anchor="middle">Up to 16x frame generation</text>
       <rect x="1018" y="380" width="196" height="46" rx="23" fill="#1A222C" stroke="#2B3542"/>
       <text x="1116" y="410" text-anchor="middle">SDR to HDR · Auto</text>
     </g>
-    <text x="484" y="490" font-size="22" fill="#7D8896">One Setup · updates itself · GPL-3.0 · github.com/CptPakundo/PushMPC</text>
+    <text x="484" y="490" font-size="22" fill="#7D8896">Windows · Linux · Mac · free, GPL-3.0 · github.com/CptPakundo/PushMPC</text>
   </g>
 </svg>

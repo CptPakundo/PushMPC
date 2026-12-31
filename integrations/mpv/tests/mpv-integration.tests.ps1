@@ -131,7 +131,7 @@ Check (-not (Test-Path "$r\AppData\Local\PushMPC\mpv-integration.json")) '-WhatI
 
 # 7. a script path with ']' uses mpv's %n% quoting; config values with spaces are %n% quoted too
 Check ((Get-PmQuoted 'C:/My Videos/x.lua') -eq '%18%C:/My Videos/x.lua' -and (Get-PmQuoted 'C:/a/b.lua') -eq 'C:/a/b.lua') 'config values: plain when simple, %n% quoted otherwise'
-Check ((Get-PmVfOption 'C:\a]b\pushmpc.vpy' 4 2) -eq '@pushmpc:vapoursynth=file=%18%C:/a]b/pushmpc.vpy:buffered-frames=4:concurrent-frames=2') "a ']' in the path is length-quoted"
+Check ((Get-PmVfOption 'C:\a]b\pushmpc.vpy' 4 2) -eq "@pushmpc:vapoursynth=file=%$('C:/a]b/pushmpc.vpy'.Length)%C:/a]b/pushmpc.vpy:buffered-frames=4:concurrent-frames=2") "a ']' in the path is length-quoted"
 
 # 8. mpv.net: installed (user config folder) and portable (portable_config next to mpvnet.exe)
 $r = New-Root; $roots += $r
@@ -244,6 +244,11 @@ Run 'Install' $r @{ RuntimeOnPath = $true } | Out-Null
 Check ([IO.File]::ReadAllText("$r\user-path.txt") -eq "C:\Tools;C:\Other;$r\AppData\Local\PushMPC\vapoursynth") 'runtime appended after a trailing separator'
 Run 'Uninstall' $r | Out-Null
 Check ([IO.File]::ReadAllText("$r\user-path.txt") -eq 'C:\Tools;C:\Other;') 'user PATH restored exactly, trailing separator kept'
+Run 'Install' $r @{ RuntimeOnPath = $true } | Out-Null
+Run 'Install' $r @{ RuntimeOnPath = $true; PartsDir = "$r\Own" } | Out-Null
+Check ([IO.File]::ReadAllText("$r\user-path.txt") -eq "C:\Tools;C:\Other;$r\Own\vapoursynth") 'another install folder: its runtime takes the place of the old entry'
+Run 'Uninstall' $r | Out-Null
+Check ([IO.File]::ReadAllText("$r\user-path.txt") -eq 'C:\Tools;C:\Other;') 'and the user PATH comes back exactly'
 # 14. Jellyfin Desktop: one mpv.conf per profile
 $r = New-Root; $roots += $r
 $jp = "$r\AppData\Local\Jellyfin Desktop\profiles"; New-Item -ItemType Directory "$jp\abc123", "$jp\def456" -Force | Out-Null
@@ -337,6 +342,7 @@ $txt = "$r\AppData\Roaming\Stremio\mpv-config.txt"; $own = "$r\AppData\Local\Pus
 Check (($rows | Where-Object Player -eq 'Stremio').Result -eq 'installed') 'Stremio 5.0.28 installed'
 Check ((Test-Path $txt) -and [IO.File]::ReadAllText($txt) -eq $own) 'mpv-config.txt names PushMPC''s own file, no line end'
 Check ((Read-PmText $own).Text -match 'scripts-append=.*pushmpc\.lua' -and (Read-PmText $own).Text -notmatch 'vf-append') 'Stremio config: the script, no vf line'
+Check ((Read-PmText $own).Text -match '(?m)^script-opts-append=pushmpc-host-vf=yes\r?$') 'Stremio config: it writes the filter list itself'
 Run 'Uninstall' $r | Out-Null
 Check ((Compare-Object $before (Snapshot $r)) -eq $null) 'Stremio: mpv-config.txt and the own file gone again'
 # the user's own config file: the block goes there, the setting stays
@@ -347,6 +353,64 @@ Run 'Install' $r | Out-Null
 Check ([IO.File]::ReadAllText($txt) -eq $uconf -and (Read-PmText $uconf).Text.StartsWith($script:PmBegin)) 'Stremio: block in the user''s config file, setting unchanged'
 Run 'Uninstall' $r | Out-Null
 Check ((Compare-Object $before (Snapshot $r)) -eq $null) 'Stremio: user''s config file restored byte for byte'
+# 18. what the user changes between two installs is theirs at the uninstall, and nothing of ours is left; without a change every byte comes back
+$r = New-Root; $roots += $r
+$sj = "$r\AppData\Roaming\mpc-qt\settings.json"; $cj = "$r\AppData\Roaming\jellyfin-mpv-shim\conf.json"; $ini = "$r\AppData\Roaming\SMPlayer\smplayer.ini"; $txt = "$r\AppData\Roaming\Stremio\mpv-config.txt"
+$own = "$r\User\mine.conf"; $ownJson = $own.Replace('\', '/')
+Fake-Mpv "$r\Program Files\mpv" -Shinchiro
+foreach ($d in "$r\Program Files\mpc-qt", "$r\Program Files\SMPlayer\mpv", "$r\AppData\Local\Programs\Stremio", "$r\User", (Split-Path $sj), (Split-Path $cj), (Split-Path $ini), (Split-Path $txt)) { New-Item -ItemType Directory $d -Force | Out-Null }
+foreach ($x in "$r\Program Files\mpc-qt\mpc-qt.exe", "$r\Program Files\SMPlayer\smplayer.exe", "$r\Program Files\SMPlayer\mpv\mpv.exe", "$r\AppData\Local\Programs\Stremio\stremio-shell-ng.exe") { [IO.File]::WriteAllText($x, 'fake') }
+[IO.File]::WriteAllText("$r\AppData\Local\Programs\Stremio\stremio-shell-ng.exe.version.txt", '5.0.28')
+function Edit-Json([string]$p, [hashtable]$v) { $j = Get-Content $p -Raw | ConvertFrom-Json; foreach ($k in $v.Keys) { $j.$k = $v[$k] }; [IO.File]::WriteAllText($p, ($j | ConvertTo-Json)) }
+function Start-Theirs {
+    [IO.File]::WriteAllText($sj, "{`n    `"playerOpenMode`": 0,`n    `"tweaksMpvOptionsFileChkBox`": false,`n    `"tweaksMpvOptionsFilePath`": `"`"`n}`n"); [IO.File]::WriteAllText($cj, "{`"mpv_ext`": false,  `"mpv_ext_path`": null, `"player_name`": `"htpc`"}")
+    [IO.File]::WriteAllText($ini, "[advanced]`r`nmplayer_additional_options=--volume-max=150`r`n"); Remove-Item $txt -ErrorAction SilentlyContinue; [IO.File]::WriteAllText($own, "volume=80`n")
+}
+Start-Theirs; $before = Snapshot $r
+Run 'Install' $r | Out-Null; Run 'Install' $r | Out-Null; Run 'Uninstall' $r | Out-Null
+Check ((Compare-Object $before (Snapshot $r)) -eq $null) 'two installs, no change: every byte back'
+$cases = @(
+    @{ n = 'other settings of the same files'; edit = { Edit-Json $sj @{ playerOpenMode = 2 }; Edit-Json $cj @{ player_name = 'den' }; [IO.File]::WriteAllText($ini, [IO.File]::ReadAllText($ini).Replace('options=', 'options=--fs ')) }
+       ok = { $q = Get-Content $sj -Raw | ConvertFrom-Json; $c = Get-Content $cj -Raw | ConvertFrom-Json; "$($q.playerOpenMode) $($q.tweaksMpvOptionsFileChkBox) [$($q.tweaksMpvOptionsFilePath)] $($c.player_name) $($c.mpv_ext) [$($c.mpv_ext_path)] $((Get-Content $ini)[1])" }
+       want = '2 False [] den False [] mplayer_additional_options=--fs --volume-max=150' },
+    @{ n = 'the very settings we set'; edit = { Edit-Json $sj @{ tweaksMpvOptionsFilePath = $ownJson }; Edit-Json $cj @{ mpv_ext_path = 'C:\mine\mpv.exe' }; [IO.File]::WriteAllText($txt, $own) }
+       ok = { $q = Get-Content $sj -Raw | ConvertFrom-Json; $c = Get-Content $cj -Raw | ConvertFrom-Json; "$($q.tweaksMpvOptionsFileChkBox) $($q.tweaksMpvOptionsFilePath -eq $ownJson) $($c.mpv_ext) $($c.mpv_ext_path) $([IO.File]::ReadAllText($txt) -eq $own) $([IO.File]::ReadAllText($own).Trim())" }
+       want = 'True True True C:\mine\mpv.exe True volume=80' })
+foreach ($c in $cases) {
+    foreach ($times in 1, 2) {
+        Start-Theirs; Run 'Install' $r | Out-Null; & $c.edit
+        if ($times -eq 2) { Run 'Install' $r | Out-Null; Run 'Install' $r | Out-Null }
+        Run 'Uninstall' $r | Out-Null; $got = & $c.ok
+        Check ($got -ceq $c.want) "changed after $(if ($times -eq 2) { 'the first of three installs' } else { 'the install' }), $($c.n): $got"
+        $left = @(Get-ChildItem -LiteralPath $r -Recurse -File -Force | Where-Object { $_.Name -notlike '*.pushmpc-backup' -and [IO.File]::ReadAllText($_.FullName) -match 'PushMPC managed|pushmpc\.lua|mpc-qt-mpv|stremio\\mpv\.conf' } | ForEach-Object Name)
+        Check (-not $left.Count) "and nothing of ours is left ($($c.n)) $left"
+        Get-ChildItem -LiteralPath $r -Recurse -File -Force -Filter '*.pushmpc-*' | Remove-Item
+    }
+}
+# a record from before, whose second install had taken the changed file for ours
+Start-Theirs; Run 'Install' $r | Out-Null; Edit-Json $sj @{ playerOpenMode = 2 }
+$s = Get-Content "$sj.pushmpc-backup.json" -Raw | ConvertFrom-Json; [IO.File]::WriteAllText("$sj.pushmpc-backup.json", (@{ old = $s.old; written = (Hash $sj) } | ConvertTo-Json -Depth 8))
+Run 'Uninstall' $r | Out-Null; $q = Get-Content $sj -Raw | ConvertFrom-Json
+Check ($q.playerOpenMode -eq 2 -and $q.tweaksMpvOptionsFileChkBox -eq $false -and $q.tweaksMpvOptionsFilePath -eq '') 'an older record that took the change for ours: the change is kept'
+# MPC-QT with an options file of the user's own, installed twice
+[IO.File]::WriteAllText($sj, "{`n    `"tweaksMpvOptionsFileChkBox`": true,`n    `"tweaksMpvOptionsFilePath`": `"$ownJson`"`n}`n"); Get-ChildItem -LiteralPath $r -Recurse -File -Force -Filter '*.pushmpc-*' | Remove-Item
+$before = Snapshot $r; $got = try { Run 'Install' $r | Out-Null; Run 'Install' $r | Out-Null; Run 'Uninstall' $r | Out-Null; '' } catch { "$_" }
+Check (-not $got -and (Compare-Object $before (Snapshot $r)) -eq $null) "MPC-QT with the user's own options file, installed twice: every byte back $got"
+# ... which they then switch off: PushMPC's own file is set at the next install, and one uninstall takes both ways back
+Run 'Install' $r | Out-Null; Edit-Json $sj @{ tweaksMpvOptionsFileChkBox = $false }; $want = Get-Content $sj -Raw | ConvertFrom-Json | ConvertTo-Json; Run 'Install' $r | Out-Null
+Check ((Get-Content $sj -Raw).Contains('mpc-qt-mpv.conf')) 'MPC-QT, the user''s own options file switched off: PushMPC''s own one is set'
+Run 'Uninstall' $r | Out-Null
+Check ((Get-Content $sj -Raw | ConvertFrom-Json | ConvertTo-Json) -ceq $want -and [IO.File]::ReadAllText($own) -ceq "volume=80`n") 'and one uninstall gives the switch, the path and their file back'
+Check (-not (Get-ChildItem -LiteralPath $r -Recurse -File -Force -Filter '*mpc-qt-mpv.conf*') -and -not (Test-Path "$sj.pushmpc-backup.json")) 'and nothing of ours is left'
+# a write that comes to nothing (a folder stands where the new file would be written, as a full disk would) leaves the player's file, its backup and our record whole, and the next uninstall finishes
+$r = New-Root; $roots += $r; $f = "$r\mpv.conf"; [IO.File]::WriteAllText($f, "volume=80`n"); $was = Hash $f
+Install-PmMpvConf $f "$($script:PmBegin)`nx=1`n$($script:PmEnd)`n" | Out-Null; $ours = Hash $f; New-Item -ItemType Directory "$f.pushmpc-new" | Out-Null
+$got = try { Uninstall-PmMpvConf $f | Out-Null; '' } catch { "$_" }
+Check ($got -and (Hash $f) -eq $ours -and (Hash "$f.pushmpc-backup") -eq $was) 'an uninstall that cannot write says so: mpv.conf and its backup are as they were'
+Remove-Item -LiteralPath "$f.pushmpc-new"; Uninstall-PmMpvConf $f | Out-Null
+Check ((Hash $f) -eq $was -and -not (Get-ChildItem -LiteralPath $r -Filter '*.pushmpc-*')) 'and the next one gives the file back, byte for byte'
+$real = "$r\real.conf"; [IO.File]::WriteAllText($real, 'a'); $made = try { New-Item -ItemType SymbolicLink -Path "$r\link.conf" -Target $real -ErrorAction Stop } catch { $null }   # Windows lets not everybody make one
+if ($made) { Write-PmText "$r\link.conf" 'b' $false; Check ([IO.File]::ReadAllText($real) -eq 'b' -and (Get-Item -LiteralPath "$r\link.conf").LinkType -eq 'SymbolicLink') 'a linked file is written where it lies, and the link stays one' }
 foreach ($x in $roots) { Remove-Item -LiteralPath $x -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Host "mpv-integration tests: $script:pass passed, $script:fail failed"
 exit $(if ($script:fail) { 1 } else { 0 })

@@ -1,0 +1,245 @@
+#pragma once
+// PushMPC unlocks (T5b vendor paths): features that run on GPUs the vendor does not list, community ports, probes.
+// Every unlock has
+//   - an off switch: environment PUSHMPC_DISABLE_<NAME>=1, or HKCU\Software\PushMPC\Unlocks DWORD <Name> = 0;
+//     the same DWORD = 1 forces it on (skips the self-test result; for testers); absent = Auto;
+//   - a self-test gate: the result of the feature's self-test on this adapter and driver, cached in
+//     HKCU\Software\PushMPC\SelfTest\<Name> (Key = "<vendor>:<device>:<driver>", Result = pass / fail, Reason, When);
+//     a different adapter or driver makes the cache stale (the test runs again at first use); the community DLSS-G port's
+//     unlocks (TuringDlssg / AmpereDlssg) add the port's version to the key ("...:<driver>:port <version>", PortSelfTestKey),
+//     so a result recorded with one port version is never reused for another;
+//   - a log line that says what was chosen and why (DecideUnlock's why).
+// Auto = on when the GPU is eligible and the self-test passed; the default without a test result is per unlock
+// (defaultOnUntested; all are false today: no unlock runs before its self-test).
+// Header-only, Win32 only; the decision itself (DecideUnlock) is pure and checked by tests/contract/unlock.cpp.
+#include "../../../base/env.h"   // the one environment reader
+#include <windows.h>
+#include <cstdint>
+#include <cwctype>
+#include <mutex>
+#include <string>
+#include "pm_root.h"
+#include "../../../logic/unlock/selftest_guard.h"   // the self-test crash guard (owner process), its rules
+#include "../../../platform/store/unlocks.h"   // the switches as stored (ReadUnlockMode), over the names and rules of logic/settings/unlocks.h
+#include "../../../logic/auto/caps.h"   // the one GPU family table (FamilyRow, ChipOf): ZLUDA VSR, the DLSS-G port, GTX 16 chips
+#include <string_view>
+
+namespace pmu {
+
+// ------------------------------------------------------------------------------------------------ self-test cache
+struct SelfTest {
+    bool known = false;     // a result for THIS key exists
+    bool passed = false;
+    std::wstring key, reason, when;
+    std::wstring stored;    // the key the stored result was recorded for (empty: none), also when it is not this key
+    bool retest = false;    // a FAIL with the pre-12-08 crash reason was cleared on this read: tested once more
+};
+inline std::wstring SelfTestKey(uint32_t vendor, uint32_t device, const std::wstring& driver)
+{
+    wchar_t b[64];
+    swprintf_s(b, L"%04X:%04X:", vendor, device);
+    return b + driver;
+}
+// a community port's self-test key: the adapter + driver key plus the port's version (a new version tests again)
+inline std::wstring PortSelfTestKey(const std::wstring& adapterKey, const std::wstring& portVersion)
+{
+    return adapterKey + L":port " + portVersion;
+}
+inline std::wstring RegStr(HKEY k, const wchar_t* name)
+{
+    wchar_t buf[512] = {}; DWORD sz = sizeof(buf) - sizeof(wchar_t), type = 0;
+    if (RegQueryValueExW(k, name, nullptr, &type, reinterpret_cast<BYTE*>(buf), &sz) != ERROR_SUCCESS || type != REG_SZ) return {};
+    return buf;
+}
+inline std::wstring SelfTestPath(Unlock u) { return pm::RegKey(pm::names::kRegSubSelfTest) + L"\\" + UnlockName(u); }
+inline SelfTest ReadSelfTest(Unlock u, const std::wstring& key)
+{
+    SelfTest t; t.key = key;
+    HKEY k = nullptr;
+    const std::wstring path = SelfTestPath(u);
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return t;
+    t.stored = RegStr(k, L"Key");
+    if (t.stored == key) {
+        const std::wstring r = RegStr(k, L"Result");
+        t.known = r == L"pass" || r == L"fail";
+        t.passed = r == L"pass";
+        t.reason = RegStr(k, L"Reason");
+        t.when = RegStr(k, L"When");
+    }
+    RegCloseKey(k);
+    // migration (12-08): that reason was also written when two graphs of ONE process ran at once (not a crash); clear it once
+    if (t.known && !t.passed && t.reason == pm::unlock::kOldCrashReason &&
+        RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) {
+        for (const wchar_t* n : { L"Key", L"Result", L"Reason", L"When" }) RegDeleteValueW(k, n);
+        RegCloseKey(k);
+        t = SelfTest{}; t.key = key; t.retest = true;
+    }
+    return t;
+}
+// why a stored port self-test result is not used: it was made on this card and driver with another port version
+// (empty: nothing stored, it is this key's, or it is another card's / driver's, which needs no note)
+// (PortKeyOldVersion: the older port version a stored key `stored` (not `key`) names for this card and driver, in plain
+// words; empty for none / this key / another card or driver; shared with the port's RTX 30 record, dlssg_route.h)
+inline std::wstring PortKeyOldVersion(const std::wstring& stored, const std::wstring& key, const std::wstring& adapterKey)
+{
+    if (stored.empty() || stored == key) return {};
+    const std::wstring versioned = adapterKey + L":port ";
+    if (stored == adapterKey) return L"an older port version (before 0.4.3)";
+    if (stored.size() > versioned.size() && stored.compare(0, versioned.size(), versioned) == 0) return L"port version " + stored.substr(versioned.size());
+    return {};
+}
+inline std::wstring PortSelfTestDropWhy(const SelfTest& t, const std::wstring& adapterKey, const std::wstring& portVersion)
+{
+    if (t.known) return {};
+    const std::wstring old = PortKeyOldVersion(t.stored, t.key, adapterKey);
+    if (old.empty()) return {};
+    return L"the self-test result stored for this card and driver was made with " + old + L", not " + portVersion +
+           L": it is not reused, the self-test runs again";
+}
+inline bool WriteSelfTest(Unlock u, const std::wstring& key, bool passed, const std::wstring& reason)
+{
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, SelfTestPath(u).c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
+    SYSTEMTIME st; GetSystemTime(&st);
+    wchar_t when[32]; swprintf_s(when, L"%04u-%02u-%02uT%02u:%02u:%02uZ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    auto put = [&](const wchar_t* n, const std::wstring& v) { RegSetValueExW(k, n, 0, REG_SZ, reinterpret_cast<const BYTE*>(v.c_str()), DWORD((v.size() + 1) * sizeof(wchar_t))); };
+    put(L"Key", key); put(L"Result", passed ? L"pass" : L"fail"); put(L"Reason", reason); put(L"When", when);
+    RegCloseKey(k);
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------------ self-test crash guard
+// The community self-tests (DmlVfg, HelixFg, HlxFsr4, the DLSS-G port) run under one guard: SelfTest\<Name> "Running"
+// names the owner process (pm::unlock::FormatOwner) while a self-test runs; cleared when the result is recorded or the
+// last joined graph of the owner process closes. One owner per process per unlock: every graph of the process (quick
+// start + full graph, a seamless swap) joins the one test, so a second live graph is never read as a crash.
+inline std::wstring ReadRunning(Unlock u) { HKEY k = nullptr; std::wstring v; if (RegOpenKeyExW(HKEY_CURRENT_USER, SelfTestPath(u).c_str(), 0, KEY_READ, &k) == ERROR_SUCCESS) { v = RegStr(k, L"Running"); RegCloseKey(k); } return v; }
+inline void WriteRunning(Unlock u, const std::wstring& v)
+{
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, SelfTestPath(u).c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
+    if (v.empty()) RegDeleteValueW(k, L"Running");
+    else RegSetValueExW(k, L"Running", 0, REG_SZ, reinterpret_cast<const BYTE*>(v.c_str()), DWORD((v.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(k);
+}
+inline uint64_t ProcessStart(DWORD pid)   // creation time of a running process (0: not running or not readable)
+{
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return 0;
+    FILETIME c{}, e{}, k{}, us{}; DWORD code = 0;
+    const bool live = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE && GetProcessTimes(h, &c, &e, &k, &us);
+    CloseHandle(h);
+    return live ? (uint64_t(c.dwHighDateTime) << 32 | c.dwLowDateTime) : 0;
+}
+struct GuardProc { std::wstring key; int users = 0; bool own = false, done = false; };
+inline std::mutex gGuardMutex;
+inline GuardProc gGuard[size_t(Unlock::Count)];
+// a graph's open. Known: a result is stored (no test); Owner: this process runs the test now; Joined: a graph of this
+// process runs it; Waits: another live player process runs it (no own record); Crashed: the earlier test ended its player
+// process (the FAIL is recorded here). Owner / Joined / Waits must be closed with GuardClose.
+enum class GuardOpened { Known, Owner, Joined, Waits, Crashed };
+inline GuardOpened GuardOpen(Unlock u, const std::wstring& key, uint32_t* otherPid = nullptr)
+{
+    std::lock_guard lock(gGuardMutex);
+    GuardProc& p = gGuard[size_t(u)];
+    if (p.key != key) p = GuardProc{ key };
+    if (p.done || ReadSelfTest(u, key).known) { p.done = true; return GuardOpened::Known; }
+    if (p.own) { ++p.users; return GuardOpened::Joined; }
+    const pm::unlock::GuardOwner rec = pm::unlock::ParseOwner(ReadRunning(u));
+    if (otherPid) *otherPid = rec.pid;
+    switch (pm::unlock::DecideGuard(rec, key, rec.pid != 0 && ProcessStart(rec.pid) == rec.start)) {
+    case pm::unlock::GuardStep::Start: WriteRunning(u, pm::unlock::FormatOwner({ key, GetCurrentProcessId(), ProcessStart(GetCurrentProcessId()) })); p.own = true; ++p.users; return GuardOpened::Owner;
+    case pm::unlock::GuardStep::Wait: ++p.users; return GuardOpened::Waits;
+    default: break;
+    }
+    p.done = true;
+    WriteRunning(u, {});
+    WriteSelfTest(u, key, false, pm::unlock::kCrashReason);
+    return GuardOpened::Crashed;
+}
+// the process's result: written only by the owner process and only once per key (true: written)
+inline bool GuardRecord(Unlock u, const std::wstring& key, bool pass, const std::wstring& why)
+{
+    std::lock_guard lock(gGuardMutex);
+    GuardProc& p = gGuard[size_t(u)];
+    if (p.done || !p.own || p.key != key) return false;
+    p.done = true; p.own = false;
+    WriteRunning(u, {});
+    return !ReadSelfTest(u, key).known && WriteSelfTest(u, key, pass, why);
+}
+// a joined graph closes: the last one of the owner process before a result clears the guard (the next open tests again)
+inline void GuardClose(Unlock u, const std::wstring& key)
+{
+    std::lock_guard lock(gGuardMutex);
+    GuardProc& p = gGuard[size_t(u)];
+    if (p.key == key && --p.users == 0 && p.own && !p.done) { WriteRunning(u, {}); p.own = false; }
+}
+
+// ------------------------------------------------------------------------------------------------ the decision (pure)
+struct UnlockDecision {
+    bool on = false;            // use it now
+    bool runSelfTest = false;   // eligible, Auto, no result for this adapter + driver: run the self-test (then decide again)
+    std::wstring why;
+};
+// eligible: this GPU / driver / file set could run it (the hardware rule of the unlock); ineligibleWhy: why not
+inline UnlockDecision DecideUnlock(Unlock u, UnlockMode mode, bool eligible, const std::wstring& ineligibleWhy, const SelfTest& t,
+                                   bool defaultOnUntested = false, const std::wstring& modeSource = L"")
+{
+    UnlockDecision d;
+    const std::wstring name = UnlockName(u);
+    const std::wstring src = modeSource.empty() ? std::wstring() : L" (" + modeSource + L")";
+    if (mode == UnlockMode::Off) { d.why = name + L": off" + src; return d; }
+    if (!eligible) { d.why = name + L": not for this GPU (" + ineligibleWhy + L")"; return d; }
+    if (mode == UnlockMode::On) { d.on = true; d.why = name + L": forced on" + src + (t.known ? (t.passed ? L"; self-test passed" : L"; self-test FAILED: " + t.reason) : L"; no self-test result"); return d; }
+    if (t.known) {
+        d.on = t.passed;
+        d.why = name + (t.passed ? L": on, self-test passed" : L": off, self-test failed: " + t.reason) + (t.when.empty() ? L"" : L" (" + t.when + L")");
+        return d;
+    }
+    d.runSelfTest = true;
+    d.on = defaultOnUntested;
+    d.why = name + (defaultOnUntested ? L": on until the self-test has run on this GPU and driver" : L": off until the self-test has run on this GPU and driver");
+    return d;
+}
+
+// ------------------------------------------------------------------------------------------------ hardware rules
+// NVIDIA Turing without tensor cores: TU116 (GTX 1660 / 1660 Ti / 1660 SUPER / 1650 SUPER, some 1650) and TU117 (GTX 1650,
+// 1630, MX450/550 class). Both are compute capability 7.5, the ISA RTX VSR's shipped sm_75 kernels are built for. PCI
+// device IDs (public PCI ID database, pci-ids.ucw.cz, vendor 10de): schema/gpu.json chips, the one table Setup reads too.
+inline bool IsChip(uint32_t vendor, uint32_t device, std::wstring_view chip) { const auto* c = pm::ChipOf(vendor, device); return c && chip == c->name; }
+inline bool IsTu116(uint32_t vendor, uint32_t device) { return IsChip(vendor, device, L"TU116"); }
+inline bool IsTu117(uint32_t vendor, uint32_t device) { return IsChip(vendor, device, L"TU117"); }
+// The community DLSS-G port's unlock on this GPU (schema/gpu.json dlssgPort: its chip's row, else its family's; Setup reads the
+// same): TuringDlssg (RTX 20 / GTX 16: the port is the only DLSS-G), AmpereDlssg (RTX 30: next to DlssgTransfusion,
+// ChooseDlssgRoute), Count = the port does not serve this GPU
+inline Unlock DlssgPortUnlock(uint32_t vendor, uint32_t device, uint32_t family)
+{
+    const auto* c = pm::ChipOf(vendor, device);
+    const std::wstring_view n = c && *c->dlssgPort ? c->dlssgPort : pm::FamilyRow(family).dlssgPort;
+    for (int u = 0; u < int(Unlock::Count) && !n.empty(); ++u) if (n == UnlockName(Unlock(u))) return Unlock(u);
+    return Unlock::Count;
+}
+// GTX 16 by name when the device ID table misses a variant (laptop / OEM IDs)
+inline bool IsGtx16Name(const std::wstring& name)
+{
+    std::wstring a = name; for (auto& c : a) c = wchar_t(towupper(c));
+    return a.find(L"GTX 16") != std::wstring::npos || a.find(L"GTX16") != std::wstring::npos || a.find(L"MX450") != std::wstring::npos || a.find(L"MX550") != std::wstring::npos;
+}
+inline bool IsGtx16(uint32_t vendor, uint32_t device, const std::wstring& name)
+{
+    return vendor == 0x10DE && (IsTu116(vendor, device) || IsTu117(vendor, device) || IsGtx16Name(name));
+}
+// NVIDIA's optical-flow accelerator (NVOFA): every Turing except TU117, and later; not Pascal (OF SDK documentation).
+inline bool HasNvofa(uint32_t vendor, uint32_t device, bool rtx, const std::wstring& name)
+{
+    if (vendor != 0x10DE) return false;
+    if (rtx) return true;
+    if (IsTu117(vendor, device)) return false;
+    if (IsTu116(vendor, device)) return true;
+    std::wstring a = name; for (auto& c : a) c = wchar_t(towupper(c));
+    return a.find(L"GTX 1660") != std::wstring::npos || a.find(L"1650 SUPER") != std::wstring::npos;
+}
+// AMD RDNA3 / RDNA4 (ZLUDA route for RTX VSR / RTX Video HDR; schema/gpu.json zludaVsr); RDNA2 has no WMMA (slow) and is not eligible by default
+inline bool ZludaEligibleFamily(uint32_t pushcoreFamily) { return pm::FamilyRow(pushcoreFamily).zludaVsr; }
+
+} // namespace pmu
