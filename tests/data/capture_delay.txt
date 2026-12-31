@@ -1,0 +1,23 @@
+# Capture mode's part in a player's own mpv.conf (audio-delay=+0.080, 80 ms), one rule in two languages: routes/capture/src/cap_core.cpp (capture_test)
+# and scripts/pushmpc-capture.ps1 (tests/unit/capture_delay_test.ps1).
+# <what> | <the file before> | <while capture mode runs> | <the file after>: the second makes the third (again and again the same), the third the fourth.
+# "-" before: the third is what the user or an earlier version made of it, and only goes the way back.
+# \n \r line ends, \s a blank, \B the mark of UTF-8, @ the whole part, ~ one of an earlier version, { its beginning alone, } its end alone; the part's own line ends are \r\n where the row has one
+no file, or an empty one                | | @ |
+at the end, with a line end             | volume=40\n | volume=40\n@\n | volume=40\n
+the last line has no end                | volume=40 | volume=40\n@ | volume=40
+Windows line ends                       | volume=40\r\nmute=no\r\n | volume=40\r\nmute=no\r\n@\r\n | volume=40\r\nmute=no\r\n
+Windows line ends, the last has none    | volume=40\r\nmute=no | volume=40\r\nmute=no\r\n@ | volume=40\r\nmute=no
+ahead of the first profile              | volume=40\n[film]\nmute=yes\n[tv]\nmute=no\n | volume=40\n@\n[film]\nmute=yes\n[tv]\nmute=no\n | volume=40\n[film]\nmute=yes\n[tv]\nmute=no\n
+a profile behind blanks, no last end    | volume=40\n\s\s[film]\nmute=yes | volume=40\n@\n\s\s[film]\nmute=yes | volume=40\n\s\s[film]\nmute=yes
+the file begins with a profile          | [film]\nmute=yes\n | @\n[film]\nmute=yes\n | [film]\nmute=yes\n
+the same behind the mark of UTF-8       | \B[film]\nmute=yes\n | \B@\n[film]\nmute=yes\n | \B[film]\nmute=yes\n
+a bracket inside a value is no profile  | vf=lavfi=[null]\n#[x]\n | vf=lavfi=[null]\n#[x]\n@\n | vf=lavfi=[null]\n#[x]\n
+blank lines at the end                  | volume=40\n\n\n | volume=40\n\n\n@\n | volume=40\n\n\n
+the user wrote behind it                | - | volume=40\n@\n\nmute=yes\n | volume=40\n\nmute=yes\n
+the user wrote behind one without an end | - | volume=40\n@\nmute=yes | volume=40\nmute=yes
+an earlier version's, behind a profile  | - | [film]\r\nmute=yes\r\n~\r\n | [film]\r\nmute=yes\r\n
+two of them                             | - | volume=40\n~\nmute=yes\n@\n | volume=40\nmute=yes\n
+a beginning alone stays                 | - | volume=40\n{\nmute=yes\n | volume=40\n{\nmute=yes\n
+an end alone stays                      | - | volume=40\n}\nmute=yes\n | volume=40\n}\nmute=yes\n
+nothing of the user's between a beginning alone and a whole one goes | - | {\nmute=yes\n@\nvolume=40\n | {\nmute=yes\nvolume=40\n

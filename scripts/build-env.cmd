@@ -4,33 +4,40 @@ rem it sets the caller's environment.
 rem   - Visual Studio's x64 build environment. vcvars64.bat takes 1-2 s, so its result is kept in
 rem     %TEMP%\pushmpc-vsenv-x64.txt and reused while that Visual Studio's default toolset is unchanged. Skipped when
 rem     the shell already is an x64 Visual Studio prompt.
-rem   - CMake and Ninja from Visual Studio on PATH.
-rem   - A compiler cache when one is installed (ccache, or sccache). PUSHMPC_LAUNCHER then holds the CMake options for it
+rem   - CMake and Ninja from Visual Studio on PATH; PUSHMPC_CMAKE (a folder, set by the cloud jobs) = that CMake before it.
+rem   - A compiler cache when one is installed (ccache; sccache refuses /d2NoLUR and names another checkout's headers). PUSHMPC_LAUNCHER then holds the CMake options for it
 rem     (an empty launcher without one, so a tree configured with a cache before still builds when it is gone).
 rem   - PUSHMPC_PARALLEL: "--parallel N -- [ninja options]" for cmake --build (N = PUSHMPC_JOBS when set, else the
 rem     number of logical processors; ninja's load limit -l PUSHMPC_LOAD when set). It ends with "--": a script may
 rem     add more ninja options after it.
 rem Options (environment):
 rem   PUSHMPC_VS              Visual Studio folder (default: the newest with C++, found by vswhere)
-rem   PUSHMPC_COMPILER_CACHE  path of ccache.exe or sccache.exe, or "off" (default: ccache, then sccache, from PATH,
+rem   PUSHMPC_COMPILER_CACHE  path of ccache.exe, or "off" (default: ccache from PATH,
 rem                           then PUSHMPC_DEPS\ccache-*\ccache.exe)
 rem   PUSHMPC_JOBS            parallel compile jobs
 rem   PUSHMPC_LOAD            ninja starts no new job while the system load is above this (two builds at once
 rem                           throttle each other instead of overloading the machine)
 rem   PUSHMPC_BUILD_ENV       a .cmd with your own settings, called first (default: pushmpc-build-env.cmd next to the
 rem                           repository folder or inside it, when there is one; it is never committed)
-rem   PUSHMPC_CCACHE_BASEDIR  ccache's base_dir for every build (default: the repository for the filter, updater,
-rem                           installer and plugin; the folder holding the build tree for build-pushmpc.cmd), so
-rem                           checkouts with the same layout share cache hits
-rem   CCACHE_DIR, CCACHE_MAXSIZE  ccache's own settings (CCACHE_NOHASHDIR defaults to true here: the debug info's
-rem                           build folder does not split the cache between checkouts)
+rem   PUSHMPC_DEPS            the dependencies folder: required (set it there), on CI only it defaults to <repo>\deps,
+rem                           so a checkout never gets SDKs fetched into it by accident
+rem   PUSHMPC_CCACHE_BASEDIR  ccache's base_dir for every build (default: the repository, which holds the build trees too),
+rem                           so checkouts share cache hits
+rem   CCACHE_DIR, CCACHE_MAXSIZE  ccache's own settings: one build of every component takes about 0.6 GB of its 5 GB; more
+rem                           room keeps more branches. Three are set here: CCACHE_NODIRECT (a cache that skips the
+rem                           preprocessor does not see a new header in front of an old one: only the entry that says so
+rem                           by scripts\header-names.ps1 turns it on, build-pushmpc.cmd), CCACHE_NOHASHDIR (the
+rem                           build folder does not split the cache) and CCACHE_IGNOREOPTIONS for /pathmap, which names the
+rem                           checkout in order that no object does (cmake\msvc-loop-guard.cmake)
+rem   ZIG_GLOBAL_CACHE_DIR    zig's runtime libraries, built once for all build trees (default: in each vlcplugin tree)
 for %%i in ("%~dp0..") do set "PUSHMPC_REPO=%%~fi"
 for %%i in ("%PUSHMPC_REPO%\..") do set "PUSHMPC_REPO_PARENT=%%~fi"
 if defined PUSHMPC_BUILD_ENV (call "%PUSHMPC_BUILD_ENV%" || exit /b 1) else (
   if exist "%PUSHMPC_REPO_PARENT%\pushmpc-build-env.cmd" call "%PUSHMPC_REPO_PARENT%\pushmpc-build-env.cmd"
   if exist "%PUSHMPC_REPO%\pushmpc-build-env.cmd" call "%PUSHMPC_REPO%\pushmpc-build-env.cmd"
 )
-if not defined PUSHMPC_DEPS set "PUSHMPC_DEPS=%PUSHMPC_REPO%\deps"
+if not defined PUSHMPC_DEPS if defined CI set "PUSHMPC_DEPS=%PUSHMPC_REPO%\deps"
+if not defined PUSHMPC_DEPS (echo build-env: PUSHMPC_DEPS is not set ^(set it in pushmpc-build-env.cmd beside the repository^) & exit /b 1)
 
 rem ---- Visual Studio
 if /i "%VSCMD_ARG_TGT_ARCH%"=="x64" if exist "%VCToolsInstallDir%bin\Hostx64\x64\cl.exe" goto :vs_ready
@@ -64,17 +71,20 @@ for /f "usebackq tokens=1* delims==" %%a in ("%PUSHMPC_VSENV%") do (
 :vs_ready
 if not defined PUSHMPC_VS set "PUSHMPC_VS=%VSINSTALLDIR:~0,-1%"
 set "PATH=%PUSHMPC_VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;%PUSHMPC_VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja;%PATH%"
+if defined PUSHMPC_CMAKE set "PATH=%PUSHMPC_CMAKE%;%PATH%"
 
 rem ---- compiler cache
 set "PUSHMPC_LAUNCHER=-DCMAKE_C_COMPILER_LAUNCHER= -DCMAKE_CXX_COMPILER_LAUNCHER="
 if /i "%PUSHMPC_COMPILER_CACHE%"=="off" goto :jobs
-if not defined PUSHMPC_COMPILER_CACHE for %%i in (ccache.exe sccache.exe) do if not defined PUSHMPC_COMPILER_CACHE if not "%%~$PATH:i"=="" set "PUSHMPC_COMPILER_CACHE=%%~$PATH:i"
+if not defined PUSHMPC_COMPILER_CACHE for %%i in (ccache.exe) do if not "%%~$PATH:i"=="" set "PUSHMPC_COMPILER_CACHE=%%~$PATH:i"
 if not defined PUSHMPC_COMPILER_CACHE for /d %%d in ("%PUSHMPC_DEPS%\ccache-*") do if exist "%%~fd\ccache.exe" set "PUSHMPC_COMPILER_CACHE=%%~fd\ccache.exe"
 if not defined PUSHMPC_COMPILER_CACHE goto :jobs
 if not exist "%PUSHMPC_COMPILER_CACHE%" (echo build-env: PUSHMPC_COMPILER_CACHE=%PUSHMPC_COMPILER_CACHE% does not exist: building without a compiler cache & set PUSHMPC_COMPILER_CACHE=& goto :jobs)
 set "PUSHMPC_LAUNCHER=-DCMAKE_C_COMPILER_LAUNCHER=%PUSHMPC_COMPILER_CACHE:\=/% -DCMAKE_CXX_COMPILER_LAUNCHER=%PUSHMPC_COMPILER_CACHE:\=/%"
 if defined PUSHMPC_CCACHE_BASEDIR (set "CCACHE_BASEDIR=%PUSHMPC_CCACHE_BASEDIR%") else set "CCACHE_BASEDIR=%PUSHMPC_REPO%"
 if not defined CCACHE_HASHDIR if not defined CCACHE_NOHASHDIR set CCACHE_NOHASHDIR=true
+if not defined CCACHE_IGNOREOPTIONS set "CCACHE_IGNOREOPTIONS=/pathmap:*"
+set CCACHE_NODIRECT=1
 :jobs
 set "PUSHMPC_PARALLEL=--parallel %NUMBER_OF_PROCESSORS% --"
 if defined PUSHMPC_JOBS set "PUSHMPC_PARALLEL=--parallel %PUSHMPC_JOBS% --"
