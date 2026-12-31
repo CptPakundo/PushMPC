@@ -181,10 +181,6 @@ def _resize_to(g, x, hw, mode="linear"):
     return g.op("Resize", [x, "", "", g.op("Concat", [c, hw], axis=0)], mode=mode, coordinate_transformation_mode="half_pixel")
 
 
-def _scale_hw(g, x, s):
-    return g.op("Mul", [_hw(g, x), g.i64([s, s])])
-
-
 # ---------------------------------------------------------------------------------------------------------------
 # wrappers
 
@@ -239,7 +235,7 @@ def _code(g, x, mx, name):
 # The RGBA8 wrappers keep uint8 at the graph's edges only: one Cast right after in_rgba, one Cast that writes out_rgba.
 # TensorRT(-RTX) takes uint8 only as network I/O ("does not support UINT8 types for intermediate tensors"), so any
 # other uint8 node (a Slice, Transpose or Pad on the bytes) splits the graph and sends that part to the CPU EP, with
-# a device <-> host copy of the picture each way. check_wrapper() enforces this.
+# a device <-> host copy of the picture each way. check_graph() enforces this.
 def _rgba_in(g):
     g.inputs.append(helper.make_tensor_value_info("in_rgba", TensorProto.UINT8, [1, "pmml_h", "pmml_ipw", 4]))
     x = g.op("Cast", ["in_rgba"], to=F32)
@@ -302,9 +298,9 @@ def _rgba_out(g, rgb):
     g.outputs.append(helper.make_tensor_value_info("out_rgba", TensorProto.UINT8, [1, "pmml_oh", "pmml_opw", 4]))
 
 
-def check_wrapper(m):
-    """The rules the wrappers keep for TensorRT-RTX / DirectML (no GPU needed; write_wrappers runs it): no Resize in
-    cubic mode, no 16-bit integer tensors anywhere (TensorRT-RTX refuses them even as I/O), and uint8 only at the edges
+def check_graph(m):
+    """The rules every graph around a model keeps for TensorRT-RTX / DirectML (no GPU needed; write_wrappers and
+    make_graphs.py run it on each graph they write): no Resize in cubic mode, no 16-bit integer tensors anywhere (TensorRT-RTX refuses them even as I/O), and uint8 only at the edges
     (a graph input read by Casts only, a graph output written by a Cast)."""
     gr = m.graph
     for v in list(gr.input) + list(gr.output):
@@ -509,7 +505,7 @@ def write_wrappers(out: Path):
     for kind in ("luma", "rgb"):
         for fmt in ("yuv", "rgba8"):
             for name, make in ((f"sr_in_{kind}-{fmt}.onnx", sr_in), (f"sr_out_{kind}-{fmt}.onnx", sr_out)):
-                onnx.save(check_wrapper(make(kind, fmt)), str(out / name))
+                onnx.save(check_graph(make(kind, fmt)), str(out / name))
                 print(f"wrote {out / name}")
 
 
