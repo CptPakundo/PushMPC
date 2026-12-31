@@ -1,0 +1,17 @@
+# core.yml's output in <workspace>\core-out, for every job that takes the core: the artifact when this run built it, else
+# the cache entry of the run that did (the same inputs). Expects the repository at <workspace>\repo; the calling job runs
+# on `!cancelled() && needs.core.result == 'success'` (core.yml skips its build job when the cache has the output).
+name: core-out
+description: The Windows core build's output, from this run or from the cache
+inputs:
+  built: { description: "core.yml's output built", required: true }
+  key: { description: "core.yml's output key", required: true }
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      if: inputs.built == 'true'
+      with: { name: core-build, path: '${{ github.workspace }}/core-out' }
+    - uses: actions/cache/restore@v4
+      if: inputs.built != 'true'
+      with: { path: core-out, key: '${{ inputs.key }}', enableCrossOsArchive: true, fail-on-cache-miss: true }
