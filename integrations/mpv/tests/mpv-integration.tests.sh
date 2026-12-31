@@ -100,14 +100,14 @@ printf 'hwdec=vaapi-copy\n' > "$HOME/c2.conf"
 run install --conf "$HOME/c2.conf"
 check "no conflict: hwdec=vaapi-copy" hasnot warning "$out"
 
-# shaders: the ArtCNN set next to pushmpc.vpy, picked by GPU vendor
+# shaders: the ArtCNN set next to pushmpc.vpy, picked by GPU vendor (in a shell of its own: bash 3.2 as sh keeps an assignment in front of a function call)
 fresh
 mkdir -p "$HOME/sv/shaders"; for m in C4F16 C4F32; do printf '//!HOOK LUMA\n' > "$HOME/sv/shaders/ArtCNN_${m}_fragment.glsl"; done
-PUSHMPC_GPU_VENDOR=amd run install --script "$HOME/sv/pushmpc.vpy" --conf "$HOME/s1.conf"
+(export PUSHMPC_GPU_VENDOR=amd; run install --script "$HOME/sv/pushmpc.vpy" --conf "$HOME/s1.conf")
 check "shaders: AMD -> C4F32, always" same "$(grep -c "pushmpc-shaders=$HOME/sv/shaders/ArtCNN_C4F32_fragment.glsl\|pushmpc-shaders-when=always" "$HOME/s1.conf")" 2
-PUSHMPC_GPU_VENDOR=intel run install --script "$HOME/sv/pushmpc.vpy" --conf "$HOME/s2.conf"
+(export PUSHMPC_GPU_VENDOR=intel; run install --script "$HOME/sv/pushmpc.vpy" --conf "$HOME/s2.conf")
 check "shaders: Intel -> C4F16" has "ArtCNN_C4F16_fragment.glsl" "$HOME/s2.conf"
-PUSHMPC_GPU_VENDOR=nvidia run install --script "$HOME/sv/pushmpc.vpy" --conf "$HOME/s3.conf"
+(export PUSHMPC_GPU_VENDOR=nvidia; run install --script "$HOME/sv/pushmpc.vpy" --conf "$HOME/s3.conf")
 check "shaders: NVIDIA -> fallback" has "pushmpc-shaders-when=fallback" "$HOME/s3.conf"
 run install --script "$HOME/nosh/pushmpc.vpy" --conf "$HOME/s4.conf"
 check "shaders: none installed -> no shader lines" hasnot "pushmpc-shaders" "$HOME/s4.conf"
@@ -147,6 +147,21 @@ mkdir -p "$XDG_CONFIG_HOME"
 run install
 check "XDG_CONFIG_HOME honoured" test -f "$HOME/xdg/mpv/mpv.conf"
 unset XDG_CONFIG_HOME
+
+# 10. an uninstall that cannot finish leaves the file and its backup, says so, and the next one does it; a link stays one, and the rights stay
+long=$(printf '%2000s' x | tr ' ' y); l=0; while [ $l -lt 12 ]; do long=$long$(printf '%2000s' x | tr ' ' y); l=$((l + 1)); done
+for was in backup absent changed; do for how in full fails; do
+    fresh; mkdir -p "$HOME/.config/mpv" "$HOME/bin"; [ $was = absent ] || printf '# %s\n' "$long" > "$conf"
+    run install; [ $was = backup ] || printf '# %s\nvolume=1\n' "$long" >> "$conf"
+    stood=$(cksum "$conf"*)
+    if [ $how = full ]; then (trap '' XFSZ; ulimit -f 16; run uninstall)
+    else printf '#!/bin/sh\nexit 1\n' > "$HOME/bin/tail"; chmod +x "$HOME/bin/tail"; (PATH=$HOME/bin:$PATH; run uninstall); fi
+    check "$how, $was: it does not say that it is done" test $? != 0; check "$how, $was: the file and its backup stay" same "$(cksum "$conf"*)" "$stood"; check "$how, $was: said" has 'run this again' "$out"
+    run uninstall; check "$how, $was: the next one does it" hasnot PushMPC "$conf"; check "$how, $was: and all of the user's is there" same "$(grep -c "^# $long" "$conf")" "$([ $was = changed ] && echo 2 || echo 1)"
+done; done
+fresh; mkdir -p "$HOME/.config/mpv" "$HOME/dots"; printf 'volume=70\n' > "$HOME/dots/mpv.conf"; chmod 600 "$HOME/dots/mpv.conf"; ln -s "$HOME/dots/mpv.conf" "$conf"
+run install; check "link: the block is in the linked file" has 'PushMPC managed' "$HOME/dots/mpv.conf"; check "link: its rights" same "$(ls -l "$HOME/dots/mpv.conf" | cut -c1-10)" -rw-------
+run uninstall; check "link: still one, its file as it was" same "$(test -L "$conf" && cat "$HOME/dots/mpv.conf")" 'volume=70'
 
 # 9. players and notes
 fresh

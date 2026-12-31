@@ -24,18 +24,29 @@ here=$(cd "$(dirname "$0")" && pwd)
 data=${XDG_DATA_HOME:-}; case $data in /*) ;; *) data=$HOME/.local/share ;; esac
 state=${XDG_STATE_HOME:-}; case $state in /*) ;; *) state=$HOME/.local/state ;; esac
 apps=$data/applications
-if [ "$os" = Darwin ]; then logdir=$HOME/Library/Logs/PushMPC; else logdir=$state/pushmpc/logs; fi
-run=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}
-pidfile=$run/pushmpc-capture-$(id -u).pid
 
 say() { printf '%s\n' "$*"; }
 have() { command -v "$1" >/dev/null 2>&1; }
+# this user's capture hosts that run now, a pid a line: by the program's name, never by a number kept from before. A name is known to 15 characters,
+# so this script, started by its own name, looks the same: its command line tells them apart
+running() {
+    pgrep -x -u "$(id -u)" pushmpc-capture 2>/dev/null | while IFS= read -r p; do
+        case $(ps -o args= -p "$p" 2>/dev/null) in ''|*pushmpc-capture.sh*) ;; *) printf '%s\n' "$p" ;; esac
+    done
+}
+
+# the names table: next to this script (installed), else the repo's scripts folder
+names=$here/pm_names.sh; [ -f "$names" ] || names=$here/../../scripts/pm_names.sh
+[ -f "$names" ] || { say "pm_names.sh is missing next to $0 (and no repo scripts folder): run the Setup again" >&2; exit 1; }
+. "$names"
+pm=$data/${PM_kDataRootLinux#\~/.local/share/}   # the data root: the table's ~/.local/share is the XDG data home
+if [ "$os" = Darwin ]; then logdir=$HOME/${PM_kLogRootMac#\~/}; else logdir=$state/${PM_kStateRootLinux#\~/.local/state/}/logs; fi
 
 # the capture host: next to this script, the installed copy, or on PATH. macOS: Homebrew's pushmpc-capture (it starts
 # the "PushMPC Capture" app, which holds the Screen Recording permission)
 capbin() {
     if [ "$os" = Darwin ]; then command -v pushmpc-capture 2>/dev/null && return 0; fi
-    for b in "$here/pushmpc-capture" "$data/pushmpc/capture/pushmpc-capture"; do
+    for b in "$here/pushmpc-capture" "$pm/capture/pushmpc-capture"; do
         [ -x "$b" ] && { printf '%s\n' "$b"; return 0; }
     done
     command -v pushmpc-capture 2>/dev/null && return 0
@@ -95,6 +106,16 @@ player_conf() {
     return 1
 }
 
+# the lip sync part that a capture mode which could not end properly left in a player's mpv.conf goes, wherever it is; while one runs it is that one's.
+# What the part is, and how it goes out, is the capture host's business (cap_core.h AudioDelay)
+drop_delay() {
+    bin=$(capbin) && [ -z "$(running)" ] || return 0
+    players | cut -d'|' -f5 | tr ' ' '\n' | sed "s|^~|$HOME|" | while IFS= read -r f; do
+        [ -f "$f" ] && grep -q '^# >>> PushMPC capture mode' "$f" && "$bin" --audio-off "$f"
+    done
+    return 0
+}
+
 # the window name to look for (macOS: the app's name)
 player_match() {
     m=$(field "$1" 2)
@@ -105,12 +126,11 @@ player_match() {
 start_capture() {   # <player key or name> [capture options...]
     p=$1; shift
     bin=$(capbin) || { say "pushmpc-capture is not installed (run PushMPC's setup again)"; return 1; }
-    mkdir -p "$logdir"
+    mkdir -p "$logdir"; drop_delay
     set -- --player "$(player_match "$p")" --log "$logdir/capture.log" "$@"
     conf=$(player_conf "$p") && set -- "$@" --audio-conf "$conf"
     "$bin" "$@" &
     cpid=$!
-    printf '%s\n' "$cpid" > "$pidfile"
     say "capture mode started for $p (pid $cpid; stop it with: sh $0 stop)"
 }
 
@@ -118,6 +138,7 @@ start_capture() {   # <player key or name> [capture options...]
 launch() {
     p=$1; shift
     cmd=$(player_cmd "$p") || { say "$p was not found on this computer"; return 1; }
+    drop_delay   # before the player reads it
     say "starting $p"
     if [ "$os" = Darwin ]; then open -W -a "$cmd" --args "$@" &
     else
@@ -136,14 +157,14 @@ launch() {
     start_capture "$p"
     # the player ends: capture mode ends too (it also ends by itself when the window closes)
     wait "$ppid_" 2>/dev/null
-    [ -n "${cpid:-}" ] && kill "$cpid" 2>/dev/null
-    rm -f "$pidfile"
+    if running | grep -qx "${cpid:-none}"; then kill "$cpid" 2>/dev/null; fi
 }
 
 stop() {
-    if [ -f "$pidfile" ]; then kill "$(cat "$pidfile")" 2>/dev/null && say "capture mode stopped"; rm -f "$pidfile"
-    elif pkill -x pushmpc-capture 2>/dev/null; then say "capture mode stopped"
-    else say "capture mode is not running"; fi
+    pids=$(running)
+    # shellcheck disable=SC2086  # one word a pid
+    if [ -n "$pids" ] && kill $pids 2>/dev/null; then say "capture mode stopped"   # it takes its part out of the mpv.conf itself
+    else drop_delay; say "capture mode is not running"; fi
 }
 
 desktop_file() { printf '%s/pushmpc-capture-%s.desktop\n' "$apps" "$1"; }
@@ -151,9 +172,9 @@ enable_entry() {
     p=$1
     [ "$os" = Darwin ] && { say "macOS: start it with: sh $0 launch $p (or start, with the player open)"; return 0; }
     player_cmd "$p" >/dev/null || { say "$p was not found on this computer"; return 1; }
-    mkdir -p "$apps" "$data/pushmpc/capture"
-    # a stable copy of this script (the download folder may go away)
-    [ "$here/pushmpc-capture.sh" = "$data/pushmpc/capture/pushmpc-capture.sh" ] || cp "$0" "$data/pushmpc/capture/pushmpc-capture.sh"
+    mkdir -p "$apps" "$pm/capture"
+    # a stable copy of this script and the names table it reads (the download folder may go away)
+    [ "$here/pushmpc-capture.sh" = "$pm/capture/pushmpc-capture.sh" ] || { cp "$0" "$pm/capture/pushmpc-capture.sh"; cp "$names" "$pm/capture/pm_names.sh"; }
     name=$(printf '%s' "$p" | awk '{ print toupper(substr($0, 1, 1)) substr($0, 2) }')
     icon=$(field "$p" 3 | tr ' ' '\n' | sed -n 's/^flatpak://p' | head -n 1)
     cat > "$(desktop_file "$p")" <<EOF
@@ -161,7 +182,7 @@ enable_entry() {
 Type=Application
 Name=$name with PushMPC
 Comment=$name with smoother motion (PushMPC capture mode)
-Exec=sh "$data/pushmpc/capture/pushmpc-capture.sh" launch $p %U
+Exec=sh "$pm/capture/pushmpc-capture.sh" launch $p %U
 Icon=${icon:-video-x-generic}
 Categories=AudioVideo;Video;Player;
 Terminal=false
@@ -169,13 +190,14 @@ EOF
     say "menu entry: $name with PushMPC"
 }
 disable_entry() {
+    drop_delay
     if [ "$1" = --all ]; then rm -f "$apps"/pushmpc-capture-*.desktop; say "all capture-mode menu entries removed"
     else rm -f "$(desktop_file "$1")"; say "menu entry for $1 removed"; fi
 }
 
 status() {
     if b=$(capbin); then say "pushmpc-capture: $b"; else say "pushmpc-capture: not installed"; fi
-    if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then say "running (pid $(cat "$pidfile"))"; else say "not running"; fi
+    pids=$(running | tr '\n' ' '); if [ -n "$pids" ]; then say "running (pid ${pids% })"; else say "not running"; fi
     for f in "$apps"/pushmpc-capture-*.desktop; do [ -f "$f" ] && say "menu entry: $(sed -n 's/^Name=//p' "$f")"; done
     found=''
     for k in $(players | cut -d'|' -f1); do player_cmd "$k" >/dev/null && found="$found${found:+, }$k"; done

@@ -32,11 +32,11 @@
   </div>
   <div class="row">
     <label><input type="checkbox" data-pref-key="framegen" data-type="bool"> Frame generation and super resolution (PushMPC engine inside IINA)</label>
-    <p class="help">Needs PushMPC from Homebrew (brew install pushmpc), which installs the pushmpc-iina bridge: Apple's VideoToolbox interpolation and super resolution (or ArtCNN on Metal) run inside IINA's own player, without changing IINA.app. Off, or when the bridge is not installed: the shader and smooth-motion settings below apply.</p>
+    <p class="help">Needs one of Apple's chips and PushMPC from Homebrew (brew install pushmpc), which installs the pushmpc-iina bridge: Apple's VideoToolbox interpolation and super resolution (or ArtCNN on Metal) run inside IINA's own player, without changing IINA.app. Off, or when the bridge is not installed: the shader and smooth-motion settings below apply.</p>
   </div>
   <div class="row">
     <label><input type="checkbox" data-pref-key="motion" data-type="bool"> Smooth motion (video-sync=display-resample + interpolation)</label>
-    <p class="help">Shows every frame for its exact share of display refreshes: no judder on 60, 120 or ProMotion displays. Real frame generation needs the PushMPC filter in mpv (brew install pushmpc).</p>
+    <p class="help">Shows every frame for its exact share of display refreshes: no judder on 60, 120 or ProMotion displays. Real frame generation needs one of Apple's chips and the PushMPC filter in mpv (brew install pushmpc).</p>
   </div>
   <div class="row">
     <label class="title" for="tscale">Frame blending filter</label>

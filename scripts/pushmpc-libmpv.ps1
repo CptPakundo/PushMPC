@@ -13,13 +13,16 @@
 
     pushmpc-libmpv.ps1 status                 players found, swapped or not
     pushmpc-libmpv.ps1 apply   [-Players ...] swap where the self-test passes (asks for administrator permission once
-                                              when a player lives in Program Files); registers the logon check
-    pushmpc-libmpv.ps1 check                  at logon: a player update put its own library back: swap again
-    pushmpc-libmpv.ps1 restore                every player's own library back, the logon check removed
+                                              when a player lives in Program Files)
+    pushmpc-libmpv.ps1 check                  when a PushMPC player starts (pushmpc-install.ps1 recheck): a player update
+                                              put its own library back: swap again (a UAC prompt only when one of those
+                                              players lives in Program Files)
+    pushmpc-libmpv.ps1 restore                every player's own library back
   -InstallDir: PushMPC's folder (PushMPC's mpv in <InstallDir>\mpv-native). -Root: a fake root for tests (Program
   Files, AppData under it). -Players: names to limit to (mpv.net, MPC-QT, Jellyfin Desktop, Jellyfin Media Player,
-  Stremio). -NoTask: no logon task. -DryRun, -Machine as in pushmpc-install.ps1. Exit 0 = done (a player not swapped is
-  reported, not an error). Works with Windows PowerShell 5.1 and PowerShell 7.
+  Stremio). -NoTask: leave the old logon task of earlier builds alone (tests). -DryRun, -Machine as in
+  pushmpc-install.ps1. Exit 0 = done (a player not swapped is reported, not an error). Works with Windows PowerShell 5.1
+  and PowerShell 7.
 #>
 [CmdletBinding()]
 param(
@@ -48,11 +51,7 @@ $MpvDir = Join-Path $InstallDir 'mpv-native'
 $OurLib = Join-Path $MpvDir 'libmpv-2.dll'
 $Forwarder = Join-Path $MpvDir 'pushmpc-libmpv-forward.dll'
 
-function M([string]$t) { [Console]::Out.WriteLine("@@$t"); [Console]::Out.Flush() }
-function Info([string]$t) { if ($Machine) { M "info|$t" } else { Write-Host "    $t" }; if ($ResultFile) { Add-Content -LiteralPath $ResultFile -Value "info|$t" } }
-function Warn([string]$t) { if ($Machine) { M "warn|$t" } else { Write-Host "    $t" -ForegroundColor Yellow }; if ($ResultFile) { Add-Content -LiteralPath $ResultFile -Value "warn|$t" } }
-function Get-Sha256([string]$p) { if (Test-Path -LiteralPath $p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToUpperInvariant() } else { '' } }
-function Test-Admin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
+. (Join-Path $PSScriptRoot 'pm_child.ps1')   # M, Info, Warn, Test-Admin, Unregister-Check, Test-RecentDecline, Get-Sha256, Get-PlayerLibrary, Copy-Over
 
 # ---------------------------------------------------------------------------------------------------- the self-test
 # In a child process (selftest action): the player's folder as it is now (forwarder in place), its libmpv loaded the
@@ -159,7 +158,7 @@ $Known = @(
     @{ Name = 'MPC-QT'; Exe = 'mpc-qt.exe'; Proc = 'mpc-qt'; Dirs = { param($r) "$($r.PF)\mpc-qt", "$($r.LAD)\Programs\mpc-qt", "$($r.PF86)\mpc-qt", "$($r.UP)\scoop\apps\mpc-qt\current" } },
     @{ Name = 'Jellyfin Desktop'; Exe = 'Jellyfin Desktop.exe'; Proc = 'Jellyfin Desktop'; Dirs = { param($r) "$($r.PF)\Jellyfin Desktop", "$($r.LAD)\Programs\Jellyfin Desktop", "$($r.UP)\scoop\apps\jellyfin-desktop\current" } },
     @{ Name = 'Jellyfin Media Player'; Exe = 'JellyfinMediaPlayer.exe'; Proc = 'JellyfinMediaPlayer'; Dirs = { param($r) "$($r.PF)\Jellyfin Media Player", "$($r.LAD)\Programs\Jellyfin Media Player", "$($r.UP)\scoop\apps\jellyfin-media-player\current" } },
-    @{ Name = 'Stremio'; Exe = 'stremio-shell-ng.exe'; Proc = 'stremio-shell-ng'; Dirs = { param($r) "$($r.LAD)\Programs\Stremio", "$($r.LAD)\Programs\LNV\Stremio-5", "$($r.PF)\Stremio" } }
+    @{ Name = 'Stremio'; Exe = 'stremio-shell-ng.exe'; Proc = 'stremio-shell-ng'; Dirs = { param($r) "$($r.LAD)\Programs\Stremio", "$($r.LAD)\Programs\LNV\Stremio-5", "$($r.PF)\Stremio" }; More = 'script-opts-append=pushmpc-host-vf=yes' }   # it writes mpv's filter list itself
 )
 function Get-Players {
     $r = Get-Roots
@@ -172,7 +171,7 @@ function Get-Players {
             if ($seen[$full.ToLowerInvariant()]) { continue }; $seen[$full.ToLowerInvariant()] = $true
             $dll = @('libmpv-2.dll', 'mpv-2.dll') | Where-Object { Test-Path -LiteralPath (Join-Path $full $_) } | Select-Object -First 1
             if (-not $dll) { continue }
-            $out += [pscustomobject]@{ Name = $k.Name; Proc = $k.Proc; Dir = $full; DllName = $dll; Dll = (Join-Path $full $dll); Sha = (Get-Sha256 (Join-Path $full $dll)) }
+            $out += [pscustomobject]@{ Name = $k.Name; Proc = $k.Proc; Dir = $full; DllName = $dll; More = $k.More; Dll = (Join-Path $full $dll); Sha = (Get-Sha256 (Join-Path $full $dll)) }
         }
     }
     return $out
@@ -182,7 +181,7 @@ function Read-State { if (Test-Path -LiteralPath $StateFile) { try { return @((G
 function Write-State($rows) { if ($DryRun) { return }; New-Item -ItemType Directory -Force $SwapDir | Out-Null; ConvertTo-Json @($rows) -Depth 4 | Set-Content -LiteralPath $StateFile -Encoding UTF8 }
 
 # PushMPC's block for the forwarder to load: pushmpc.lua (from the vsplugin component, else PushMPC's mpv folder)
-function Get-BlockText {
+function Get-BlockText($p) {
     $vsp = Join-Path $InstallDir 'vsplugin'
     $lua = @((Join-Path $vsp 'pushmpc.lua'), (Join-Path $MpvDir 'pushmpc.lua')) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (-not $lua) { return '' }
@@ -190,50 +189,53 @@ function Get-BlockText {
     $l = @('# PushMPC: loaded into this player by PushMPC''s libmpv (pushmpc-libmpv.ps1 writes it; restore removes it)', "scripts-append=$(& $q $lua)")
     $vpy = Join-Path $vsp 'pushmpc.vpy'
     if (Test-Path -LiteralPath $vpy) { $l += "script-opts-append=pushmpc-vpy=$(& $q $vpy)" }
-    $l += @('hr-seek-framedrop=no', 'interpolation=no')
+    $l += @($p.More | Where-Object { $_ }) + @('hr-seek-framedrop=no', 'interpolation=no')
     return ($l -join "`r`n") + "`r`n"
 }
 
 # ---------------------------------------------------------------------------------------------------- swap / restore
+$Mark = 'pushmpc_libmpv_status'   # the forwarder's own function (libmpv-swap/forward.c), in every build of it
+$Lost = 'its own libmpv is lost (an earlier PushMPC kept a file of its own as the player''s). It plays while PushMPC is installed; reinstall the player to have its own again'
 function Invoke-Swap([object[]]$todo) {
     $state = @(Read-State)
     $fwdSha = Get-Sha256 $Forwarder
     $fwdExports = @(Get-PeExports $Forwarder)
-    $block = Get-BlockText
     $rows = @($state | Where-Object { $d = $_.Dir; -not ($todo | Where-Object { $_.Dir -eq $d }) })
     foreach ($p in $todo) {
+        $block = Get-BlockText $p
         $old = $state | Where-Object { $_.Dir -eq $p.Dir } | Select-Object -First 1
-        $orig = Get-OriginalPath $p
-        $bakDir = Join-Path $SwapDir ("backup\" + ($p.Name -replace '[^A-Za-z0-9]', '') + '-' + ((Get-FileHash -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($p.Dir.ToLowerInvariant()))) -Algorithm SHA256).Hash.Substring(0, 8)))
+        $orig = Get-OriginalPath $p; $txt = Join-Path $p.Dir 'pushmpc-libmpv.txt'; $conf = Join-Path $p.Dir 'pushmpc-libmpv.conf'
+        $bak = Join-Path $SwapDir ("backup\" + ($p.Name -replace '[^A-Za-z0-9]', '') + '-' + ((Get-FileHash -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($p.Dir.ToLowerInvariant()))) -Algorithm SHA256).Hash.Substring(0, 8)) + "\$($p.DllName)")
+        # the player's own lies there (a first swap, or an update put it back), or a forwarder of ours, of this build or another
+        $lib = Get-PlayerLibrary $p.Dll @($fwdSha, $old.FwdSha) @($orig, $bak) $old.OrigSha $Mark
+        if (-not $lib.Own) { Warn "$($p.Name): $Lost" }
+        $row = [pscustomobject]@{ Name = $p.Name; Dir = $p.Dir; DllName = $p.DllName; OrigSha = $(if ($lib.Own) { Get-Sha256 $lib.Own } else { "$($old.OrigSha)" }); FwdSha = $fwdSha; Backup = $bak }
         if ($p.Sha -eq $fwdSha) {
             # in place already: refresh the path file and the block (PushMPC moved or updated)
-            if (-not $DryRun) { Set-Content -LiteralPath (Join-Path $p.Dir 'pushmpc-libmpv.txt') -Value $OurLib -Encoding UTF8; if ($block) { [IO.File]::WriteAllText((Join-Path $p.Dir 'pushmpc-libmpv.conf'), $block) } }
-            Info "$($p.Name): PushMPC's libmpv is in place"; if ($old) { $rows += $old }; continue
+            if (-not $DryRun) { Set-Content -LiteralPath $txt -Value $OurLib -Encoding UTF8; if ($block) { [IO.File]::WriteAllText($conf, $block) } }
+            Info "$($p.Name): PushMPC's libmpv is in place"; $rows += $row; continue
         }
-        # the player's own (a first swap, or an update put it back)
-        $theirs = @(Get-PeExports $p.Dll)
-        $miss = @($theirs | Where-Object { $_ -like 'mpv_*' -and $fwdExports -notcontains $_ })
+        $miss = @(if ($lib.Own) { Get-PeExports $lib.Own | Where-Object { $_ -like 'mpv_*' -and $fwdExports -notcontains $_ } })
         if ($miss.Count) { Warn "$($p.Name): its libmpv has functions PushMPC's does not ($($miss -join ', ')): its own library stays (VapourSynth route)"; if ($old) { $rows += $old }; continue }
-        if ($DryRun) { Info "[dry run] would keep $($p.Dll) as $orig and put PushMPC's libmpv forwarder in its place"; continue }
-        try {
-            New-Item -ItemType Directory -Force $bakDir | Out-Null
-            Copy-Item -LiteralPath $p.Dll (Join-Path $bakDir $p.DllName) -Force
-            Copy-Item -LiteralPath $p.Dll $orig -Force
+        if ($DryRun) { Info "[dry run] would keep $($lib.Own) as $orig and put PushMPC's libmpv forwarder in its place"; continue }
+        $safe = if ($lib.Own) { $bak } else { "$bak.ours" }   # what goes back when this fails: the player's own; where that is lost, the forwarder that lay there
+        $why = try {
+            New-Item -ItemType Directory -Force (Split-Path $bak) | Out-Null
+            foreach ($k in $(if ($lib.Own) { $bak, $orig } else { $safe })) { $from = if ($lib.Own) { $lib.Own } else { $p.Dll }; if ($k -ne $from) { Copy-Item -LiteralPath $from $k -Force } }
             Copy-Item -LiteralPath $Forwarder $p.Dll -Force
-            Set-Content -LiteralPath (Join-Path $p.Dir 'pushmpc-libmpv.txt') -Value $OurLib -Encoding UTF8
-        } catch {
-            Copy-Item -LiteralPath (Join-Path $bakDir $p.DllName) $p.Dll -Force -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath $orig, (Join-Path $p.Dir 'pushmpc-libmpv.txt') -Force -ErrorAction SilentlyContinue
-            Warn "$($p.Name): $($p.Dir) could not be changed ($($_.Exception.Message)): its own library stays"; continue
+            Set-Content -LiteralPath $txt -Value $OurLib -Encoding UTF8
+            $t = Invoke-SelfTest $p.Dir $p.DllName
+            if (-not $t.ok) { "the self-test did not pass ($($t.text))" }
+        } catch { "$($p.Dir) could not be changed ($($_.Exception.Message))" }
+        if ($why) {
+            [void](Copy-Over $safe $p.Dll)
+            # what the forwarder falls back to goes only when the player's own is in its place again
+            if ($lib.Own -and (Get-Sha256 $p.Dll) -eq $row.OrigSha) { Remove-Item -LiteralPath $orig, $txt, $conf -Force -ErrorAction SilentlyContinue; Warn "$($p.Name): ${why}: its own library stays (VapourSynth route)" }
+            else { Warn "$($p.Name): ${why}: PushMPC's libmpv from before stays"; $row.FwdSha = Get-Sha256 $p.Dll; $rows += $row }
+            continue
         }
-        $t = Invoke-SelfTest $p.Dir $p.DllName
-        if (-not $t.ok) {
-            Copy-Item -LiteralPath $orig $p.Dll -Force
-            Remove-Item -LiteralPath $orig, (Join-Path $p.Dir 'pushmpc-libmpv.txt') -Force -ErrorAction SilentlyContinue
-            Warn "$($p.Name): the self-test did not pass ($($t.text)): its own library is back (VapourSynth route)"; continue
-        }
-        if ($block) { [IO.File]::WriteAllText((Join-Path $p.Dir 'pushmpc-libmpv.conf'), $block) }
-        $rows += [pscustomobject]@{ Name = $p.Name; Dir = $p.Dir; DllName = $p.DllName; OrigSha = $p.Sha; FwdSha = $fwdSha; Backup = (Join-Path $bakDir $p.DllName) }
+        if ($block) { [IO.File]::WriteAllText($conf, $block) }
+        $rows += $row
         Info "$($p.Name): PushMPC's libmpv in place, frame generation with the picture kept on the graphics card ($($t.text -replace '^selftest: ', ''))"
     }
     Write-State $rows
@@ -246,10 +248,10 @@ function Invoke-Restore {
         $extra = @($orig, (Join-Path $r.Dir 'pushmpc-libmpv.txt'), (Join-Path $r.Dir 'pushmpc-libmpv.conf'))
         if ($DryRun) { Info "[dry run] would put $($r.Name)'s own libmpv back"; continue }
         try {
-            if ((Test-Path -LiteralPath $dll) -and (Get-Sha256 $dll) -eq $r.FwdSha) {
-                $src = if ((Get-Sha256 $orig) -eq $r.OrigSha) { $orig } elseif ((Get-Sha256 $r.Backup) -eq $r.OrigSha) { $r.Backup } else { '' }
-                if (-not $src) { Warn "$($r.Name): its own libmpv is missing (no backup matches): reinstall $($r.Name)"; $left += $r; continue }
-                Copy-Item -LiteralPath $src $dll -Force
+            $lib = Get-PlayerLibrary $dll @($r.FwdSha) @($orig, $r.Backup) $r.OrigSha $Mark
+            if ($lib.Ours) {
+                if (-not $lib.Own) { Warn "$($r.Name): $Lost"; $left += $r; continue }
+                Copy-Item -LiteralPath $lib.Own $dll -Force
                 Info "$($r.Name): its own libmpv put back"
             } else { Info "$($r.Name): the player replaced its library itself (an update): nothing to put back" }
             Remove-Item -LiteralPath $extra -Force -ErrorAction SilentlyContinue
@@ -259,18 +261,8 @@ function Invoke-Restore {
     Unregister-Check
     if (-not $DryRun -and (Test-Path -LiteralPath $SwapDir)) { Remove-Item -LiteralPath $SwapDir -Recurse -Force }
 }
-function Register-Check {
-    if ($NoTask -or $DryRun -or $Root) { return }
-    $me = Join-Path $InstallDir 'filter\pushmpc-libmpv.ps1'; if (-not (Test-Path -LiteralPath $me)) { $me = $PSCommandPath }
-    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $user = "$env:USERDOMAIN\$env:USERNAME"
-    $act = New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$me`" check -InstallDir `"$InstallDir`""
-    $trg = New-ScheduledTaskTrigger -AtLogOn -User $user
-    $pri = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
-    Register-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Action $act -Trigger $trg -Principal $pri -Force | Out-Null
-    Info "logon check registered ($TaskPath$TaskName): swaps again after a player update"
-}
-function Unregister-Check { if (-not $DryRun -and -not $Root) { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue } }
+# a declined UAC prompt at player start is not asked again for a week (Test-RecentDecline; Setup's Repair clears it)
+$DeclineFile = Join-Path $InstallDir 'recheck-declined.txt'
 function Test-Writable([string]$dir) {
     $f = Join-Path $dir ('.pushmpc-write-' + [guid]::NewGuid().ToString('N'))
     try { [IO.File]::WriteAllText($f, ''); Remove-Item -LiteralPath $f -Force; return $true } catch { return $false }
@@ -282,7 +274,11 @@ function Invoke-Elevated([string]$act) {
     if ($NoTask) { $a += '-NoTask' }
     if ($Players.Count) { $a += '-Players'; $a += "`"$($Players -join ',')`"" }
     try { $p = Start-Process -FilePath $ps -ArgumentList $a -Verb RunAs -WindowStyle Hidden -Wait -PassThru }
-    catch { Warn "administrator permission was not given: the players in Program Files keep their own libmpv (VapourSynth route)"; return 1 }
+    catch {
+        Warn "administrator permission was not given: the players in Program Files keep their own libmpv (VapourSynth route)"
+        if ($act -eq 'check' -and -not $DryRun) { try { Set-Content -LiteralPath $DeclineFile -Value (Get-Date).ToString('s') -Encoding ASCII } catch { } }
+        return 1
+    }
     if (Test-Path -LiteralPath $rf) { foreach ($l in Get-Content -LiteralPath $rf) { $k, $v = $l -split '\|', 2; if ($k -eq 'warn') { Warn $v } else { Info $v } }; Remove-Item -LiteralPath $rf -Force }
     return $p.ExitCode
 }
@@ -296,7 +292,7 @@ switch ($Action) {
         $found = @(Get-Players)
         if (-not $found.Count) { Info 'mpv.net / MPC-QT / Jellyfin Desktop / Stremio: none found'; break }
         $fwdSha = Get-Sha256 $Forwarder
-        foreach ($p in $found) { Info ("{0} ({1}): {2}" -f $p.Name, $p.Dir, $(if ($p.Sha -and $p.Sha -eq $fwdSha) { "PushMPC's libmpv" } else { 'its own libmpv' })) }
+        foreach ($p in $found) { Info ("{0} ({1}): {2}" -f $p.Name, $p.Dir, $(if ((Get-PlayerLibrary $p.Dll @($fwdSha) @() '' $Mark).Ours) { "PushMPC's libmpv" } else { 'its own libmpv' })) }
     }
     'apply' {
         if (-not (Test-Path -LiteralPath $OurLib) -or -not (Test-Path -LiteralPath $Forwarder)) { Info "PushMPC's mpv is not installed (no $OurLib or forwarder): the players keep their own libmpv"; break }
@@ -313,14 +309,25 @@ switch ($Action) {
             $script:Players = @($needAdmin | ForEach-Object Name)
             [void](Invoke-Elevated 'apply')
         } else { Invoke-Swap $todo }
-        if (@(Read-State).Count) { Register-Check }
+        Unregister-Check
     }
     'check' {
-        if (-not @(Read-State).Count) { break }
+        # only players that had PushMPC's libmpv (a player update put its own back); a running one waits for the next start
+        $had = @(Read-State)
+        if (-not $had.Count) { break }
         if (-not (Test-Path -LiteralPath $OurLib) -or -not (Test-Path -LiteralPath $Forwarder)) { break }
-        $found = @(Get-Players | Where-Object { -not (Get-Process -Name $_.Proc -ErrorAction SilentlyContinue) })
+        $found = @(Get-Players | Where-Object { $d = $_.Dir; ($had | Where-Object { $_.Dir -eq $d }) -and -not (Get-Process -Name $_.Proc -ErrorAction SilentlyContinue) })
         $todo = @(Get-Todo $found)
-        if ($todo.Count) { Invoke-Swap $todo }
+        if (-not $todo.Count) { break }
+        $needAdmin = @($todo | Where-Object { -not (Test-Writable $_.Dir) })
+        if ($needAdmin.Count -and -not $Elevated -and -not (Test-Admin) -and -not $DryRun) {
+            $mine = @($todo | Where-Object { $needAdmin -notcontains $_ })
+            if ($mine.Count) { Invoke-Swap $mine }
+            if (Test-RecentDecline) { Info "$(($needAdmin | ForEach-Object Name) -join ', '): PushMPC's libmpv needs putting back, but administrator permission was declined recently: run Setup's Repair"; break }
+            # one normal UAC prompt for the players in Program Files (never a silent elevation)
+            $script:Players = @($needAdmin | ForEach-Object Name)
+            [void](Invoke-Elevated 'check')
+        } else { Invoke-Swap $todo }
     }
     'restore' {
         $state = @(Read-State)
