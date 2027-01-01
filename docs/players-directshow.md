@@ -2,13 +2,18 @@
 
 Setup sets PushMPC up by itself in MPC-HC, MPC-BE and PotPlayer. KMPlayer, GOM Player and Zoom Player keep their filter
 lists in their own settings, so for them you add PushMPC once by hand. It takes a minute. Until you do, Setup gives
-these players PushMPC's capture mode instead.
+these players PushMPC's [capture mode](user-guide.md#capture-mode) instead. This way is not tested yet, and the names in your
+version of the player may differ a little.
+
+**First look whether your player lets you choose MPC Video Renderer as its video renderer, and choose it.** PushMPC works only with
+that one. With any other renderer, madVR too, the video plays as before, without PushMPC; then leave the filter out and use
+capture mode.
 
 PushMPC Setup has already registered "PushMPC Filter" on your PC, so it shows up in each player's list of filters.
 Close and reopen the player after the change. The next time PushMPC Setup runs, it sees the entry and turns capture
 mode off for that player.
 
-For HDR video, pick MPC Video Renderer or madVR as the player's video renderer if it offers them.
+If PushMPC rests although the filter is there, set the player's video decoder to a copy-back mode, or use LAV Video.
 
 ## KMPlayer 64X
 
