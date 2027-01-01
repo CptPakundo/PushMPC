@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pmml/pmml.h"
 #include "internal.h"
+#include "../../logic/number.h"
 
 #include <algorithm>
 #include <cmath>
@@ -86,14 +87,14 @@ std::array<float, 4> gridAffine(int width, int height, const NetworkSize& n) {
 namespace detail {
 
 std::string readText(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(pm::stored::Path(path), std::ios::binary);
     if (!f) return {};
     std::stringstream ss;
     ss << f.rdbuf();
     return ss.str();
 }
 
-bool fileExists(const std::string& path) { std::ifstream f(path, std::ios::binary); return bool(f); }
+bool fileExists(const std::string& path) { std::ifstream f(pm::stored::Path(path), std::ios::binary); return bool(f); }
 
 std::string joinPath(const std::string& a, const std::string& b) {
     if (a.empty()) return b;
@@ -178,7 +179,7 @@ std::string jsonString(const std::string& s, const std::string& path, const std:
 double jsonNumber(const std::string& s, const std::string& path, double def) {
     std::string raw;
     if (!jsonRaw(s, path, &raw) || raw.empty() || raw[0] == '"' || raw[0] == '{' || raw[0] == '[') return def;
-    return std::atof(raw.c_str());
+    return pm::ReadNumber(std::string_view(raw));
 }
 std::vector<std::string> jsonStrings(const std::string& s, const std::string& path) {
     std::vector<std::string> out;
