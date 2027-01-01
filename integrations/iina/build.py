@@ -25,7 +25,7 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.join(HERE, "PushMPC.iinaplugin")
 LOCK = os.path.join(HERE, "shaders.lock.json")
-ARTCNN_TOOLS = os.path.join(os.path.dirname(os.path.dirname(HERE)), "vsplugin", "tools")
+ARTCNN_TOOLS = os.path.join(os.path.dirname(os.path.dirname(HERE)), "routes", "vapoursynth", "tools")
 PERMISSIONS = {"show-osd", "show-alert", "video-overlay", "network-request", "file-system"}
 errors = []
 
@@ -143,7 +143,7 @@ def build(cache, out, allow_unpinned):
         lint(e["name"], text)
         files[e["name"]] = text
         licences.append(f"{e['name']}: {e['what']}. Licence: {e['licence']}. Source: {e['source']} ({e['url']}). The full licence text is in the file's header.")
-    # ArtCNN (MIT) as fragment passes, generated from the pinned ONNX files (vsplugin/models/artcnn.lock.json):
+    # ArtCNN (MIT) as fragment passes, generated from the pinned ONNX files (routes/vapoursynth/models/artcnn.lock.json):
     # the upstream GLSL is compute-only, which IINA's OpenGL 4.1 cannot run
     sys.path.insert(0, ARTCNN_TOOLS)
     import artcnn_tool  # noqa: E402

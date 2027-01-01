@@ -21,7 +21,7 @@
   Paste the whole output into the issue (no personal data is printed: adapter name, device ID and driver version only).
 
 .PARAMETER Tool
-  Path to vsr_gate_probe.exe (from the release's tools zip, or built with pushmpc\tools\vsr_gate_probe.cmd).
+  Path to vsr_gate_probe.exe (from the release's tools zip, or built with engine\tools\vsr_gate_probe.cmd).
 
 .PARAMETER Runtime
   Folder with nvngx_vsr.dll. Default: PushMPC's runtime (%LOCALAPPDATA%\PushMPC\runtime\nvidia-vfg), else a PushFPS install.
