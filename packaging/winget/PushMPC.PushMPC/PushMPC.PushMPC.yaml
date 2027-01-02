@@ -1,0 +1,9 @@
+# winget manifest (dry run: validated by .github/workflows/integrations.yml with "winget validate"; submitted to
+# microsoft/winget-pkgs only on the maintainer's go, after the repository is public and the release exists, into a folder named by its
+# version). The release fills in Setup's SHA-256 (scripts/update-packages.py).
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.9.0.schema.json
+PackageIdentifier: PushMPC.PushMPC
+PackageVersion: 1.0.0
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.9.0

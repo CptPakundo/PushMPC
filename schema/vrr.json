@@ -1,0 +1,10 @@
+{
+  "about": "What can switch variable refresh on for the players: one row per back end (logic/vrr/switch.h Writer), generated into logic/vrr/backends.h. id = the back end's code; cards = the vendor of the card that drives the player's screen (nvidia | amd | intel | other); experimental = written but never tried on a real card here: used only when the setting VrrSwitch says Experimental; film = its change is a whole screen's, for every program on it, and lasts while a player with PushMPC plays a film there (logic/vrr/film.h); without it the change is a player's own and lasts until the setting takes it back; name = what its words call it; offer = the button of a page, {players} = the players it reaches; tip = what somebody has to know before the click, where the button cannot say it (the button's tooltip).",
+  "backends": [
+    { "id": "nvidia", "cards": ["nvidia"], "experimental": false, "name": "G-SYNC", "offer": "Turn on G-SYNC for {players}" },
+    { "id": "intel", "cards": ["intel"], "experimental": true, "name": "Adaptive Sync", "offer": "Turn on Adaptive Sync (Experimental)" },
+    { "id": "amd", "cards": ["amd"], "experimental": true, "film": true, "name": "FreeSync", "offer": "Turn on FreeSync during films (Experimental)",
+      "tip": "This is for the whole screen, not for the player alone: while a film plays, FreeSync is on for every program on the screen that shows it. A few seconds after the film it goes back to what it was. Nobody has tried this on an AMD card yet." },
+    { "id": "windows", "cards": ["amd", "intel", "other"], "experimental": true, "name": "Optimizations for windowed games", "offer": "Optimize the player's window (Experimental)" }
+  ]
+}
