@@ -1,0 +1,7 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>The extension's own files on a test page</title>
+<style>body{margin:0;background:#15171a;color:#ddd;font:15px system-ui}#top{padding:10px;display:flex;gap:10px;align-items:center}button{font:inherit;padding:8px 14px}
+.player{position:relative;width:min(100vw,1600px);aspect-ratio:16/9;background:#000;overflow:hidden}.player:fullscreen{width:100vw;height:100vh}.holder{position:relative;width:100%;height:100%}.holder video{position:absolute;left:0;top:0;width:100%;height:100%}
+.caption{position:absolute;left:30%;bottom:16%;width:40%;text-align:center;background:#000a;color:#fff;font-size:24px}.bar{position:absolute;left:0;right:0;bottom:0;height:44px;background:#0008;display:flex;color:#fff}#stills{padding:10px}#stills canvas{display:block}#stills figure{margin:0 0 14px}pre{white-space:pre-wrap;padding:10px}</style>
+<div id="top"><button id="go">Run everything (about 3 minutes)</button><button id="full">Full screen, then run that part</button><span id="now">ready</span></div>
+<div class="player" id="one"><div class="holder"><video playsinline muted></video></div><div class="caption">A caption of the page</div><div class="bar"><span>controls of the page</span></div></div>
+<div class="player" id="two" style="width:360px;aspect-ratio:9/16" hidden><div class="holder"><video playsinline muted></video></div><div class="bar"></div></div><div id="stills"></div><pre id="out"></pre><script type="module" src="/run.js"></script></html>

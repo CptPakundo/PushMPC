@@ -1,0 +1,28 @@
+# HLS lists (routes/kodi/src/hls_list.h), read by cadence_test.
+# <id> address <the list's address> <what it names> = <the whole address>
+beside   address http://h/a/b/list.m3u8?x=1/2 piece.ts = http://h/a/b/piece.ts
+query    address http://h/a/list.m3u8?x piece.ts?y=http://z = http://h/a/piece.ts?y=http://z
+up       address https://h:8/a/b/list.m3u8 ../../../c/./d.ts = https://h:8/c/./d.ts
+root     address https://h/a/list.m3u8 /c.ts = https://h/c.ts
+host     address https://h/a/list.m3u8 //g/c.ts = https://g/c.ts
+whole    address https://h/a/list.m3u8 http://g/c.ts = http://g/c.ts
+bare     address http://h c.ts = http://h/c.ts
+same     address http://h/a/list.m3u8?x ?y=2 = http://h/a/list.m3u8?y=2
+# <id> opens <what a list names, in full> - = <the address as Kodi gets it: no options of the request in it>
+options  opens http://h/a.ts|postdata=YQ==&Cookie=a - = http://h/a.ts%7Cpostdata=YQ==&Cookie=a
+folder   opens http://h/x|Cookie=a/b.ts?c|d - = http://h/x%7CCookie=a/b.ts?c%7Cd
+encoded  opens http://h/a%7C%20b.ts - = http://h/a%7C%20b.ts
+# <id> picks <screen, 0x0: not known> <the line's Mbit a second, 0: not known yet> <width>x<height>@<Mbit a second it names>[:no, this PC has no decoder for it]... = <the one that is taken>
+fills    picks 1920x1080 0 640x360@1 1280x720@3 1920x1080@6 3840x2160@15 = 1920x1080@6
+between  picks 2560x1440 0 1280x720@3 1920x1080@6 3840x2160@15 = 3840x2160@15
+none     picks 3840x2160 0 640x360@1 1920x1080@6 1280x720@3 = 1920x1080@6
+unknown  picks 0x0 0 640x360@1 1920x1080@6 = 1920x1080@6
+tall     picks 1920x1080 0 608x1080@2 1216x2160@5 = 608x1080@2
+fast     picks 1920x1080 0 1920x1080@6 1920x1080@9 1280x720@3 = 1920x1080@9
+line     picks 1920x1080 7 1920x1080@6 1920x1080@9 1280x720@3 = 1920x1080@6
+slow     picks 1920x1080 4 1920x1080@6 1920x1080@9 1280x720@3 640x360@1 = 1280x720@3
+slowest  picks 1920x1080 0.5 1920x1080@6 1280x720@3 640x360@1 = 640x360@1
+no       picks 1920x1080 0 1920x1080@6:no 1280x720@3 = 1280x720@3
+all_no   picks 1920x1080 0 1920x1080@6:no 1280x720@3:no = 1920x1080@6
+sound    picks 1920x1080 0 0x0@0.1 1280x720@3 = 1280x720@3
+no_sizes picks 1920x1080 2 0x0@1 0x0@3 = 0x0@1

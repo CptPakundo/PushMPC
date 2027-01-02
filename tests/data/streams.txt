@@ -1,0 +1,45 @@
+# What a stream does to a film that plays, and what the film keeps then: one table for the route tests (filter_film_test, kodi_film_test), read by tests/row_table.h.
+# <id> turns <picture> <picture> = <the least share of the film's own pictures that is shown>
+#   the film goes from one picture to the other and back, twice: <width>x<height>[:<shape, as 4x3>][:10] (10: ten bits). Every picture is whole at its own size and shape, and added ones come again behind each turn
+bigger      turns 320x192 640x384 = 0.95
+narrower    turns 640x384 424x384 = 0.95
+other_shape turns 320x192:5x3 320x192:4x3 = 0.95
+ten_bits    turns 320x192 320x192:10 = 0.95
+# <id> late <s the film is suddenly behind its clock> <pictures the player has read ahead, 0: as many as it wants> = <the least share of the film's own pictures shown, from 3 s behind that on>
+#   a stream that stood for longer than the player had read ahead. Where the next pictures are ready the film is back on its clock; where they come no faster than they play it goes on behind it, with added ones
+stood       late 5 2 = 0.9
+stood_ready late 5 0 = 0.9
+# <id> hole <back | stands> <s the source gives nothing> <pictures a second> <ready | pace> = <the most the film's pictures may be away from its sound, ms, from 2 s behind the hole on>
+#   picture and sound stand for longer than the player had read ahead (1 s), and the sound's renderer is the graph's clock. back: its clock runs on in the hole and is set back behind it, so it stands then
+#   (Windows' DirectSound renderer, MPC Audio Renderer); stands: it stands in the hole (Sanear). ready: what comes next is there at once; pace: it comes no faster than it plays, which leaves no time for added pictures
+hole_back       hole back 4 24 ready = 60
+hole_back_long  hole back 9 60 ready = 60
+hole_back_pace  hole back 4 24 pace = 60
+hole_stands     hole stands 4 24 ready = 60
+# <id> begins <file of this folder> = <the time of the first picture's packet that the player gets, ms from the film's start>
+#   over a file, over http, and over http without a length (a live stream): every packet of the file comes, once and in order, out of one connection, also where a setting
+#   changes behind the first one; and only the last of the three is live: no length, no way back
+ts          begins kodi_begin.ts = 0
+ts_sound    begins kodi_jump_up.ts = 302
+mkv         begins kodi_pause.mkv = 0
+mp4         begins kodi_song.mp4 = 0
+# <id> goes <file of this folder> <word>... = <who plays it: ours; kodi: Kodi's own demuxer reads every byte of it through us, from the first one on, out of the one connection, or for a list, which was read and closed, out of another; again: Kodi plays the item anew>
+#   words: web (over http), live (and without a length), off (PushMPC is off), noweb (links from the web are), answers (the add-on's service does)
+here        goes kodi_begin.ts = ours
+here_off    goes kodi_begin.ts off = ours
+here_noweb  goes kodi_begin.ts noweb = ours
+here_what   goes shell_record.json = kodi
+web         goes kodi_begin.ts web = ours
+web_live    goes kodi_begin.ts web live = ours
+web_off     goes kodi_begin.ts web off answers = kodi
+web_noweb   goes kodi_begin.ts web noweb answers = kodi
+live_noweb  goes kodi_begin.ts web live noweb = kodi
+web_what    goes shell_record.json web = kodi
+live_what   goes shell_record.json web live = kodi
+list        goes kodi_list.m3u8 web = ours
+list_best   goes kodi_many.m3u8 web = ours
+list_lost   goes kodi_lost.m3u8 web answers = again
+list_key    goes kodi_locked.m3u8 web answers = again
+list_alone  goes kodi_locked.m3u8 web = kodi
+list_noweb  goes kodi_locked.m3u8 web noweb answers = again
+gone        goes nothing.ts web answers = again

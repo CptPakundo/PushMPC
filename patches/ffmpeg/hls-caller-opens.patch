@@ -1,0 +1,22 @@
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -657,6 +657,19 @@
+     int ret;
+     int is_http = 0;
+ 
++    /* the caller opens every address itself and decides which it takes; no
++     * protocol has to be in this build then, neither http nor the TLS library
++     * that https needs */
++    if (s->flags & AVFMT_FLAG_CUSTOM_IO) {
++        av_dict_copy(&tmp, *opts, 0);
++        av_dict_copy(&tmp, opts2, 0);
++        ret = s->io_open(s, pb, url, AVIO_FLAG_READ, &tmp);
++        av_dict_free(&tmp);
++        if (is_http_out)
++            *is_http_out = 1; /* it begins at the option "offset", as http does */
++        return ret;
++    }
++
+     if (av_strstart(url, "crypto", NULL)) {
+         if (url[6] == '+' || url[6] == ':')
+             proto_name = avio_find_protocol_name(url + 7);

@@ -1,0 +1,45 @@
+{
+  "note": "What the browser route says and no other route does. {product}: schema/names.json; {sites}, {site}: extension/sites.js; {settings.KEY}: that setting's label in schema/settings.json. why: one line for each reason the plain video stays (find.js, page.js name the reasons; the route's test asks for a line for each).",
+  "about": "Smoother motion for the videos you watch in the browser.",
+  "click": "{product}: on or off for this tab",
+  "on": "{product}",
+  "off": "{product} off",
+  "frames": "{from} → {to} fps",
+  "enlarged": "{from}p → {to}p",
+  "opening": "{product} is starting",
+  "elsewhere": "{product} works on {sites} so far.",
+  "sound": {
+    "wait": "{product}: click once in the page, then the sound can follow the picture",
+    "taken": "{product}: this page uses its sound itself, so it stays as it is"
+  },
+  "why": {
+    "nothing": "both parts are switched off in its options",
+    "card": "this browser gives no access to the graphics card (WebGPU)",
+    "engine": "its engine did not start",
+    "lost": "the graphics card was reset",
+    "advert": "adverts stay as they are",
+    "protected": "this video is copy-protected",
+    "hdr": "HDR video stays as it is",
+    "closed": "the site does not let its pictures be read",
+    "window": "the small window shows the plain video",
+    "bare": "full screen shows the video alone here",
+    "captions": "these captions are drawn inside the video",
+    "uneven": "the video has no steady frame rate",
+    "full": "this screen shows no more pictures than the video has",
+    "busy": "the PC is busy, trying again soon",
+    "covered": "the window is covered",
+    "hidden": "the tab is in the background",
+    "paused": "paused"
+  },
+  "options": {
+    "title": "{product} in the browser",
+    "frames": "{settings.Smoother}",
+    "framesTip": "Adds pictures between the video's own.",
+    "enlarge": "{settings.Sharper}",
+    "enlargeTip": "Enlarges small videos with FSR. Leave it off to compare: on clean film a plain resize can look just as good. While we draw the picture, RTX Video Super Resolution of the browser most likely does not.",
+    "always": "Always on {site}",
+    "alwaysTip": "Starts by itself when a video plays there. The browser asks you for access to {site}; switching this off gives it back.",
+    "sound": "Sound in step with the picture",
+    "soundTip": "With added pictures the picture comes a little after the sound: 20 to 50 ms, on a busy PC up to 80 ms. This makes the sound wait for it. During adverts and when you switch this off it waits no more. One thing stays: once used, the sound keeps running through this extension until you reload the tab, and that way alone may make it a little late. It may not work on every page. If you hear crackling, switch it off and reload."
+  }
+}
