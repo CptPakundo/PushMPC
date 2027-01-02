@@ -1,0 +1,23 @@
+{
+  "note": "FlyHigh, the engine that makes the added pictures in the browser: its own release for the web, as it comes. pack.js fetches it, checks the archive and every file, and lays the files into the extension's folder; none of them is in this repository. Code: Apache-2.0. Weights: CC BY-NC 4.0, free for what is not sold; their licence and the maker's notice go along. SHA-256 in upper-case hex, then the size.",
+  "version": "0.25.0",
+  "repo": "getflyhigh/flyhigh-engine",
+  "licence": { "code": "Apache-2.0", "weights": "CC-BY-NC-4.0" },
+  "upstream": [
+    {"name": "FlyHigh (the browser extension's engine)", "pinned": "/version", "feed": "https://api.github.com/repos/getflyhigh/flyhigh-engine/releases?per_page=30", "form": "releases", "pattern": "v(?P<v>\\d+(?:\\.\\d+)+)"}
+  ],
+  "web": {
+    "url": "https://github.com/getflyhigh/flyhigh-engine/releases/download/v0.25.0/flyhigh-v0.25.0-web.tar.gz",
+    "pin": "AC0669494308C13BBBAECD97B11251D6C966297D59253EAD056E4B772B2BFA79 3828011",
+    "files": {
+      "engine/flyhigh_web.js": ["flyhigh-v0.25.0-web/pkg/flyhigh_web.js", "6169E3EB2A8CF6695D3929D760B48737BC1DF2F337F8136FFC66E6BFD742E676 103927"],
+      "engine/flyhigh_web_bg.wasm": ["flyhigh-v0.25.0-web/pkg/flyhigh_web_bg.wasm", "63E47DE79C1C812743E33A8C815F23BB1117E6D5044A2100F0ED1ACDDAF1480F 1235485"],
+      "engine/graph.json": ["flyhigh-v0.25.0-web/models/flyhighfg2/graph.json", "21773EE4DD02F81D8D1EDAE806E7032462EF53F4A842B95170FFCBB1ED7ECA71 13784"],
+      "engine/flyhighfg.json": ["flyhigh-v0.25.0-web/models/flyhighfg2/flyhighfg.json", "AEA723F2587EE531F4BC643FEA47B7B96EA0815D8739ED74DA6B1C612EFB0EA6 7521"],
+      "engine/flyhighfg.bin": ["flyhigh-v0.25.0-web/models/flyhighfg2/flyhighfg.bin", "C17D9BAECFEEC664607677CEA5F69FF2D6400D68D8AF4BB8FA0137853DC14E67 1536376"],
+      "engine/LICENSE": ["flyhigh-v0.25.0-web/LICENSE", "CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30 11358"],
+      "engine/NOTICE": ["flyhigh-v0.25.0-web/NOTICE", "B816D77F0AC4BEF380699FEB9133D54D9EA975A7BEB1851A19D55493D024A229 1431"],
+      "engine/WEIGHTS_LICENSE.md": ["flyhigh-v0.25.0-web/models/WEIGHTS_LICENSE.md", "1C1F89A1115ADCA0504C8E712C41AC3D748D184AC57BE70112AD21BCFEACF18E 1420"]
+    }
+  }
+}

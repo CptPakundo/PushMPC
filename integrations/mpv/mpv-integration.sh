@@ -2,6 +2,7 @@
 # mpv-integration.sh: puts PushMPC's VapourSynth filter (pushmpc.Enhance through pushmpc.vpy) into mpv on Linux and
 # macOS and takes it out again exactly. The POSIX counterpart of mpv-integration.ps1 (same block, same backups).
 #
+#   mpv-integration.sh put <file> <command...>   the one way a settings file is written, for install.sh too (put, below)
 #   mpv-integration.sh install|uninstall|status [--script <pushmpc.vpy>] [--conf <mpv.conf>] [--buffered 4]
 #                      [--concurrent 2] [--extra <mpv.conf line>]... [--dry-run]
 #   --extra adds a line inside the managed block (global options only, e.g. include="<file>"; the Homebrew formula's
@@ -34,8 +35,18 @@ set -u
 BEGIN_MARK='# >>> PushMPC managed: do not edit between these lines (PushMPC uninstall removes them)'
 END_MARK='# <<< PushMPC managed'
 
+# put FILE COMMAND...: FILE gets what COMMAND prints (it may read FILE), whole or not at all: written beside it, compared with what COMMAND prints a second time (busybox's awk
+# ends with 0 on a full disk), and only then in its place. A link stays one, the file keeps its rights. 1 = FILE is as it was. A backup goes only behind a 0
+put() {
+    put_at=$(readlink -f "$1" 2>/dev/null) && [ -n "$put_at" ] || put_at=$1
+    put_new=$put_at.pushmpc-new; shift
+    { [ ! -f "$put_at" ] || cp -p "$put_at" "$put_new"; } && "$@" > "$put_new" && "$@" | cmp -s - "$put_new" && mv -f "$put_new" "$put_at" && return 0
+    rm -f "$put_new"; return 1
+}
+
 action=${1:-}
 [ $# -gt 0 ] && shift
+[ "$action" != put ] || { put "$@"; exit $?; }
 script=''; conf=''; buffered=8; concurrent=2; dry=0; extra=''; direct=0   # buffered: see pushmpc.lua (the request window)
 while [ $# -gt 0 ]; do
     case $1 in
@@ -134,22 +145,17 @@ block() {
     printf '%s%s' "$END_MARK" "$nl"
 }
 line_ending() { if [ -f "$1" ] && [ "$(tr -dc '\r' < "$1" | wc -c | tr -d ' ')" != 0 ]; then echo crlf; else echo lf; fi; }
-# line numbers of the block's first and last line (empty when absent)
+# line numbers of the block's first and last line (empty when absent). 1 = the file could not be read
 block_lines() {
-    b=$(grep -n -F -x -e "$BEGIN_MARK" -e "$BEGIN_MARK$(printf '\r')" "$1" 2>/dev/null | head -n 1 | cut -d: -f1)
-    e=''
-    if [ -n "$b" ]; then
-        e=$(tail -n +"$b" "$1" | grep -n -F -x -e "$END_MARK" -e "$END_MARK$(printf '\r')" | head -n 1 | cut -d: -f1)
-        [ -n "$e" ] && e=$((b + e - 1))
-    fi
-    [ -n "$e" ] || b=''
+    b=''; e=''
+    e=$(LC_ALL=C awk -v from="$BEGIN_MARK" -v to="$END_MARK" '{ sub(/\r$/, "") } !b && $0 == from { b = NR } b && !e && $0 == to { e = NR } END { if (e) print b " " e }' "$1" 2>/dev/null) || { e=''; return 1; }
+    b=${e% *}; e=${e#* }
 }
 # the file without the block, byte for byte (head/tail keep a missing last newline)
 strip_block() {
-    block_lines "$1"
+    block_lines "$1" || return 1
     if [ -z "$b" ]; then cat "$1"; return; fi
-    [ "$b" -gt 1 ] && head -n $((b - 1)) "$1"
-    tail -n +$((e + 1)) "$1"
+    { [ "$b" -le 1 ] || head -n $((b - 1)) "$1"; } && tail -n +$((e + 1)) "$1"
 }
 # lines outside the block that would fight it (global section only, before the first [profile])
 conflicts() {
@@ -163,22 +169,29 @@ conflicts() {
         global && t ~ /^interpolation[ \t]*=[ \t]*yes/ { print "a later global " q t q " turns mpv" q "s frame blending back on" }'
 }
 
+tmp=''
+stays() { say "mpv.conf: $conf could not be $1: it stays as it is${2:-}"; [ -z "$tmp" ] || rm -f "$tmp"; return 1; }
+# the file with the block ($1 = its line ending): in place of the one that is there, else at the top
+with_block() {
+    block_lines "$conf" || return 1
+    { [ -z "$b" ] || [ "$b" -le 1 ] || head -n $((b - 1)) "$conf"; } && block "$1" && if [ -n "$b" ]; then tail -n +$((e + 1)) "$conf"; else cat "$conf"; fi
+}
+
 install_conf() {
     dir=$(dirname "$conf")
-    tmp=$conf.pushmpc-tmp.$$
     if [ -f "$conf" ]; then
         le=$(line_ending "$conf")
         block_lines "$conf"
         if [ -n "$b" ]; then
-            { [ "$b" -gt 1 ] && head -n $((b - 1)) "$conf"; block "$le"; tail -n +$((e + 1)) "$conf"; } > "$tmp.new" 2>/dev/null || true
-            if cmp -s "$tmp.new" "$conf"; then rm -f "$tmp.new"; say "mpv.conf: the PushMPC block is up to date ($conf)"
-            else
-                if [ "$dry" = 1 ]; then rm -f "$tmp.new"; say "would: update the PushMPC block in $conf"; else mv "$tmp.new" "$conf"; say "mpv.conf: PushMPC block updated ($conf)"; fi
-            fi
+            if with_block "$le" | cmp -s - "$conf"; then say "mpv.conf: the PushMPC block is up to date ($conf)"
+            elif [ "$dry" = 1 ]; then say "would: update the PushMPC block in $conf"
+            elif put "$conf" with_block "$le"; then say "mpv.conf: PushMPC block updated ($conf)"
+            else stays changed; return 1; fi
         else
             [ -f "$backup" ] || run cp -p "$conf" "$backup"
             if [ "$dry" = 1 ]; then say "would: put the PushMPC block at the top of $conf"
-            else { block "$le"; cat "$conf"; } > "$tmp" && mv "$tmp" "$conf"; say "mpv.conf: PushMPC block added ($conf; backup $backup)"; fi
+            elif put "$conf" with_block "$le"; then say "mpv.conf: PushMPC block added ($conf; backup $backup)"
+            else stays changed; return 1; fi
         fi
         c=$(conflicts "$conf")
         [ -n "$c" ] && printf '%s\n' "$c" | sed 's/^/warning: /'
@@ -188,7 +201,7 @@ install_conf() {
         if [ "$dry" = 1 ]; then say "would: create $conf with the PushMPC block"; return 0; fi
         [ "$how" = created-dir ] && mkdir -p "$dir"
         printf '%s' "$how" > "$absent"
-        block lf > "$conf"
+        put "$conf" block lf || { rm -f "$absent"; [ "$how" != created-dir ] || rmdir "$dir" 2>/dev/null; stays written; return 1; }
         say "mpv.conf: created with the PushMPC block ($conf)"
     fi
     [ -f "$script" ] || say "note: $script does not exist yet (install the plugin and pushmpc.vpy there, or pass --script)"
@@ -201,10 +214,10 @@ uninstall_conf() {
         say "mpv.conf: none ($conf)"; return 0
     fi
     tmp=$conf.pushmpc-tmp.$$
-    strip_block "$conf" > "$tmp"
+    strip_block "$conf" > "$tmp" && strip_block "$conf" | cmp -s - "$tmp" || { stays "read or copied" ", run this again"; return 1; }
     if [ -f "$absent" ]; then
         how=$(cat "$absent")
-        if [ -z "$(tr -d ' \t\r\n' < "$tmp")" ]; then
+        if left=$(tr -d ' \t\r\n' < "$tmp") && [ -z "$left" ]; then
             rm -f "$tmp"
             run rm -f "$conf" "$absent"
             dir=$(dirname "$conf")
@@ -212,23 +225,27 @@ uninstall_conf() {
             say "mpv.conf: removed (PushMPC had created it)"; return 0
         fi
         if [ "$dry" = 1 ]; then rm -f "$tmp"; say "would: remove the PushMPC block from $conf"; return 0; fi
-        mv "$tmp" "$conf"; rm -f "$absent"
+        put "$conf" cat "$tmp" || { stays changed ", run this again"; return 1; }
+        rm -f "$tmp" "$absent"
         say "mpv.conf: block removed; your later additions kept"; return 0
     fi
     if [ -f "$backup" ]; then
         if cmp -s "$tmp" "$backup"; then
             rm -f "$tmp"
             if [ "$dry" = 1 ]; then say "would: restore $conf from $backup"; return 0; fi
-            cp -p "$backup" "$conf" && rm -f "$backup"
+            put "$conf" cat "$backup" || { stays "put back" ", run this again (the backup: $backup)"; return 1; }
+            rm -f "$backup"
             say "mpv.conf: restored exactly from the backup"; return 0
         fi
         if [ "$dry" = 1 ]; then rm -f "$tmp"; say "would: remove the PushMPC block from $conf"; return 0; fi
-        mv "$tmp" "$conf"
+        put "$conf" cat "$tmp" || { stays changed ", run this again"; return 1; }
+        rm -f "$tmp"
         say "mpv.conf: block removed; mpv.conf changed since the install, so the backup stays at $backup"; return 0
     fi
     if cmp -s "$tmp" "$conf"; then rm -f "$tmp"; say "mpv.conf: no PushMPC block"; return 0; fi
     if [ "$dry" = 1 ]; then rm -f "$tmp"; say "would: remove the PushMPC block from $conf"; return 0; fi
-    mv "$tmp" "$conf"
+    put "$conf" cat "$tmp" || { stays changed ", run this again"; return 1; }
+    rm -f "$tmp"
     say "mpv.conf: block removed (no backup was found)"
 }
 
@@ -271,7 +288,7 @@ status() {
 }
 
 case $action in
-    install) install_conf; players ;;
+    install) install_conf; rc=$?; players; exit $rc ;;
     uninstall) uninstall_conf ;;
     status) status ;;
     *) echo "usage: mpv-integration.sh install|uninstall|status [--script <pushmpc.vpy>] [--conf <mpv.conf>] [--buffered N] [--concurrent N] [--extra LINE]... [--dry-run]" >&2; exit 2 ;;
